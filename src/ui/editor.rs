@@ -47,6 +47,7 @@ use crate::core::{
     lines::{self, LineKind, MarkerKind},
     links,
     markdown::{self, Block, SpanKind},
+    settings,
     style::{Face, StyledLine, TableLook},
     table::{self, Direction, RowKind},
     table_keys,
@@ -72,6 +73,7 @@ pub struct Ivars {
     hinted: RefCell<Vec<(NSRect, String)>>,
     selects_drawn: Cell<bool>,
     is_dragging: Cell<bool>,
+    has_single_choice: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -813,6 +815,57 @@ impl Editor {
         is_own
     }
 
+    pub fn set_single_choice(&self, has_single_choice: bool) {
+        self.ivars().has_single_choice.set(has_single_choice);
+    }
+
+    pub fn change_to(&self, source: &str) -> bool {
+        self.finish_input();
+        let new: Vec<u16> = source
+            .strip_prefix(BOM)
+            .unwrap_or(source)
+            .encode_utf16()
+            .collect();
+        self.change_part(0, self.string().length(), &new)
+    }
+
+    fn change_part(&self, start: usize, length: usize, new: &[u16]) -> bool {
+        let old: Vec<u16> = self.text(NSRange::new(start, length)).encode_utf16().collect();
+        let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let limit = old.len().min(new.len()) - head;
+        let pairs = old.iter().rev().zip(new.iter().rev());
+        let tail = pairs.take(limit).take_while(|(a, b)| a == b).count();
+        if head + tail == old.len() && old.len() == new.len() {
+            return true;
+        }
+        let range = NSRange::new(start + head, old.len() - tail - head);
+        let text = String::from_utf16_lossy(&new[head..new.len() - tail]);
+        self.change_text(range, &text)
+    }
+
+    fn change_text(&self, range: NSRange, text: &str) -> bool {
+        let text = NSString::from_str(text);
+        let editable = self.isEditable();
+        self.setEditable(true);
+        let allowed = self.shouldChangeTextInRange_replacementString(range, Some(&text));
+        if allowed {
+            if let Some(storage) = unsafe { self.textStorage() } {
+                storage.replaceCharactersInRange_withString(range, &text);
+            }
+            self.didChangeText();
+        }
+        self.setEditable(editable);
+        allowed
+    }
+
+    fn choose_theme_at(&self, position: usize) -> Option<bool> {
+        let (start, length) = self.with_block(position, |block, _| Some((block.start, block.len)))?;
+        let before = self.text(NSRange::new(start, position - start)).len();
+        let list = self.text(NSRange::new(start, length));
+        let chosen: Vec<u16> = settings::with_choice(&list, before)?.encode_utf16().collect();
+        Some(self.change_part(start, length, &chosen))
+    }
+
     pub fn toggle_task(&self, location: usize) -> bool {
         if self.hasMarkedText() {
             self.unmarkText();
@@ -846,18 +899,12 @@ impl Editor {
         if !matches!(self.text(range).as_str(), " " | "x" | "X") {
             return false;
         }
-        let text = NSString::from_str(if checked { " " } else { "x" });
-        let editable = self.isEditable();
-        self.setEditable(true);
-        let allowed = self.shouldChangeTextInRange_replacementString(range, Some(&text));
-        if allowed {
-            if let Some(storage) = unsafe { self.textStorage() } {
-                storage.replaceCharactersInRange_withString(range, &text);
-            }
-            self.didChangeText();
+        if self.ivars().has_single_choice.get()
+            && let Some(is_changed) = self.choose_theme_at(position)
+        {
+            return is_changed;
         }
-        self.setEditable(editable);
-        allowed
+        self.change_text(range, if checked { " " } else { "x" })
     }
 
     fn selected_cell(&self) -> Option<NSRange> {

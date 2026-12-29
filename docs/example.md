@@ -10,6 +10,10 @@ Good typography is invisible. The reader notices the thought, not the letters, a
 
 Inline styles: **bold**, *italic*, ***bold italic***, ~~strikethrough~~, `inline code`, `` code with a ` backtick ``, [a link](https://example.com) and an automatic link <https://example.com>.
 
+More links: a bare address https://example.com, an email <mail@example.com>, [a file that opens here](design.md) and [a reference][example].
+
+[example]: https://example.com
+
 В русском тексте: **жирный**, *курсив*, ~~зачёркнутый~~, `код` и [ссылка](https://example.com). Emoji: 👋🏽 🚀 👨‍👩‍👧.
 
 # Heading 1
@@ -41,6 +45,14 @@ Text after a sixth-level heading.
 ### Heading right after a heading
 Text without a blank line after its heading.
 
+Underlined heading 1
+====================
+
+Underlined heading 2
+--------------------
+
+Text after underlined headings.
+
 ## Lists
 
 - A short item
@@ -59,6 +71,14 @@ Text without a blank line after its heading.
    1. Вложенный пункт
    2. Ещё один
 
+Other markers:
+
+* An asterisk
+
++ A plus
+
+1) A bracket
+
 Numbers with two digits:
 
 9. Ninth
@@ -72,6 +92,12 @@ A list with paragraphs:
   Second paragraph of the same item.
 
 - Next item.
+
+- An item with code:
+
+  ```sh
+  echo "inside a list"
+  ```
 
 ## Tasks
 
@@ -93,6 +119,16 @@ A list with paragraphs:
 >
 > > A nested quote.
 
+> ### A heading in a quote
+>
+> | Table | in a quote |
+> |---|---|
+> | one | two |
+>
+> ```json
+> { "code": "in a quote" }
+> ```
+
 ## Code
 
 ```rust
@@ -102,6 +138,11 @@ fn main() {
     println!("Hello, {name}!");
 }
 ```
+
+~~~diff
+- removed line
++ added line
+~~~
 
 A long line and no language:
 
@@ -124,6 +165,8 @@ A missing image shows its description:
 
 ![Description of a missing image](assets/missing.png)
 
+An image inside a sentence, ![the Moon](assets/earthrise.jpg), shows its description too.
+
 ## Table
 
 | Shortcut | Action | Действие |
@@ -131,6 +174,7 @@ A missing image shows its description:
 | `⌘O` | open | открыть |
 | `⌘S` | save | сохранить |
 | `⌘B` | sidebar | панель |
+| `a \| b` | a pipe in a cell | черта |
 
 A table that does not fit wraps text inside its cells:
 
@@ -163,3 +207,8 @@ An unclosed **marker and a lone ` backtick.
 
 Two lines of source
 make one paragraph.
+
+Two spaces at the end  
+keep the lines apart.
+
+<b>HTML</b> and &amp; stay as typed.

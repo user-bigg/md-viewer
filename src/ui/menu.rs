@@ -1,87 +1,176 @@
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::Sel, sel};
-use objc2_app_kit::{NSMenu, NSMenuItem};
+use objc2_app_kit::{NSControlStateValueOn, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::NSString;
 
-pub fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
+use crate::core::settings::{Action, Settings, Shortcut, Theme};
+
+enum Keys {
+    Fixed(&'static str),
+    Chosen(Action),
+}
+
+use Keys::{Chosen, Fixed};
+
+type Item = (&'static str, Sel, Keys);
+
+pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
     let bar = NSMenu::new(mtm);
-    add_submenu(
-        &bar,
-        mtm,
-        "MD Viewer",
-        &[("Quit MD Viewer", sel!(terminate:), "q")],
-    );
-    add_submenu(
-        &bar,
-        mtm,
-        "File",
-        &[
-            ("Open…", sel!(openDocument:), "o"),
-            ("Save", sel!(saveDocument:), "s"),
-            ("Close", sel!(performClose:), "w"),
-        ],
-    );
-    add_submenu(
-        &bar,
-        mtm,
-        "Edit",
-        &[
-            ("Undo", sel!(undo:), "z"),
-            ("Redo", sel!(redo:), "Z"),
-            ("Cut", sel!(cut:), "x"),
-            ("Copy", sel!(copy:), "c"),
-            ("Paste", sel!(paste:), "v"),
-            ("Select All", sel!(selectAll:), "a"),
-            ("Find…", sel!(findInPage:), "f"),
-            ("Find Next", sel!(findNext:), "g"),
-            ("Find Previous", sel!(findPrevious:), "G"),
-        ],
-    );
-    add_submenu(
-        &bar,
-        mtm,
-        "Go",
-        &[
-            ("Go to File…", sel!(goToFile:), "p"),
-            ("Search in All Files…", sel!(searchFiles:), "F"),
-            ("Files Sidebar", sel!(toggleFiles:), "b"),
-        ],
-    );
-    add_submenu(
-        &bar,
-        mtm,
-        "View",
-        &[
-            ("Bigger", sel!(makeBigger:), "+"),
-            ("Smaller", sel!(makeSmaller:), "-"),
-            ("Actual Size", sel!(makeNormal:), "0"),
-        ],
-    );
+    let menus: [(&str, Vec<Item>); 5] = [
+        (
+            "MD Viewer",
+            vec![
+                ("Settings…", sel!(toggleSettings:), Chosen(Action::Settings)),
+                ("Quit MD Viewer", sel!(terminate:), Fixed("⌘Q")),
+            ],
+        ),
+        (
+            "File",
+            vec![
+                ("Open…", sel!(openDocument:), Chosen(Action::OpenFile)),
+                ("Save", sel!(saveDocument:), Chosen(Action::Save)),
+                ("Close", sel!(performClose:), Fixed("⌘W")),
+            ],
+        ),
+        (
+            "Edit",
+            vec![
+                ("Undo", sel!(undo:), Fixed("⌘Z")),
+                ("Redo", sel!(redo:), Fixed("⇧⌘Z")),
+                ("Cut", sel!(cut:), Fixed("⌘X")),
+                ("Copy", sel!(copy:), Fixed("⌘C")),
+                ("Paste", sel!(paste:), Fixed("⌘V")),
+                ("Select All", sel!(selectAll:), Fixed("⌘A")),
+                ("Find…", sel!(findInPage:), Chosen(Action::Find)),
+                ("Find Next", sel!(findNext:), Chosen(Action::FindNext)),
+                ("Find Previous", sel!(findPrevious:), Chosen(Action::FindPrevious)),
+            ],
+        ),
+        (
+            "Go",
+            vec![
+                ("Go to File…", sel!(goToFile:), Chosen(Action::GoToFile)),
+                (
+                    "Search in All Files…",
+                    sel!(searchFiles:),
+                    Chosen(Action::SearchFiles),
+                ),
+                ("Files Sidebar", sel!(toggleFiles:), Chosen(Action::ToggleSidebar)),
+            ],
+        ),
+        (
+            "View",
+            vec![
+                ("Bigger", sel!(makeBigger:), Chosen(Action::Bigger)),
+                ("Smaller", sel!(makeSmaller:), Chosen(Action::Smaller)),
+                ("Actual Size", sel!(makeNormal:), Chosen(Action::NormalSize)),
+            ],
+        ),
+    ];
+    for (title, items) in menus {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+        for (title, action, keys) in items {
+            let shortcut = match keys {
+                Fixed(keys) => Shortcut::parse(keys),
+                Chosen(action) => settings.shortcut(action),
+            };
+            add_item(&menu, title, action, shortcut);
+        }
+        if title == "View" {
+            add_same_key(&menu, settings);
+            add_themes(&menu, mtm, settings.theme);
+        }
+        let item = NSMenuItem::new(mtm);
+        item.setSubmenu(Some(&menu));
+        bar.addItem(&item);
+    }
     bar
 }
 
-fn add_submenu(bar: &NSMenu, mtm: MainThreadMarker, title: &str, items: &[(&str, Sel, &str)]) {
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
-    for (title, action, key) in items {
-        unsafe {
-            menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str(title),
-                Some(*action),
-                &NSString::from_str(key),
-            )
-        };
+const SHIFTED: [(char, char); 21] = [
+    ('`', '~'),
+    ('1', '!'),
+    ('2', '@'),
+    ('3', '#'),
+    ('4', '$'),
+    ('5', '%'),
+    ('6', '^'),
+    ('7', '&'),
+    ('8', '*'),
+    ('9', '('),
+    ('0', ')'),
+    ('-', '_'),
+    ('=', '+'),
+    ('[', '{'),
+    (']', '}'),
+    ('\\', '|'),
+    (';', ':'),
+    ('\'', '"'),
+    (',', '<'),
+    ('.', '>'),
+    ('/', '?'),
+];
+
+fn with_shift(key: char) -> String {
+    let shifted = SHIFTED.iter().find(|(plain, _)| *plain == key);
+    shifted.map_or_else(
+        || key.to_uppercase().to_string(),
+        |(_, shifted)| shifted.to_string(),
+    )
+}
+
+fn add_item(menu: &NSMenu, title: &str, action: Sel, shortcut: Option<Shortcut>) -> Retained<NSMenuItem> {
+    let key = shortcut.map(|shortcut| match shortcut.has_shift {
+        true => with_shift(shortcut.key),
+        false => shortcut.key.to_string(),
+    });
+    let item = unsafe {
+        menu.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str(title),
+            Some(action),
+            &NSString::from_str(&key.unwrap_or_default()),
+        )
+    };
+    if let Some(shortcut) = shortcut {
+        let flags = [
+            (shortcut.has_command, NSEventModifierFlags::Command),
+            (shortcut.has_control, NSEventModifierFlags::Control),
+            (shortcut.has_option, NSEventModifierFlags::Option),
+            (shortcut.has_shift, NSEventModifierFlags::Shift),
+        ];
+        let used = flags.into_iter().filter(|(is_on, _)| *is_on);
+        let mask = used.fold(NSEventModifierFlags::empty(), |mask, (_, flag)| mask | flag);
+        item.setKeyEquivalentModifierMask(mask);
     }
-    if let Some((title, action, _)) = items.iter().find(|(.., key)| *key == "+") {
-        let same_key = unsafe {
-            menu.addItemWithTitle_action_keyEquivalent(
-                &NSString::from_str(title),
-                Some(*action),
-                &NSString::from_str("="),
-            )
-        };
-        same_key.setHidden(true);
-        same_key.setAllowsKeyEquivalentWhenHidden(true);
+    item
+}
+
+fn add_same_key(menu: &NSMenu, settings: &Settings) {
+    let bigger = settings.shortcut(Action::Bigger);
+    let Some(same) = bigger
+        .filter(|shortcut| shortcut.key == '+')
+        .map(|shortcut| Shortcut { key: '=', ..shortcut })
+        .filter(|same| !settings.uses(*same))
+    else {
+        return;
+    };
+    let item = add_item(menu, "Bigger", sel!(makeBigger:), Some(same));
+    item.setHidden(true);
+    item.setAllowsKeyEquivalentWhenHidden(true);
+}
+
+fn add_themes(menu: &NSMenu, mtm: MainThreadMarker, current: Theme) {
+    let title = NSString::from_str("Appearance");
+    let themes = NSMenu::initWithTitle(NSMenu::alloc(mtm), &title);
+    for (index, theme) in Theme::ALL.into_iter().enumerate() {
+        let item = add_item(&themes, theme.name(), sel!(chooseTheme:), None);
+        item.setTag(index as isize);
+        if theme == current {
+            item.setState(NSControlStateValueOn);
+        }
     }
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
     let item = NSMenuItem::new(mtm);
-    item.setSubmenu(Some(&menu));
-    bar.addItem(&item);
+    item.setTitle(&title);
+    item.setSubmenu(Some(&themes));
+    menu.addItem(&item);
 }

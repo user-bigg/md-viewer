@@ -1,0 +1,184 @@
+use std::{
+    cell::RefCell,
+    env, fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
+
+use super::{files::Files, menu};
+use crate::core::{
+    files,
+    settings::{self, Settings, Theme},
+    watch::Watch,
+};
+
+pub struct Preferences {
+    mtm: MainThreadMarker,
+    files: Rc<Files>,
+    path: PathBuf,
+    current: RefCell<Settings>,
+    text: RefCell<Option<String>>,
+    watch: RefCell<Option<Watch>>,
+    watched: RefCell<PathBuf>,
+    notify: fn(),
+}
+
+pub fn usual_path() -> PathBuf {
+    let home = env::home_dir().unwrap_or_default();
+    home.join(".config/md-viewer/settings.md")
+}
+
+impl Preferences {
+    pub fn new(mtm: MainThreadMarker, files: Rc<Files>, path: PathBuf, notify: fn()) -> Self {
+        files.set_settings_path(&path);
+        let preferences = Self {
+            mtm,
+            files,
+            path,
+            current: RefCell::default(),
+            text: RefCell::default(),
+            watch: RefCell::default(),
+            watched: RefCell::default(),
+            notify,
+        };
+        preferences.watch();
+        let text = preferences.read();
+        *preferences.current.borrow_mut() = Settings::parse(text.as_deref().unwrap_or_default());
+        *preferences.text.borrow_mut() = text;
+        preferences.apply();
+        preferences
+    }
+
+    pub fn current(&self) -> Settings {
+        self.current.borrow().clone()
+    }
+
+    pub fn reload(&self) {
+        self.watch();
+        let text = self.read();
+        if *self.text.borrow() == text {
+            return;
+        }
+        let settings = Settings::parse(text.as_deref().unwrap_or_default());
+        let is_missing = text.is_none() && !self.path.exists();
+        *self.text.borrow_mut() = text;
+        if !settings.is_recognized && !is_missing {
+            return;
+        }
+        let problems = settings.problems.join("\n");
+        *self.current.borrow_mut() = settings;
+        self.apply();
+        if !problems.is_empty() && self.files.is_settings_open() {
+            self.files
+                .show_problem("Some settings were not applied", &problems);
+        }
+    }
+
+    pub fn toggle_document(&self) -> bool {
+        if self.files.is_settings_open() {
+            let recent = self.files.recent_paths();
+            let mut others = recent.iter().skip(1);
+            let previous = others.find(|path| self.files.can_open(path));
+            return previous.is_some_and(|path| self.files.open_existing(path));
+        }
+        self.open();
+        true
+    }
+
+    fn open(&self) {
+        if self.path.exists() && !self.path.is_file() {
+            self.files.show_problem(
+                "Cannot open the settings",
+                "there is a folder in place of the file",
+            );
+            return;
+        }
+        if !self.path.exists() {
+            self.files.open_draft(&self.path, Settings::default().to_text());
+            return;
+        }
+        if self.whole_text().is_some() {
+            self.files.open(&self.path);
+            return;
+        }
+        let text = self.read().unwrap_or_default();
+        self.files
+            .open_draft(&self.path, Settings::parse(&text).to_text());
+        if self.files.is_settings_open() && !self.files.is_edited() {
+            self.files.show_problem(
+                "The settings file is damaged",
+                "Everything that could be read is here, the rest has its usual value. Save to replace the \
+                file; the damaged one stays next to it as settings.broken.md",
+            );
+        }
+    }
+
+    pub fn choose(&self, theme: Theme) {
+        let source = match self.whole_text() {
+            None if self.path.exists() => {
+                if !self.files.is_settings_open() {
+                    self.open();
+                }
+                if self.files.is_settings_open() {
+                    let editor = self.files.editor();
+                    editor.change_to(&settings::with_theme(&editor.source(), theme));
+                }
+                return;
+            }
+            source => source.unwrap_or_else(|| Settings::default().to_text()),
+        };
+        let text = settings::with_theme(&source, theme);
+        if self.write(&text) && self.files.is_settings_open() {
+            let editor = self.files.editor();
+            editor.change_to(&settings::with_theme(&editor.source(), theme));
+            self.files.see_current(&text);
+        }
+        self.reload();
+    }
+
+    fn whole_text(&self) -> Option<String> {
+        let text = files::read(&self.path).ok()?;
+        Settings::parse(&text).is_recognized.then_some(text)
+    }
+
+    fn read(&self) -> Option<String> {
+        files::read_damaged(&self.path).ok()
+    }
+
+    fn write(&self, text: &str) -> bool {
+        let folder = self.path.parent().unwrap_or(Path::new("/"));
+        let result = fs::create_dir_all(folder).and_then(|()| files::write(&self.path, text));
+        if let Err(error) = &result {
+            self.files
+                .show_problem("Cannot save the settings", &error.to_string());
+        }
+        result.is_ok()
+    }
+
+    fn watch(&self) {
+        let mut place = self.path.as_path();
+        while let Some(folder) = place.parent().filter(|folder| !folder.is_dir()) {
+            place = folder;
+        }
+        if *self.watched.borrow() != place {
+            *self.watched.borrow_mut() = place.to_owned();
+            *self.watch.borrow_mut() = Watch::new(place, self.notify);
+        }
+    }
+
+    fn apply(&self) {
+        let settings = self.current.borrow();
+        let app = NSApplication::sharedApplication(self.mtm);
+        let name = match settings.theme {
+            Theme::Auto => None,
+            Theme::Light => Some(unsafe { NSAppearanceNameAqua }),
+            Theme::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
+        };
+        let appearance = name.and_then(NSAppearance::appearanceNamed);
+        app.setAppearance(appearance.as_deref());
+        app.setMainMenu(Some(&menu::build(self.mtm, &settings)));
+    }
+}

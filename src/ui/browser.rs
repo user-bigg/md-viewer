@@ -158,7 +158,11 @@ impl Browser {
             return;
         };
         let is_inside = path.starts_with(&self.listing.borrow().root) && self.is_listed.get();
-        if !is_inside && let Some(folder) = path.parent() {
+        let is_side_trip = self.is_listed.get() && self.files.is_settings_open();
+        if !is_inside
+            && !is_side_trip
+            && let Some(folder) = path.parent()
+        {
             *self.listing.borrow_mut() = Rc::new(Listing {
                 root: folder.to_owned(),
                 files: Vec::new(),

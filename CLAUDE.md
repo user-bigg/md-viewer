@@ -34,9 +34,10 @@ git config core.hooksPath .githooks   # once per clone
 Read the relevant file before changing its topic:
 
 - `docs/design.md`: look, behavior, shortcuts
-- `docs/architecture.md`: layers, data flow, resource targets
+- `docs/architecture.md`: layers, data flow, threads, files on disk, resource targets
+- `docs/settings.md`: the settings file, damaged files
 - `docs/keys.md`: Enter, Backspace, numbering
-- `docs/editor.md`: marker hiding, TextKit 2, IME, text offsets
+- `docs/editor.md`: marker hiding, code colors, caret, selection, TextKit 2, IME, text offsets, tables, find, images
 
 `docs/example.md` shows every supported element. Tests read it; extend it when adding an element.
 

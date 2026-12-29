@@ -1,21 +1,17 @@
 # Design
 
-The window is the document. No toolbar, tabs or mode switches. Everything else appears on a shortcut and goes away.
+The window is the document. No toolbar, tabs or mode switches. Everything else appears on a shortcut, at once and without animation, and goes away.
 
 ## Editing in place
 
-- Text is always formatted. Inline markers (`**`, `` ` ``, `[]()`) are hidden.
-- When the caret enters a formatted span, only that span shows its markers, in a pale color.
-- Every heading shows a single pale `#`, whatever its level; the text size tells the level. The other `#` characters appear only while the caret is in the heading, so the level stays editable.
-- The `#` hangs in the left margin, so heading text lines up with the body and never shifts.
-- A click on a bullet, a number, a quote bar or in the margin puts the caret at the start of the text in that line, and dragging starts there too. The raw marker stays hidden, because the reader aims at the line, not at characters that are not on screen. `←` from the start of the text goes into the marker; while the caret is there, clicks reach it as well.
-- A click between two lines goes to the nearest one.
-- Selecting text never reveals or hides markers: text must not move under the pointer. Copying gives the Markdown source.
-- The selection covers the text column, not the margins. In code it stays inside the card, in a table inside the grid.
+- Text is always formatted. Inline markers (`**`, `` ` ``, `[]()`) are hidden. When the caret enters a formatted span, only that span shows its markers, in a pale color.
+- Every heading shows a single pale `#`, whatever its level; the text size tells the level. The other `#` characters appear only while the caret is in the heading, so the level stays editable. A heading underlined with `=` or `-` has no `#` in the file, so it shows none.
+- The `#` hangs in the left margin, so heading text lines up with the body and never shifts. In a quote or a list it stands before the text.
+- A click on a bullet, a number, a quote bar or in the margin puts the caret at the start of the text in that line, and dragging starts there too. The raw marker stays hidden, because the reader aims at the line, not at characters that are not on screen. `←` from the start of the text goes into the marker; while the caret is there, clicks reach it as well. A click between two lines goes to the nearest one.
+- Selecting text never reveals or hides markers: text must not move under the pointer. Copying gives the Markdown source. The selection covers the text column, not the margins. In code it stays inside the card, in a table inside the grid.
 - Code blocks show their full source while the caret is inside.
 - Tables are edited in place: cells are ordinary text, and the pipes stay hidden. The source never shows, whether the table is narrow or wide, and the grid does not move when the caret enters. A click on the empty part of a cell puts the caret into that cell, not into the closest text. A click below a table that ends the file goes to the empty last line, and text typed there starts a paragraph instead of a new row.
-- Clicking a checkbox toggles it. With `⌘` held, a link shows the hand pointer, and a click opens it in the default browser. A plain click only places the caret. Bare `https://` addresses are links too.
-- A file opens for reading: at the top, without a caret, and arrow keys scroll. Clicking the text places the caret and starts editing. Clicking a checkbox does not.
+- A file opens for reading: at the top, without a caret, and arrow keys scroll. Clicking the text places the caret and starts editing. Clicking a checkbox only toggles it, and clicking an image does nothing.
 
 Editing keys are described in `docs/keys.md`.
 
@@ -42,51 +38,46 @@ Spacing shows structure: the distance inside an element is always smaller than t
 | Window edge to text, top | 48 |
 
 - The column is centered and at most 640 pt wide: about 70 to 80 characters. Side margins are at least 80 pt, which leaves room for hanging markers. They shrink to 28 pt when the column would be narrower than 320 pt.
-- One left edge. Heading `#`, bullets, numbers and checkboxes hang in the margin, and text lines up with text. Wrapped lines start under the text, not under the marker.
-- Each nested list level moves 24 pt to the right, a quote 20 pt.
-- Several blank lines in the source stay several: the viewer never hides the structure of the file.
-- The viewer changes only the look. Quotes, dashes and spaces stay as typed.
+- One left edge. Heading `#`, bullets, numbers and checkboxes hang in the margin, and text lines up with text. Wrapped lines start under the text, not under the marker. Each nested list level moves 24 pt to the right, a quote 20 pt.
+- Several blank lines in the source stay several: the viewer never hides the structure of the file. Quotes, dashes and spaces stay as typed.
 
-## Resizing
+## Window and text size
 
 The line at the top edge stays in place while the window changes size, and returns exactly when the window gets its old width back. Text wraps to the new width at every step, so nothing changes when the mouse button is released. The window never shows blank areas. An image moves only when the text above it wraps differently.
 
-The window opens with the size and at the place it had last time. Both live in the system preferences next to the text size, not in a file of our own; the system also brings the window back when its screen is gone.
+The window opens with the size and at the place it had last time. Both live in the system preferences, not in a file of our own; the system also brings the window back when its screen is gone.
 
-## Text size
-
-`⌘+` scales the whole page: text, images, spacing and the column, which then wraps to the window. Proportions stay the same at every size. The size is remembered between launches. `⌘=` works like `⌘+`, without `⇧`. The sidebar and the palette keep the system size.
+`⌘+` scales the whole page: text, images, spacing and the column, which then wraps to the window. Proportions stay the same at every size. The size is remembered in the same preferences. `⌘=` works like `⌘+`, without `⇧`. The sidebar and the palette keep the system size.
 
 ## Elements
 
 - The caret is as tall as the letters, from ascender to descender, and sits on the baseline: 19 pt in body text. It never takes the line height, so it stays the same next to wrapped lines, list items and blank lines. It changes only with the font: taller in headings, shorter in code.
-- Code blocks sit on a soft card with 8 pt corners and 16 pt padding. The fences live inside that padding, so revealing them does not move the code.
-- Code with a known language after the fence is colored: words of the language, strings, numbers, types, calls, keys and comments. Punctuation and names stay plain, so the colors show structure. Unknown languages and blocks without a language stay plain: guessing would often be wrong. The palette is that of GitHub, because readers of Markdown know it and it is readable on both backgrounds.
+- Code blocks sit on a soft card with 8 pt corners and 16 pt padding; indented code has 12 pt above and below. The fences live inside that padding, so revealing them does not move the code.
+- Code with a known language after the fence is colored: words of the language, strings, numbers, types, calls, keys, comments, and added and removed lines of a diff. Punctuation and names stay plain, so the colors show structure. Unknown languages and blocks without a language stay plain: guessing would often be wrong. The palette is that of GitHub, because readers of Markdown know it and it is readable on both backgrounds.
 - Inline code has a rounded background with 3 pt side padding.
-- The mouse pointer is an arrow over checkboxes and images, because a click there does not place the caret. Over text it is the text cursor.
+- The mouse pointer is an arrow over checkboxes and images, because a click there does not place the caret. Over a link it is a hand while `⌘` is held. Elsewhere it is the text cursor.
 - Quotes have a thin 2 pt gray bar that runs without breaks through the whole quote. It starts level with the letters, not with the line box. A nested quote adds its own bar. While the caret is in the marker, each `>` stands next to its bar, and the text does not move.
 - Tables have no frame: a line under the header and thin lines between rows. Columns are as wide as their text, 28 pt apart, and the first one lines up with the body. If the table does not fit, text wraps inside its cells.
 - Hidden characters show as a small badge with a yellow warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. Resting the pointer on a badge says “Invisible character”, the same for all of them: the code on the badge is enough for those who want to know more. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
 - Links have a thin line under the text, at 40 % of the link color, with gaps around descenders. The line marks a link without relying on color alone and stays quieter than the text. It is always there: nothing changes on hover except the pointer.
-- Only `http`, `https` and `mailto` links open. A document must not start apps or open local files with a click.
-- Images fit the column, up to 420 pt high. One click on an image does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. Resting the pointer on an image shows its description. A missing or remote image shows the description in its place; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Images on network volumes and files not downloaded from iCloud count as remote.
-- Colors come from the system and follow its appearance. Three exceptions: code has its own palette, links on dark are lighter and softer, because the system blue is too saturated there, and found text has its own colors. The accent is only for links and checked boxes.
+- `⌘` with a click opens a link; a plain click only places the caret. `http`, `https` and `mailto` links open in the default app, links to Markdown files in the same window. Nothing else opens: a document must not start apps or open other local files with a click. Bare `http://` and `https://` addresses are links too.
+- An image is drawn when it stands alone in a one-line paragraph. Inside a sentence it shows its description, in italics. A missing or remote image does the same; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Files not downloaded from iCloud count as remote, and so do network volumes, except the one the document is on.
+- Images fit the column, up to 420 pt high. One click does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. Resting the pointer on an image shows its description.
+- Colors come from the system and follow its appearance, unless the settings choose light or dark. Three exceptions: code has its own palette, links on dark are lighter and softer, because the system blue is too saturated there, and found text has its own colors. The accent and link colors are only for checked boxes, links and the matching letters in the palette.
 - Found text has a translucent yellow background with rounded corners, as tall as the letters. The current match is stronger than the rest. On dark it is violet: a translucent yellow turns brown or olive there. The page is never dimmed. An edit clears the highlight until the next search.
-- No animations: the sidebar and the palette appear at once.
 
 ## Files
 
-- One window. The sidebar and the palette switch files inside it.
-- The sidebar is closed by default. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
-- The root is the folder of the first opened file. Opening a file outside it changes the root. It lists `.md`, `.markdown` and `.mdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
-- Hidden files, `node_modules`, build caches and folders named `Library` are left out. Of the home folder and anything above it, only the top level is listed: walking it would take long and bring up permission requests.
-- The palette lists recent files first until you type, then fuzzy-matches names. Content search uses the same palette and opens the file at the match. Both also see unsaved text. Content search skips files not downloaded from iCloud, because reading them would download them.
-- A capital letter in the query makes content search match case.
+- One window. The sidebar and the palette switch files inside it. The sidebar is closed by default. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
+- The root is the folder of the first opened file. Opening a file outside it changes the root. The sidebar lists `.md`, `.markdown` and `.mdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
+- Hidden files, `node_modules`, `bower_components`, build caches and folders named `Library` are left out. Of the home folder, anything above it and the top folders of the disk, only the top level is listed: walking it would take long and bring up permission requests. The list stops at 20,000 files.
+- The palette lists the files opened since launch first until you type, then fuzzy-matches names. Content search uses the same palette and opens the file at the match. It also sees unsaved text. It skips files not downloaded from iCloud, because reading them would download them. It shows up to 20 matches of a file and 200 in all.
+- A capital letter in the query makes both searches match case.
 - The selected row is gray, not the accent color, so the list stays quieter than the page.
 
 ## Shortcuts
 
-Keep this list short. A new shortcut needs a strong reason.
+Keep this list short. A new shortcut needs a strong reason. These are the usual ones; the settings can change them, see `docs/settings.md`.
 
 | Keys | Action |
 |---|---|
@@ -94,19 +85,21 @@ Keep this list short. A new shortcut needs a strong reason.
 | `⌘P` | go to file |
 | `⇧⌘F` | search in all files |
 | `⌘F` | find in document |
+| `⌘G` / `⇧⌘G` | next / previous match |
 | `⌘B` | toggle the sidebar |
 | `⌘S` | save |
 | `⌘+` / `⌘−` / `⌘0` | text size |
+| `⌘,` | settings, and back |
 
-`⌘B` belongs to the sidebar, so there is no shortcut for bold.
+`⌘B` belongs to the sidebar, so there is no shortcut for bold. Other standard keys, such as `⌘W` and `⌘Z`, work as everywhere and are not listed.
 
 ## Opening and saving
 
+- Started without a file, the app asks for one. Cancel quits, because there is nothing to show.
 - Saving is explicit. This is a viewer first, and a stray key press must not change a file.
-- Unsaved text stays in memory when you switch files, together with the caret and the page position. A dot marks it in the title and the sidebar. Undoing back to the saved text removes the dot.
+- Unsaved text stays in memory when you switch files, together with the caret and the page position. A dot marks it in the title and the sidebar. Undoing back to the saved text removes the dot. The undo history does not survive the switch.
 - Closing the window or quitting with unsaved text asks about each file.
 - A path that does not exist opens an empty page. The file appears only when it is saved.
-- Links to `.md` files open in the same window.
 - When another program changes the open file, the page updates in place. With unsaved edits the app asks, once per change, and keeping your version is the default. Saving over someone else's change also asks.
 - A deleted file stays open and counts as unsaved, because the only copy is in memory. A listed file that is gone shows an error, not an empty page.
 

@@ -1,7 +1,8 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
-    fs, io,
+    fs,
+    io::{self, Write},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -36,12 +37,13 @@ struct Document {
     path: PathBuf,
     seen: u64,
     is_on_disk: bool,
+    draft: Option<u64>,
     kept: Option<Kept>,
 }
 
 impl Document {
     fn differs(&self, mark: u64) -> bool {
-        mark != if self.is_on_disk {
+        mark != if self.is_on_disk || self.draft.is_some() {
             self.seen
         } else {
             fingerprint("")
@@ -51,6 +53,7 @@ impl Document {
     fn see(&mut self, mark: u64) {
         self.seen = mark;
         self.is_on_disk = true;
+        self.draft = None;
     }
 }
 
@@ -70,6 +73,7 @@ pub struct Files {
     on_disk_change: fn(),
     on_change: OnceCell<Box<dyn Fn()>>,
     recent: RefCell<Vec<PathBuf>>,
+    settings: OnceCell<PathBuf>,
 }
 
 impl Files {
@@ -90,6 +94,7 @@ impl Files {
             on_disk_change,
             on_change: OnceCell::new(),
             recent: RefCell::default(),
+            settings: OnceCell::new(),
         });
         let weak = Rc::downgrade(&files);
         files.editor.on_edited(move || {
@@ -112,6 +117,35 @@ impl Files {
 
     pub fn current_path(&self) -> Option<PathBuf> {
         Some(self.documents.borrow()[self.current.get()?].path.clone())
+    }
+
+    pub fn set_settings_path(&self, path: &Path) {
+        let _ = self.settings.set(path.to_owned());
+        self.mark_choices();
+    }
+
+    fn is_settings(&self, path: &Path) -> bool {
+        let settings = self.settings.get();
+        settings.is_some_and(|settings| files::same_file(settings, path))
+    }
+
+    pub fn is_settings_open(&self) -> bool {
+        self.current_path().is_some_and(|path| self.is_settings(&path))
+    }
+
+    fn mark_choices(&self) {
+        self.editor.set_single_choice(self.is_settings_open());
+    }
+
+    pub fn see_current(&self, text: &str) {
+        if let Some(index) = self.current.get() {
+            self.documents.borrow_mut()[index].see(fingerprint(text));
+            self.show_state();
+        }
+    }
+
+    pub fn show_problem(&self, title: &str, reason: &str) {
+        self.asking(|ask| ask.show_error(title, reason));
     }
 
     pub fn recent_paths(&self) -> Vec<PathBuf> {
@@ -162,19 +196,21 @@ impl Files {
         Some(folder_of(path))
     }
 
-    pub fn open_existing(&self, path: &Path) -> bool {
-        let is_kept = || {
-            let documents = self.documents.borrow();
-            let mut known = documents
-                .iter()
-                .enumerate()
-                .filter(|(_, document)| files::same_file(&document.path, path));
-            known.any(|(index, document)| {
+    pub fn can_open(&self, path: &Path) -> bool {
+        let documents = self.documents.borrow();
+        let mut known = documents
+            .iter()
+            .enumerate()
+            .filter(|(_, document)| files::same_file(&document.path, path));
+        path.exists()
+            || known.any(|(index, document)| {
                 self.current.get() == Some(index)
                     || document.kept.as_ref().is_some_and(|kept| kept.text.is_some())
             })
-        };
-        if !path.exists() && !is_kept() {
+    }
+
+    pub fn open_existing(&self, path: &Path) -> bool {
+        if !self.can_open(path) {
             self.error(
                 "Cannot open",
                 path,
@@ -186,6 +222,14 @@ impl Files {
     }
 
     pub fn open(&self, path: &Path) -> bool {
+        self.open_text(path, None)
+    }
+
+    pub fn open_draft(&self, path: &Path, text: String) -> bool {
+        self.open_text(path, Some(text))
+    }
+
+    fn open_text(&self, path: &Path, draft: Option<String>) -> bool {
         let known = {
             let documents = self.documents.borrow();
             documents
@@ -196,11 +240,13 @@ impl Files {
             return true;
         }
         let kept = known.and_then(|index| self.documents.borrow_mut()[index].kept.take());
+        let disk = draft.is_some().then(|| disk_state(path));
         let (text, place, is_edited) = match kept {
             Some(Kept {
                 text: Some(text),
                 place,
             }) => (text, Some(place), true),
+            _ if draft.is_some() => (draft.unwrap_or_default(), None, false),
             kept => match files::read(path) {
                 Ok(text) => (text, kept.map(|kept| kept.place), false),
                 Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
@@ -221,6 +267,7 @@ impl Files {
                     path: files::real_path(path),
                     seen: mark,
                     is_on_disk: path.exists(),
+                    draft: None,
                     kept: None,
                 });
                 documents.len() - 1
@@ -228,6 +275,7 @@ impl Files {
             if !is_edited {
                 documents[index].seen = mark;
                 documents[index].is_on_disk = path.exists();
+                documents[index].draft = disk;
             }
             index
         };
@@ -242,6 +290,7 @@ impl Files {
         if let Some(place) = place {
             self.editor.go_to(&place);
         }
+        self.mark_choices();
         self.watch_current();
         self.show_state();
         if is_edited {
@@ -309,15 +358,23 @@ impl Files {
     fn write(&self, index: usize, text: &str) -> bool {
         let path = self.documents.borrow()[index].path.clone();
         let now = files::read(&path).ok().map(|text| fingerprint(&text));
-        let is_known = {
+        let (is_known, has_draft) = {
             let document = &self.documents.borrow()[index];
-            document.is_on_disk && now == Some(document.seen)
+            let is_draft = document.draft.is_some_and(|disk| disk == disk_state(&path));
+            (
+                is_draft || document.is_on_disk && document.draft.is_none() && now == Some(document.seen),
+                document.draft.is_some(),
+            )
         };
         let is_changed_elsewhere = path.exists() && !is_known && now != Some(fingerprint(text));
         if is_changed_elsewhere && !self.asking(|ask| ask.whether_to_overwrite(&name_of(&path))) {
             return false;
         }
-        if let Err(error) = files::write(&path, text) {
+        let result = match has_draft {
+            true => prepare_draft(&path).and_then(|()| files::write(&path, text)),
+            false => files::write(&path, text),
+        };
+        if let Err(error) = result {
             self.error("Cannot save", &path, &error);
             return false;
         }
@@ -334,7 +391,14 @@ impl Files {
             return;
         };
         let (path, seen, is_on_disk) = {
-            let document = &self.documents.borrow()[index];
+            let document = &mut self.documents.borrow_mut()[index];
+            if let Some(disk) = document.draft {
+                if disk == disk_state(&document.path) || files::read(&document.path).is_err() {
+                    return;
+                }
+                document.draft = None;
+                document.is_on_disk = true;
+            }
             (document.path.clone(), document.seen, document.is_on_disk)
         };
         let text = match files::read(&path) {
@@ -441,6 +505,35 @@ impl Files {
         let title = format!("{title} “{}”", name_of(path));
         self.asking(|ask| ask.show_error(&title, &error.to_string()));
     }
+}
+
+fn disk_state(path: &Path) -> u64 {
+    fs::read(path).map_or(0, |bytes| fingerprint(&String::from_utf8_lossy(&bytes)))
+}
+
+fn prepare_draft(path: &Path) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    if !path.is_file() {
+        return Ok(());
+    }
+    let bytes = fs::read(path)?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    for number in 1.. {
+        let number = if number > 1 {
+            format!("-{number}")
+        } else {
+            String::new()
+        };
+        let copy = path.with_file_name(format!("{stem}.broken{number}.md"));
+        match fs::File::create_new(&copy) {
+            Ok(mut file) => return file.write_all(&bytes).and_then(|()| file.sync_all()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn name_of(path: &Path) -> String {

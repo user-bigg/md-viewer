@@ -20,9 +20,17 @@ use objc2_foundation::{
     NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSUserDefaults, ns_string,
 };
 
-use super::{alerts::Alerts, browser::Browser, editor::Editor, files::Files, menu, palette::Mode, theme};
+use super::{
+    alerts::Alerts,
+    browser::Browser,
+    editor::Editor,
+    files::Files,
+    palette::Mode,
+    settings::{self, Preferences},
+    theme,
+};
 
-use crate::core::workspace::EXTENSIONS;
+use crate::core::{settings::Theme, workspace::EXTENSIONS};
 
 const DISK_CHECK_DELAY: f64 = 0.1;
 
@@ -30,6 +38,7 @@ const DISK_CHECK_DELAY: f64 = 0.1;
 struct Ivars {
     files: OnceCell<Rc<Files>>,
     browser: OnceCell<Rc<Browser>>,
+    preferences: OnceCell<Preferences>,
     is_closing: Cell<bool>,
     is_check_planned: Cell<bool>,
 }
@@ -77,6 +86,7 @@ define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
             self.files().check_disk();
+            self.preferences().reload();
             self.browser().refresh_if_shown();
         }
     }
@@ -98,7 +108,24 @@ define_class!(
 
         #[unsafe(method(saveDocument:))]
         fn save_document(&self, _sender: Option<&AnyObject>) {
-            self.files().save();
+            if self.files().save() {
+                self.preferences().reload();
+            }
+        }
+
+        #[unsafe(method(toggleSettings:))]
+        fn toggle_settings(&self, _sender: Option<&AnyObject>) {
+            if !self.preferences().toggle_document() {
+                self.choose_file();
+            }
+        }
+
+        #[unsafe(method(chooseTheme:))]
+        fn choose_theme(&self, sender: Option<&NSMenuItem>) {
+            let theme = sender.and_then(|item| Theme::ALL.get(usize::try_from(item.tag()).ok()?));
+            if let Some(theme) = theme {
+                self.preferences().choose(*theme);
+            }
         }
 
         #[unsafe(method(goToFile:))]
@@ -152,6 +179,7 @@ define_class!(
         fn check_disk(&self) {
             self.ivars().is_check_planned.set(false);
             self.files().check_disk();
+            self.preferences().reload();
             self.browser().refresh_if_shown();
         }
 
@@ -208,6 +236,13 @@ impl AppDelegate {
         unsafe { editor.performTextFinderAction(Some(&item)) };
     }
 
+    fn preferences(&self) -> &Preferences {
+        self.ivars()
+            .preferences
+            .get()
+            .expect("the settings are read before the app runs")
+    }
+
     fn browser(&self) -> &Browser {
         self.ivars()
             .browser
@@ -252,7 +287,6 @@ pub fn run(path: Option<&Path>) -> bool {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = AppDelegate::new(mtm);
-    app.setMainMenu(Some(&menu::build(mtm)));
 
     let frame = NSRect::new(NSPoint::ZERO, NSSize::new(960.0, 760.0));
     let window = window(mtm, frame);
@@ -265,6 +299,8 @@ pub fn run(path: Option<&Path>) -> bool {
     let browser = Browser::new(mtm, window.clone(), page, files.clone(), frame);
     let _ = delegate.ivars().files.set(files.clone());
     let _ = delegate.ivars().browser.set(browser);
+    let preferences = Preferences::new(mtm, files.clone(), settings::usual_path(), disk_changed);
+    let _ = delegate.ivars().preferences.set(preferences);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     if path.is_some_and(|path| !files.open(path)) {

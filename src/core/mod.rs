@@ -9,6 +9,7 @@ pub mod links;
 pub mod markdown;
 pub mod offsets;
 pub mod search;
+pub mod settings;
 pub mod specials;
 pub mod style;
 pub mod table;

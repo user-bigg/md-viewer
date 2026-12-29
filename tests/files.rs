@@ -8,14 +8,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use md_viewer::core::settings::{Action, Settings, Theme};
 use md_viewer::ui::{
     editor::Editor,
     files::{Ask, Files, Unsaved},
+    menu,
+    settings::Preferences,
 };
-use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSTextInputClient, NSTextSelectionDataSource, NSWindow,
-    NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSTextInputClient,
+    NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString};
 
@@ -170,6 +173,7 @@ fn main() {
     switching_while_saving(&Desk::new(mtm, "saving2"));
     closing_during_composition(&Desk::new(mtm, "input"));
     links_and_errors(&Desk::new(mtm, "links"));
+    check_settings(mtm);
     println!("files test passed");
 }
 
@@ -546,4 +550,239 @@ fn links_and_errors(desk: &Desk) {
     );
     assert!(!desk.files.open(Path::new("/dev/null")));
     desk.answers.take();
+}
+
+fn check_settings(mtm: MainThreadMarker) {
+    let desk = Desk::new(mtm, "settings");
+    let app = NSApplication::sharedApplication(mtm);
+    let page = desk.file("page.md", "page");
+    desk.files.open(&page);
+    let path = desk.folder.join("config/md-viewer/settings.md");
+    let preferences = Preferences::new(mtm, desk.files.clone(), path.clone(), || {});
+    let shown = |action: Action| {
+        let shortcut = preferences.current().shortcut(action);
+        shortcut.map(|shortcut| shortcut.to_string()).unwrap_or_default()
+    };
+    let key_of = |menu: isize, item: isize| {
+        let menu = app
+            .mainMenu()
+            .unwrap()
+            .itemAtIndex(menu)
+            .unwrap()
+            .submenu()
+            .unwrap();
+        menu.itemAtIndex(item).unwrap().keyEquivalent().to_string()
+    };
+    assert_eq!(key_of(3, 0), "p");
+    let press = |typed: &str, shifted: &str, code: u16, flags: NSEventModifierFlags| {
+        let [typed, shifted] = [typed, shifted].map(NSString::from_str);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::ZERO,
+            flags,
+            0.0,
+            0,
+            None,
+            &typed,
+            &shifted,
+            false,
+            code,
+        );
+        let menu = menu::build(mtm, &Settings::parse("| Find | ⇧⌘/ |\n| Save | ⌃⌥S |\n"));
+        let mut found = None;
+        for index in 0..menu.numberOfItems() {
+            let menu = menu.itemAtIndex(index).unwrap().submenu().unwrap();
+            for item in menu.itemArray() {
+                unsafe { item.setTarget(Some(&*app)) };
+                unsafe { item.setAction(Some(sel!(hash))) };
+            }
+            menu.setAutoenablesItems(false);
+            if menu.performKeyEquivalent(&event.clone().unwrap()) {
+                found = Some(menu.title().to_string());
+            }
+        }
+        found
+    };
+    let command = NSEventModifierFlags::Command;
+    let shift = NSEventModifierFlags::Shift;
+    assert_eq!(press("p", "p", 35, command).as_deref(), Some("Go"));
+    assert_eq!(press("f", "F", 3, command | shift).as_deref(), Some("Go"));
+    assert_eq!(press("/", "?", 44, command | shift).as_deref(), Some("Edit"));
+    assert_eq!(press("f", "f", 3, command), None, "the usual key is free");
+
+    preferences.toggle_document();
+    assert!(desk.editor.source().starts_with("# Settings\n"));
+    assert!(!path.exists(), "looking at the settings creates nothing");
+    assert!(!desk.files.is_edited() && desk.files.may_close());
+    preferences.toggle_document();
+    assert_eq!(desk.editor.source(), "page", "the same key goes back");
+
+    preferences.toggle_document();
+    let place = |part: &str| {
+        let source = desk.editor.source();
+        source[..source.find(part).unwrap()].encode_utf16().count()
+    };
+    assert!(desk.editor.toggle_task(place("Dark")));
+    let themes = "- [ ] Auto\n- [ ] Light\n- [x] Dark\n";
+    assert!(desk.editor.source().contains(themes), "one theme at a time");
+    assert!(desk.editor.toggle_task(place("Dark")));
+    assert!(desk.editor.source().contains(themes), "and always one");
+    assert_eq!(
+        preferences.current().theme,
+        Theme::Auto,
+        "nothing changes before saving"
+    );
+    assert!(desk.files.save(), "the folder is created");
+    preferences.reload();
+    assert_eq!(preferences.current().theme, Theme::Dark);
+    assert!(app.appearance().is_some());
+    assert_eq!(desk.answers.take(), Vec::<String>::new());
+
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("⌘P", "⌘K")).unwrap();
+    desk.files.check_disk();
+    preferences.reload();
+    assert_eq!(
+        (shown(Action::GoToFile).as_str(), key_of(3, 0).as_str()),
+        ("⌘K", "k")
+    );
+    assert!(desk.editor.source().contains("⌘K"), "the open page follows");
+
+    let half = b"\xff\xfe- [ ] Auto\n- [x] Light\n\n| Go to file | \xe2\x8c\x98J |\n| Find | \xe2\x8c";
+    fs::write(&path, b"\xff\xfe\x00").unwrap();
+    preferences.reload();
+    assert_eq!(shown(Action::GoToFile), "⌘K", "garbage keeps the last settings");
+    preferences.toggle_document();
+    fs::write(&path, half).unwrap();
+    preferences.reload();
+    assert_eq!(
+        preferences.current().theme,
+        Theme::Light,
+        "what can be read is used"
+    );
+    desk.answers.take();
+    preferences.toggle_document();
+    assert!(desk.answers.take()[0].starts_with("The settings file is damaged"));
+    let source = desk.editor.source();
+    assert!(source.contains("- [x] Light") && source.contains("⌘J") && source.contains("| Find | `⌘F` |"));
+    assert_eq!(fs::read(&path).unwrap(), half, "the file waits for a save");
+    desk.files.check_disk();
+    assert_eq!(desk.editor.source(), source);
+    assert!(desk.files.save());
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    assert_eq!(fs::read(path.with_file_name("settings.broken.md")).unwrap(), half);
+    assert_eq!(
+        desk.answers.take(),
+        Vec::<String>::new(),
+        "no questions about own files"
+    );
+
+    preferences.toggle_document();
+    preferences.choose(Theme::Auto);
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("- [x] Auto\n- [ ] Light")
+    );
+    assert_eq!(preferences.current().theme, Theme::Auto);
+    assert!(app.appearance().is_none());
+    fs::write(&path, "| Find | hello |\n").unwrap();
+    preferences.toggle_document();
+    fs::write(&path, "| Find | hello again |\n").unwrap();
+    desk.files.check_disk();
+    preferences.reload();
+    assert!(
+        desk.answers.take()[0].contains("hello again"),
+        "a mistake is explained"
+    );
+    assert_eq!(shown(Action::Find), "⌘F");
+
+    fs::write(&path, half).unwrap();
+    preferences.toggle_document();
+    preferences.toggle_document();
+    assert!(desk.files.save());
+    desk.answers.take();
+    let second = path.with_file_name("settings.broken-2.md");
+    assert_eq!(fs::read(second).unwrap(), half, "an older copy is never replaced");
+
+    fs::remove_file(&page).unwrap();
+    desk.files.open(&path);
+    assert!(!preferences.toggle_document(), "there is nothing to go back to");
+    assert_eq!(desk.answers.take(), Vec::<String>::new());
+
+    let notes = "- [x] milk\n- [ ] ask about [x] boxes\n- [ ] third\n\n- [x] Auto\n- [ ] Dark\n";
+    fs::write(&path, notes).unwrap();
+    desk.files.check_disk();
+    assert!(desk.editor.toggle_task(place("third")));
+    assert_eq!(
+        desk.editor.source(),
+        notes.replace("[ ] third", "[x] third"),
+        "notes are ordinary"
+    );
+    assert!(desk.editor.toggle_task(place("third")));
+    assert!(desk.editor.toggle_task(place("Dark")));
+    let dark = notes.replace("[x] Auto\n- [ ] Dark", "[ ] Auto\n- [x] Dark");
+    assert_eq!(desk.editor.source(), dark);
+    desk.editor.undoManager().unwrap().undo();
+    assert_ne!(desk.editor.source(), dark, "a choice can be undone");
+
+    desk.type_at(0, "mine ");
+    let mine = desk.editor.source();
+    preferences.choose(Theme::Light);
+    assert_eq!(preferences.current().theme, Theme::Light);
+    assert!(
+        !fs::read_to_string(&path).unwrap().contains("mine"),
+        "other edits wait for a save"
+    );
+    assert!(desk.editor.source().starts_with("mine ") && desk.files.is_edited());
+    desk.editor.undoManager().unwrap().undo();
+    assert!(desk.editor.source().len() <= mine.len());
+    assert!(desk.files.save());
+    assert_eq!(desk.answers.take(), Vec::<String>::new());
+
+    let linked = Desk::new(mtm, "linked");
+    let target = linked.file("dot.md", "");
+    fs::write(&target, b"\xff- [x] Dark\n- [x] Light\n").unwrap();
+    let link = linked.folder.join("settings.md");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let preferences = Preferences::new(mtm, linked.files.clone(), link.clone(), || {});
+    preferences.toggle_document();
+    assert!(linked.files.save());
+    assert!(link.is_symlink(), "a link to dotfiles stays a link");
+    assert!(fs::read_to_string(&target).unwrap().starts_with("# Settings"));
+
+    let late = Desk::new(mtm, "late");
+    let path = late.folder.join("a/b/settings.md");
+    let before = DISK_CHANGES.load(Ordering::Relaxed);
+    let changed = || {
+        DISK_CHANGES.fetch_add(1, Ordering::Relaxed);
+    };
+    let preferences = Preferences::new(mtm, late.files.clone(), path.clone(), changed);
+    let wait = |last: usize| {
+        let started = Instant::now();
+        while DISK_CHANGES.load(Ordering::Relaxed) == last {
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "no news about a new file"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    wait(before);
+    preferences.reload();
+    std::thread::sleep(Duration::from_millis(100));
+    let before = DISK_CHANGES.load(Ordering::Relaxed);
+    fs::write(&path, "- [x] Dark\n").unwrap();
+    wait(before);
+    preferences.reload();
+    assert_eq!(preferences.current().theme, Theme::Dark, "a new file is noticed");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    preferences.reload();
+    preferences.toggle_document();
+    assert!(late.answers.take()[0].contains("folder"));
+    app.setAppearance(None);
 }

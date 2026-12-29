@@ -6,8 +6,6 @@ Markers stay in the text and are hidden with attributes only: a near-zero font s
 
 Styling must never change characters. That would put formatting into the undo history and could corrupt the file.
 
-If near-zero fonts cause visual glitches, the alternative is to substitute displayed paragraphs through the `NSTextContentStorage` delegate.
-
 ## Code colors
 
 - `core::highlight` is a small lexer with one table per language in `core::languages`. Ready-made libraries need a regex engine or a C grammar per language, which is larger than the whole app. The price is precision: the lexer knows words, strings and comments, not the grammar. When in doubt, leave the text plain: a missing color is better than a wrong one.
@@ -25,8 +23,8 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 ## Caret
 
 - AppKit draws the caret in its own `NSTextInsertionIndicator` subview and stretches it to the line height. `drawInsertionPoint` is not called on TextKit 2, and there is no public height setting.
-- The editor corrects the frame after `updateInsertionPointStateAndRestartTimer` and `layout`. It keeps the position AppKit chose, because only AppKit knows which side of a soft wrap the caret is on. The correction must give the same result when repeated. Check it on every new macOS version.
-- AppKit does not move the caret while its line is off screen, so after a resize it shows up over other text. The editor computes the place itself and moves the caret away while its line is not laid out.
+- The editor corrects the frame after `updateInsertionPointStateAndRestartTimer` and `layout`. The correction must give the same result when repeated. Check it on every new macOS version.
+- The editor computes the place itself. AppKit does not move the caret while its line is off screen, so after a resize it shows up over other text; the editor moves it away until its line is laid out. The selection affinity tells which side of a soft wrap the caret is on. Only in lines with right-to-left text the editor keeps the horizontal position of AppKit.
 - Do not change text attributes on hover. It resets the mouse pointer, which then flickers.
 - The empty line at the end of a file takes its height from the typing attributes, not from the text.
 - Reading mode is a non-editable text view. A first responder check is not enough: the scroll view passes focus to the editor when the window opens.
@@ -44,11 +42,8 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - Comparing lines with the previous version is not enough to find what to restyle: a pasted copy of the line below looks unchanged. Lines touched by the edit are always restyled.
 - An edit can change the blocks after it: an opening code fence affects everything up to its closing fence. Compare the parsed blocks, not just the edited line.
 - Do not restyle while the text view has marked text. It breaks input method composition.
-
 - Undo changes the text without sending `textDidChange`, so the editor listens for the undo notifications. Selection callbacks can arrive in the middle of an edit, when changing the storage is not safe: skip them while the parsed blocks are stale. The text storage delegate marks parsed blocks as stale; refresh them before using their ranges, or styling runs out of bounds.
-
-- Loading a text must clear the undo history. Otherwise undo applies edits of the previous document to the new one.
-
+- Loading a text, or reloading it from disk, must clear the undo history. Otherwise undo applies edits of the previous text to the new one.
 - Restyling text above the screen moves the page: TextKit 2 replaces exact heights of invisible text with estimates. This happens when the caret leaves a heading that is scrolled away. Remember the line at the top edge before restyling, then scroll so that it stays in place and lay out the viewport again. Scroll offsets themselves may change; what matters is the position on screen.
 
 ## TextKit 2
@@ -57,18 +52,17 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - Accessing `layoutManager` on the text view silently switches it to TextKit 1. Use `textLayoutManager`; if it is nil, the switch has happened.
 - `textLineFragments` can be nil before layout, although the bindings declare it as always present. Read it through `Fragment::lines`, or the app crashes.
 - `NSTextTable` also forces TextKit 1, so tables are built by hand. See below.
-
-- Never edit the text storage or lay out the viewport inside a method that AppKit calls while it resizes the text view, such as `setFrameSize:` or `viewDidEndLiveResize`. AppKit keeps the viewport range across these calls without retaining it, and crashes when a new layout replaces it. The scroll view does this work after AppKit has finished.
+- Never edit the text storage or lay out the viewport inside a method that AppKit calls while it resizes the text view, such as `setFrameSize:` or `viewDidEndLiveResize`. AppKit keeps the viewport range across these calls without retaining it, and crashes when a new layout replaces it. The scroll view does this work after AppKit has finished. In `viewDidEndLiveResize` the editor holds the range itself during the call to AppKit and restores the place after it.
 - Do not let the text container track the width of the view. AppKit then keeps the old width while the window is dragged and wraps the text only on release. The scroll view sets the width at every step instead.
 - To keep the page in place, lay out the line at the top edge, scroll to it, and only then lay out the viewport. In the other order, TextKit fills the screen around the old position and what is below the top line lands in the wrong place at every second step. Test this on a short document: a long one hides it.
 - Inside an image, the place at the top edge is kept as a share of its height, because the image changes size with the column.
-- Drawing reads the column width from the text container. Do not store it in attributes: restyling at every step makes resizing slow.
+- Drawing reads the column width from the text container. Do not store it in attributes: restyling at every step makes resizing slow. Only images and tables that change size are restyled.
 - In a narrow window the page is wider than the window and starts to the left of it, so only empty margin is cut off. The clip view blocks sideways scrolling. Do not use a negative container inset for this: TextKit 2 then draws nothing at all.
 - With a vertical container inset, TextKit 2 stops drawing before the bottom of the window. The editor extends the viewport bounds by a margin in both directions. The margin also covers fast scrolling.
 
 ## Offsets
 
-The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for any non-ASCII text. Convert only in the offsets module, and test it with Cyrillic and emoji. Never slice a Rust string with an AppKit offset.
+The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for any non-ASCII text. Convert parser offsets only in the offsets module, and test it with Cyrillic and emoji. Never slice a Rust string with an AppKit offset.
 
 - Read text through `Editor::text`. The standard conversion returns an empty string for the whole document if it contains one broken surrogate.
 - Lines end with `\n`, `\r\n`, `\r` or U+2029, because AppKit starts a paragraph after each of them.
@@ -78,8 +72,8 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 ## Tables
 
 - A row is one line of text. Hidden pipes get a kerning that pushes the next cell to its column, so selection, undo and typing work as in any text.
-- A paragraph cannot wrap in several columns, so the layout fragment draws the cells of a table that does not fit. Only the cell with the caret is live text: the paragraph indents squeeze it into its column, where it wraps by itself. A click first makes the cell live, then goes to AppKit as usual.
-- In drawn cells the system knows neither letters nor lines, so the editor follows the mouse itself and the fragment draws the selection.
+- A paragraph cannot wrap in several columns, so the layout fragment draws the cells of a table that does not fit or has right-to-left text. Only the cell with the caret is live text: the paragraph indents squeeze it into its column, where it wraps by itself.
+- In drawn cells the system knows neither letters nor lines, so the editor follows the mouse itself and the fragment draws the selection. A single click there never reaches AppKit. A double click first makes the cell live, then goes to AppKit, which selects the word.
 - The caret can end up after the last hidden pipe, for example after a paste or `⌘→`. Move it into the cell before any key or typed text, or the edit breaks the row.
 - Column widths depend on every row. After an edit, rows whose spacing changed are restyled, not only the edited one. Widths of cell texts are cached.
 - A tab ignores kerning and moves the columns, so rows show tabs as no-break spaces.
@@ -100,8 +94,8 @@ AppKit gives control and zero-width characters no width, even with kerning. The 
 
 Some of them, such as U+200D, form one character with the letter before them, and the system would delete both. Backspace removes only the badge, because the reader sees two things. Forward delete still removes both: the caret cannot stand between them, and after a partial deletion the next press would remove the character before.
 
-Hints for badges are system tooltips. Their areas must exist before the pointer arrives: the system does not notice a pointer that is already inside a new area. So all badges on screen get them shortly after every restyling, scroll and resize.
+Hints for badges and images are system tooltips. Their areas must exist before the pointer arrives: the system does not notice a pointer that is already inside a new area. So everything on screen that has a hint gets its area shortly after every restyling, scroll and resize.
 
 ## Images
 
-Read the size from the file header and decode a thumbnail at the size on screen when the image is drawn. `NSImage` decodes the full picture: a 1 MB file can take 1 GB of memory. Decoded images share a 64 MB cache.
+Read the size from the file header and decode a thumbnail when the image is drawn: large enough for the widest column on a Retina screen, so resizing does not decode it again. `NSImage` decodes the full picture: a 1 MB file can take 1 GB of memory. Decoded images share a 64 MB cache. SVG and PDF have no such header, so they do go through `NSImage`, up to 5 MB.

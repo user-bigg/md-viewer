@@ -12,10 +12,10 @@
 | Code | new line with the same indent | the same |
 
 - `Enter` in an empty item or quote leaves it, one level at a time.
-- `⌫` at the start of an item or quote removes the whole marker at once, because the reader does not see its separate characters.
+- `⌫` at the start of an item or quote removes the whole marker at once, because the reader does not see its separate characters. In a following line of the same item or quote it joins the line with the one above.
 - `⇧Enter` in text ends the line with two spaces. Without them, other Markdown viewers join the lines.
 - A line cleared while editing keeps its full height until the caret leaves. Then it becomes a normal 12 pt gap.
-- In code, `Tab` goes to the next indent step and `⇧Tab` one step back; with a selection both move every line by the same distance, so the shape of the code stays. The step comes from the text, not from a setting: a document keeps the style of its author. It is the most common difference between the indents of neighbouring lines in the block, then in other blocks of the same language, then the custom of the language. A real tab is never mixed into code indented with spaces, because Python and YAML refuse it.
+- In code, `Tab` goes to the next indent step and `⇧Tab` one step back; with a selection both move every line by the same distance, so the shape of the code stays. The step comes from the text, not from a setting: a document keeps the style of its author. It is the most common difference between the indents of neighbouring lines in the block, then in other blocks of the same language, then the custom of the language. A real tab is never mixed into code indented with spaces, because Python and YAML refuse it. Only in Go and Makefiles one tab in the block is enough to choose tabs.
 - In a table, `Tab` and `⇧Tab` move between cells, and `Tab` in the last cell adds a row. `|` adds a column after the current one, because the pipe has the same meaning in the source. Type `\|` for the character itself.
 - `⌫` never removes a hidden pipe. In an empty row it removes the row, in an empty column the column.
 - Deleting a selection across several cells clears their text and keeps the grid. Selected whole rows are removed, except the header, which is only cleared. A selection that continues outside the table clears its cells and removes the text outside.

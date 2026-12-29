@@ -17,6 +17,7 @@ use std::{
 };
 
 const MAX_BYTES: u64 = 256 << 20;
+const MAX_DAMAGED_BYTES: u64 = 1 << 20;
 
 pub fn fingerprint(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -42,6 +43,14 @@ pub fn read(path: &Path) -> io::Result<String> {
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.read_to_end(&mut bytes)?;
     String::from_utf8(bytes).map_err(|_| io::Error::other("the text is not in UTF-8"))
+}
+
+pub fn read_damaged(path: &Path) -> io::Result<String> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() || metadata.len() > MAX_DAMAGED_BYTES {
+        return Err(io::Error::other("it cannot be read"));
+    }
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
 }
 
 pub fn write(path: &Path, text: &str) -> io::Result<()> {
