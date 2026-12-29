@@ -51,6 +51,8 @@ Spacing shows structure: the distance inside an element is always smaller than t
 
 The line at the top edge stays in place while the window changes size, and returns exactly when the window gets its old width back. Text wraps to the new width at every step, so nothing changes when the mouse button is released. The window never shows blank areas. An image moves only when the text above it wraps differently.
 
+The window opens with the size and at the place it had last time. Both live in the system preferences next to the text size, not in a file of our own; the system also brings the window back when its screen is gone.
+
 ## Text size
 
 `⌘+` scales the whole page: text, images, spacing and the column, which then wraps to the window. Proportions stay the same at every size. The size is remembered between launches. `⌘=` works like `⌘+`, without `⇧`. The sidebar and the palette keep the system size.

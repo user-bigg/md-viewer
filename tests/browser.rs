@@ -6,6 +6,7 @@ use std::{
 };
 
 use md_viewer::ui::{
+    app,
     browser::Browser,
     editor::Editor,
     files::{Ask, Files, Unsaved},
@@ -133,6 +134,7 @@ fn main() {
     palette(&desk);
     content_search(&desk);
     fs::remove_dir_all(&desk.folder).unwrap();
+    check_window_place(mtm);
     println!("browser test passed");
 }
 
@@ -251,4 +253,40 @@ fn content_search(desk: &Desk) {
         unsafe { storage.attribute_atIndex_effectiveRange(NSFontAttributeName, 0, std::ptr::null_mut()) };
     let size = marker.unwrap().downcast::<NSFont>().unwrap().pointSize();
     assert!(size > 1.0, "the source of the found text is visible");
+}
+
+fn check_window_place(mtm: MainThreadMarker) {
+    let name = NSString::from_str("MDVTestWindow");
+    let open = || {
+        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(500.0, 400.0));
+        let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        app::remember_frame(&window, &name);
+        window
+    };
+    NSWindow::removeFrameUsingName(&name, mtm);
+    let first = open();
+    assert_ne!(first.frame().origin, NSPoint::ZERO, "a new window is centered");
+    let mut place = first.frame();
+    place.origin.x += 30.0;
+    place.size.width += 70.0;
+    first.setFrame_display(place, false);
+    first.setFrameAutosaveName(&NSString::new());
+    let second = open();
+    assert_eq!(
+        second.frame(),
+        place,
+        "the next window opens where the last one was"
+    );
+    second.setFrameAutosaveName(&NSString::new());
+    NSWindow::removeFrameUsingName(&name, mtm);
 }

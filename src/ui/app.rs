@@ -274,12 +274,19 @@ pub fn run(path: Option<&Path>) -> bool {
     if theme::ZOOMS.contains(&zoom) {
         files.editor().set_zoom(zoom);
     }
-    window.center();
+    remember_frame(&window, ns_string!("Window"));
     window.makeKeyAndOrderFront(None);
     window.makeFirstResponder(Some(&scroll));
     app.activate();
     app.run();
     true
+}
+
+pub fn remember_frame(window: &NSWindow, name: &NSString) {
+    if !window.setFrameUsingName(name) {
+        window.center();
+    }
+    window.setFrameAutosaveName(name);
 }
 
 fn window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
