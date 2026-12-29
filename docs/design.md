@@ -10,7 +10,7 @@ The window is the document. No toolbar, tabs or mode switches. Everything else a
 - The `#` hangs in the left margin, so heading text lines up with the body and never shifts.
 - Selecting text never reveals or hides markers: text must not move under the pointer. Copying gives the Markdown source.
 - Code blocks and tables show their full source while the caret is inside.
-- Clicking a checkbox toggles it. `⌘`-click opens a link.
+- Clicking a checkbox toggles it. Holding `⌘` over a link underlines it and shows the hand pointer; `⌘`-click opens it in the default browser. A plain click only places the caret. Bare `https://` addresses are links too.
 - A file opens for reading: at the top, without a caret, and arrow keys scroll. Clicking the text places the caret and starts editing. Clicking a checkbox does not.
 
 Editing keys are described in `docs/keys.md`.
@@ -50,7 +50,8 @@ Spacing shows structure: the distance inside an element is always smaller than t
 - Inline code has a rounded background with 3 pt side padding.
 - The mouse pointer is an arrow over checkboxes and images, because a click there does not place the caret. Over text it is the text cursor.
 - Quotes have a thin 2 pt gray bar that runs without breaks through the whole quote. It starts level with the letters, not with the line box. A nested quote adds its own bar.
-- Hidden characters show as a small gray badge with a warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
+- Hidden characters show as a small badge with a yellow warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
+- Only `http`, `https` and `mailto` links open. A document must not start apps or open local files with a click.
 - Images fit the column, up to 420 pt high. One click on an image does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. A missing or remote image shows its description; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Images on network volumes and files not downloaded from iCloud count as remote.
 - Colors come from the system and follow its appearance. The accent is only for links and checked boxes.
 - Motion: sidebar and palette only, up to 150 ms, respects Reduce Motion.

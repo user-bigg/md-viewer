@@ -5,7 +5,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
     NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName, NSStandardKeyBindingResponding,
-    NSTextInputClient, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
+    NSTextInputClient, NSTextSelectionDataSource, NSUnderlineStyleAttributeName, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString};
 
@@ -89,6 +89,7 @@ fn main() {
     check_unusual_text(&window, &editor);
     check_long_list(&window, &editor);
     check_random_edits(&window, &editor);
+    check_links(&window, &editor);
 
     let large = "## Heading\n\nSome **bold** and `code` текст.\n\n".repeat(20_000);
     let started = Instant::now();
@@ -207,6 +208,49 @@ fn check_long_list(window: &NSWindow, editor: &Editor) {
         select(editor, 10 + item * 200);
     }
     println!("caret move in it: {:?}", started.elapsed() / 3);
+}
+
+fn check_links(window: &NSWindow, editor: &Editor) {
+    editor.load(
+        "[site](https://a.b/c) https://d.e, [file](file:///etc/hosts)\n",
+        Path::new("docs"),
+    );
+    let left = editor.textContainerOrigin().x + 80.0;
+    let row = 48.0 + 14.0;
+    let link = |x: f64| {
+        editor
+            .link_at(NSPoint::new(left + x, row))
+            .map(|(_, target)| target)
+    };
+    let found: Vec<_> = (0..300).filter_map(|x| link(f64::from(x))).collect();
+    assert!(found.contains(&"https://a.b/c".to_owned()));
+    assert!(found.contains(&"https://d.e".to_owned()));
+    assert!(found.iter().all(|target| target.starts_with("https://")));
+    assert_eq!(link(-10.0), None);
+    assert_eq!(link(500.0), None);
+
+    let place = NSPoint::new(left + 5.0, row);
+    let hover = |flags| {
+        editor.mouseMoved(&mouse_with(
+            window,
+            editor,
+            NSEventType::MouseMoved,
+            place,
+            0,
+            flags,
+        ))
+    };
+    hover(NSEventModifierFlags::Command);
+    assert_eq!(NSCursor::currentCursor(), NSCursor::pointingHandCursor());
+    let is_underlined = || {
+        let storage = unsafe { editor.textStorage() }.unwrap();
+        let key = unsafe { NSUnderlineStyleAttributeName };
+        unsafe { storage.attribute_atIndex_effectiveRange(key, 1, std::ptr::null_mut()) }.is_some()
+    };
+    assert!(is_underlined());
+    hover(NSEventModifierFlags::empty());
+    assert_eq!(NSCursor::currentCursor(), NSCursor::IBeamCursor());
+    assert!(!is_underlined());
 }
 
 fn check_random_edits(window: &NSWindow, editor: &Editor) {
@@ -376,10 +420,21 @@ fn mouse(
     point: NSPoint,
     clicks: isize,
 ) -> Retained<NSEvent> {
+    mouse_with(window, editor, kind, point, clicks, NSEventModifierFlags::empty())
+}
+
+fn mouse_with(
+    window: &NSWindow,
+    editor: &Editor,
+    kind: NSEventType,
+    point: NSPoint,
+    clicks: isize,
+    flags: NSEventModifierFlags,
+) -> Retained<NSEvent> {
     NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         kind,
         editor.convertPoint_toView(point, None),
-        NSEventModifierFlags::empty(),
+        flags,
         0.0,
         window.windowNumber(),
         None,

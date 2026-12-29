@@ -11,7 +11,8 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString};
 
 use super::{
     fragment::{
-        Decoration, Details, decoration_key, inline_code_key, special_key, special_label, special_width,
+        Decoration, Details, decoration_key, inline_code_key, link_key, special_key, special_label,
+        special_width,
     },
     images::Images,
     theme,
@@ -63,6 +64,10 @@ impl Styler {
         }
         let range = NSRange::new(start, line.len);
         unsafe { storage.addAttributes_range(self.look(&line.look), range) };
+        for (range, target) in &line.links {
+            let range = NSRange::new(start + range.start, range.len());
+            unsafe { storage.addAttribute_value_range(link_key(), &NSString::from_str(target), range) };
+        }
     }
 
     fn look(&mut self, look: &Look) -> &Attributes {

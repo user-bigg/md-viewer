@@ -50,6 +50,10 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 - For lists indented with tabs, `pulldown-cmark` reports an item from the end of the previous line. Skip to the marker first.
 - Nesting deeper than 64 levels is ignored. Without a limit, a small hostile file freezes the app.
 
+## Links
+
+TextKit 2 ignores underlines set as rendering attributes, so the hovered link gets a real text attribute. Remove it before any key equivalent runs: undo or paste would shift the text under the remembered range.
+
 ## Hidden characters
 
 AppKit gives control and zero-width characters no width, even with kerning. The `NSTextContentStorage` delegate replaces them with no-break spaces of the same length for display only. The stored text stays as it is.

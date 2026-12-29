@@ -1,7 +1,8 @@
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use super::{
     lines::{Gap, Line, LineKind, MarkerKind, Nesting},
+    links,
     markdown::{Block, Span, SpanKind},
 };
 
@@ -70,6 +71,7 @@ pub struct StyledLine {
     pub fingerprint: u64,
     pub look: Look,
     pub runs: Vec<(Range<usize>, Style)>,
+    pub links: Vec<(Range<usize>, Rc<str>)>,
 }
 
 impl StyledLine {
@@ -78,6 +80,7 @@ impl StyledLine {
             && self.fingerprint == other.fingerprint
             && self.look == other.look
             && self.runs == other.runs
+            && self.links == other.links
     }
 }
 
@@ -126,6 +129,7 @@ pub fn style(
             fingerprint: line.fingerprint,
             look,
             runs: Vec::new(),
+            links: Vec::new(),
         });
     }
 
@@ -166,6 +170,15 @@ pub fn style(
         }
         let line = &mut styled[line_index];
         let segment = segment.start - line.start..segment.end - line.start;
+        let target = active.iter().rev().find_map(|span| span.target.as_ref());
+        if let Some(target) = target.filter(|target| links::is_openable(target)) {
+            match line.links.last_mut() {
+                Some((range, last)) if range.end == segment.start && last == target => {
+                    range.end = segment.end
+                }
+                _ => line.links.push((segment.clone(), target.clone())),
+            }
+        }
         match line.runs.last_mut() {
             Some((range, last)) if *last == style && !style.code_edge => range.end = segment.end,
             _ => line.runs.push((segment, style)),

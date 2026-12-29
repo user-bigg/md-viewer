@@ -28,9 +28,12 @@ pub const INLINE_CODE_PADDING: f64 = 3.0;
 pub const INLINE_CODE_RADIUS: f64 = 4.0;
 pub const INLINE_CODE_HEIGHT: f64 = 20.0;
 
-pub const SPECIAL_SIZE: f64 = 11.0;
-pub const SPECIAL_HEIGHT: f64 = 16.0;
-pub const SPECIAL_PADDING: f64 = 4.0;
+pub const SPECIAL_SIZE: f64 = 12.0;
+pub const SPECIAL_ICON: f64 = 14.0;
+pub const SPECIAL_GAP: f64 = 4.0;
+pub const SPECIAL_TINT: f64 = 0.18;
+pub const SPECIAL_HEIGHT: f64 = 20.0;
+pub const SPECIAL_PADDING: f64 = 5.0;
 pub const SPECIAL_MARGIN: f64 = 1.0;
 
 pub const IMAGE_MAX_HEIGHT: f64 = 420.0;

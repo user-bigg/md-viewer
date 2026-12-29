@@ -16,9 +16,11 @@ use objc2_app_kit::{
     NSTextDelegate, NSTextElement, NSTextInputClient, NSTextInsertionIndicator, NSTextLayoutFragment,
     NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextRange,
     NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
-    NSTextStorageObserving, NSTextView, NSTextViewDelegate,
+    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSUnderlineStyleAttributeName, NSWorkspace,
 };
-use objc2_foundation::{NSInteger, NSNotification, NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger};
+use objc2_foundation::{
+    NSInteger, NSNotification, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger, NSURL,
+};
 
 use super::{
     fragment::{self, Decoration, Fragment},
@@ -38,7 +40,8 @@ pub struct Ivars {
     stale: Cell<bool>,
     bom: Cell<bool>,
     focused: Cell<bool>,
-    arrow: Cell<bool>,
+    pointer: Cell<Pointer>,
+    active_link: RefCell<Option<NSRange>>,
 }
 
 #[derive(Default)]
@@ -48,6 +51,14 @@ struct State {
     edited: bool,
     newline: &'static str,
     styler: Styler,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Pointer {
+    #[default]
+    Text,
+    Arrow,
+    Hand,
 }
 
 struct Anchor {
@@ -123,6 +134,12 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            if event.modifierFlags().contains(NSEventModifierFlags::Command)
+                && let Some((_, target)) = self.link_at(point)
+            {
+                open_in_browser(&target);
+                return;
+            }
             let plain = !event.modifierFlags().intersects(NSEventModifierFlags::Shift);
             if plain && (self.toggle_task_at(point) || self.click_image(point, event.clickCount())) {
                 return;
@@ -162,14 +179,32 @@ define_class!(
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
-            if !self.show_arrow(event) {
+            if !self.update_pointer(event) {
                 let _: () = unsafe { msg_send![super(self), mouseMoved: event] };
             }
         }
 
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, event: &NSEvent) {
+            self.update_pointer(event);
+            let _: () = unsafe { msg_send![super(self), flagsChanged: event] };
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            self.underline_link(None);
+            unsafe { msg_send![super(self), performKeyEquivalent: event] }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, event: &NSEvent) {
+            self.underline_link(None);
+            let _: () = unsafe { msg_send![super(self), mouseExited: event] };
+        }
+
         #[unsafe(method(cursorUpdate:))]
         fn cursor_update(&self, event: &NSEvent) {
-            if !self.show_arrow(event) {
+            if !self.update_pointer(event) {
                 let _: () = unsafe { msg_send![super(self), cursorUpdate: event] };
             }
         }
@@ -179,6 +214,9 @@ define_class!(
             let _: () =
                 unsafe { msg_send![super(self), updateInsertionPointStateAndRestartTimer: restart] };
             self.fit_caret();
+            if self.window().is_some_and(|window| !window.isKeyWindow()) {
+                self.underline_link(None);
+            }
         }
 
         #[unsafe(method(layout))]
@@ -409,18 +447,72 @@ impl Editor {
         true
     }
 
-    fn show_arrow(&self, event: &NSEvent) -> bool {
-        let point = self.convertPoint_fromView(event.locationInWindow(), None);
-        let is_control = self
-            .hit(point)
-            .is_some_and(|hit| hit.is_checkbox() || hit.is_image());
-        let was_control = self.ivars().arrow.replace(is_control);
-        if is_control {
-            NSCursor::arrowCursor().set();
-        } else if was_control {
-            NSCursor::IBeamCursor().set();
+    fn update_pointer(&self, event: &NSEvent) -> bool {
+        let location = match self.window() {
+            Some(window) if event.r#type() == NSEventType::FlagsChanged => {
+                window.mouseLocationOutsideOfEventStream()
+            }
+            _ => event.locationInWindow(),
+        };
+        let point = self.convertPoint_fromView(location, None);
+        let is_inside = contains(self.visibleRect(), point);
+        let is_command = event.modifierFlags().contains(NSEventModifierFlags::Command);
+        let link = self.link_at(point).filter(|_| is_command && is_inside);
+        let hit = self.hit(point).filter(|_| is_inside);
+        let pointer = if link.is_some() {
+            Pointer::Hand
+        } else if hit.is_some_and(|hit| hit.is_checkbox() || hit.is_image()) {
+            Pointer::Arrow
+        } else {
+            Pointer::Text
+        };
+        self.underline_link(link.map(|(range, _)| range));
+        let previous = self.ivars().pointer.replace(pointer);
+        match pointer {
+            Pointer::Hand => NSCursor::pointingHandCursor().set(),
+            Pointer::Arrow => NSCursor::arrowCursor().set(),
+            Pointer::Text if previous != Pointer::Text && is_inside => NSCursor::IBeamCursor().set(),
+            Pointer::Text => {}
         }
-        is_control
+        pointer != Pointer::Text
+    }
+
+    pub fn link_at(&self, point: NSPoint) -> Option<(NSRange, String)> {
+        let origin = self.textContainerOrigin();
+        let point = NSPoint::new(point.x - origin.x, point.y - origin.y);
+        let manager = self.textLayoutManager()?;
+        let fragment = manager.textLayoutFragmentForPosition(point)?;
+        let frame = fragment.layoutFragmentFrame();
+        let start = fragment.rangeInElement().location();
+        let document = manager.documentRange().location();
+        let start = manager.offsetFromLocation_toLocation(&document, &start) as NSUInteger;
+        let local = NSPoint::new(point.x - frame.origin.x, point.y - frame.origin.y);
+        let (range, target) = fragment.downcast::<Fragment>().ok()?.link_at(local)?;
+        Some((NSRange::new(start + range.start, range.len()), target))
+    }
+
+    fn underline_link(&self, link: Option<NSRange>) {
+        let previous = self.ivars().active_link.replace(link);
+        if previous == link {
+            return;
+        }
+        let Some(storage) = (unsafe { self.textStorage() }) else {
+            return;
+        };
+        let key = unsafe { NSUnderlineStyleAttributeName };
+        let is_valid = |range: &NSRange| range.end() <= storage.length();
+        let anchor = self.anchor();
+        storage.beginEditing();
+        if let Some(range) = previous.filter(is_valid) {
+            storage.removeAttribute_range(key, range);
+        }
+        if let Some(range) = link.filter(is_valid) {
+            unsafe { storage.addAttribute_value_range(key, &NSNumber::new_isize(1), range) };
+        }
+        storage.endEditing();
+        if let Some(anchor) = anchor {
+            self.restore(&anchor);
+        }
     }
 
     fn toggle_task_at(&self, point: NSPoint) -> bool {
@@ -750,6 +842,17 @@ impl State {
             .iter()
             .flat_map(|block| self.style(block))
             .collect()
+    }
+}
+
+fn contains(bounds: NSRect, point: NSPoint) -> bool {
+    let (min, size) = (bounds.origin, bounds.size);
+    (min.x..min.x + size.width).contains(&point.x) && (min.y..min.y + size.height).contains(&point.y)
+}
+
+fn open_in_browser(target: &str) {
+    if let Some(url) = NSURL::URLWithString(&NSString::from_str(target)) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }
 

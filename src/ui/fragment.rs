@@ -7,8 +7,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSCompositingOperation, NSFont, NSFontAttributeName, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSLineCapStyle, NSLineJoinStyle,
-    NSStringDrawing, NSTextLayoutFragment, NSTextLineFragment, NSTextParagraph, NSTextStorage,
+    NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSLineCapStyle,
+    NSLineJoinStyle, NSStringDrawing, NSTextLayoutFragment, NSTextLineFragment, NSTextParagraph,
+    NSTextStorage,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
@@ -49,6 +50,10 @@ impl Decoration {
 
 pub fn decoration_key() -> &'static NSString {
     ns_string!("MDVDecoration")
+}
+
+pub fn link_key() -> &'static NSString {
+    ns_string!("MDVLink")
 }
 
 pub fn special_key() -> &'static NSString {
@@ -205,6 +210,21 @@ impl Fragment {
         }
     }
 
+    pub fn link_at(&self, point: CGPoint) -> Option<(Range<usize>, String)> {
+        let mut found = None;
+        self.for_each_run(link_key(), |target, line, range| {
+            let bounds = line.typographicBounds();
+            let from = bounds.origin.x + line.locationForCharacterAtIndex(range.start as isize).x;
+            let to = bounds.origin.x + line.locationForCharacterAtIndex(range.end as isize).x;
+            let is_hit = (from..to).contains(&point.x)
+                && (bounds.origin.y..bounds.origin.y + bounds.size.height).contains(&point.y);
+            if is_hit && let Some(target) = target.downcast_ref::<NSString>() {
+                found = Some((range, target.to_string()));
+            }
+        });
+        found
+    }
+
     fn draw_inline_code(&self, point: CGPoint, middle: f64) {
         NSColor::quaternarySystemFillColor().setFill();
         self.for_each_run(inline_code_key(), |_, line, range| {
@@ -229,24 +249,28 @@ impl Fragment {
             let is_pair = label.length() > BASIC_LABEL_LEN;
             let units = if is_pair { 2 } else { 1 };
             let start = line.locationForCharacterAtIndex(range.start as isize).x;
-            let end = line.locationForCharacterAtIndex(range.end as isize).x;
-            let count = range.len() / units;
-            for index in 0..count {
-                let from = start + (end - start) * index as f64 / count as f64;
+            for index in 0..range.len() / units {
+                let from = start + special_width(label) * index as f64;
                 let height = theme::SPECIAL_HEIGHT;
                 let x = point.x + line.typographicBounds().origin.x + from + theme::SPECIAL_MARGIN;
                 let y = baseline(line, point) - middle - height / 2.0;
-                NSColor::quaternarySystemFillColor().setFill();
-                let width = size.width + theme::SPECIAL_PADDING * 2.0;
+                NSColor::systemYellowColor()
+                    .colorWithAlphaComponent(theme::SPECIAL_TINT)
+                    .setFill();
+                let width = special_width(label) - theme::SPECIAL_MARGIN * 2.0;
                 rounded(rect(x, y, width, height), theme::INLINE_CODE_RADIUS).fill();
-                let text = CGPoint::new(x + theme::SPECIAL_PADDING, y + (height - size.height) / 2.0);
+                let icon = theme::SPECIAL_ICON;
+                let left = x + theme::SPECIAL_PADDING;
+                draw_warning(rect(left, y + (height - icon) / 2.0, icon, icon));
+                let left = left + icon + theme::SPECIAL_GAP;
+                let text = CGPoint::new(left, y + (height - size.height) / 2.0);
                 unsafe { label.drawAtPoint_withAttributes(text, Some(&attributes)) };
             }
         });
     }
 }
 
-const BASIC_LABEL_LEN: usize = 9;
+const BASIC_LABEL_LEN: usize = 6;
 const PLACEHOLDER: &str = "\u{A0}";
 
 pub fn with_visible_specials(storage: &NSTextStorage, range: NSRange) -> Option<Retained<NSTextParagraph>> {
@@ -276,6 +300,29 @@ pub fn with_visible_specials(storage: &NSTextStorage, range: NSRange) -> Option<
     Some(paragraph)
 }
 
+fn draw_warning(bounds: CGRect) {
+    let name = ns_string!("exclamationmark.triangle.fill");
+    let Some(symbol) = NSImage::imageWithSystemSymbolName_accessibilityDescription(name, None) else {
+        return;
+    };
+    let mark = NSColor::blackColor().colorWithAlphaComponent(0.8);
+    let colors = NSArray::from_retained_slice(&[mark, NSColor::systemYellowColor()]);
+    let palette = NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
+    let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(bounds.size.height, unsafe {
+        NSFontWeightRegular
+    });
+    let configuration = size.configurationByApplyingConfiguration(&palette);
+    let Some(symbol) = symbol.imageWithSymbolConfiguration(&configuration) else {
+        return;
+    };
+    let natural = symbol.size();
+    let scale = (bounds.size.width / natural.width).min(bounds.size.height / natural.height);
+    let (width, height) = (natural.width * scale, natural.height * scale);
+    let x = bounds.origin.x + (bounds.size.width - width) / 2.0;
+    let y = bounds.origin.y + (bounds.size.height - height) / 2.0;
+    draw_scaled(&symbol, rect(x, y, width, height));
+}
+
 fn special_attributes() -> Retained<NSDictionary<NSString, AnyObject>> {
     let font = NSFont::monospacedSystemFontOfSize_weight(theme::SPECIAL_SIZE, unsafe { NSFontWeightRegular });
     let color = NSColor::secondaryLabelColor();
@@ -285,12 +332,15 @@ fn special_attributes() -> Retained<NSDictionary<NSString, AnyObject>> {
 }
 
 pub fn special_label(ch: char) -> Retained<NSString> {
-    NSString::from_str(&format!("⚠\u{FE0E} {}", specials::label(ch)))
+    NSString::from_str(&specials::label(ch))
 }
 
 pub fn special_width(label: &NSString) -> f64 {
     let size = unsafe { label.sizeWithAttributes(Some(&special_attributes())) };
-    size.width + (theme::SPECIAL_PADDING + theme::SPECIAL_MARGIN) * 2.0
+    size.width
+        + theme::SPECIAL_ICON
+        + theme::SPECIAL_GAP
+        + (theme::SPECIAL_PADDING + theme::SPECIAL_MARGIN) * 2.0
 }
 
 fn baseline(line: &NSTextLineFragment, point: CGPoint) -> f64 {
@@ -342,6 +392,11 @@ fn draw_card(look: &Look, bounds: CGRect) {
 fn draw_image(image: &NSImage, bounds: CGRect) {
     NSGraphicsContext::saveGraphicsState_class();
     rounded(bounds, theme::IMAGE_RADIUS).addClip();
+    draw_scaled(image, bounds);
+    NSGraphicsContext::restoreGraphicsState_class();
+}
+
+fn draw_scaled(image: &NSImage, bounds: CGRect) {
     unsafe {
         image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
             bounds,
@@ -352,7 +407,6 @@ fn draw_image(image: &NSImage, bounds: CGRect) {
             None,
         )
     };
-    NSGraphicsContext::restoreGraphicsState_class();
 }
 
 fn draw_checkbox(left: f64, middle: f64, checked: bool) {

@@ -1,12 +1,14 @@
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
+    rc::Rc,
 };
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
 
 use super::{
     lines::{self, Container, ContainerKind, Line, Region, RegionKind},
+    links,
     offsets::Utf16Offsets,
 };
 
@@ -28,6 +30,7 @@ pub struct Span {
     pub kind: SpanKind,
     pub range: Range<usize>,
     pub content: Range<usize>,
+    pub target: Option<Rc<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +44,7 @@ pub struct Block {
 
 struct Node {
     span: Option<usize>,
+    is_literal: bool,
     content: Option<Range<usize>>,
     paragraph: Option<Range<usize>>,
 }
@@ -53,6 +57,7 @@ struct Collector {
     containers: Vec<Container>,
     stack: Vec<Node>,
     last_image: Option<(Range<usize>, String)>,
+    linked_until: usize,
 }
 
 pub fn parse(source: &str) -> Vec<Block> {
@@ -94,8 +99,10 @@ impl Collector {
                     kind: SpanKind::Code,
                     range,
                     content,
+                    target: None,
                 });
             }
+            Event::Text(_) => self.link_bare_addresses(source, range),
             Event::Rule => self.regions.push(Region {
                 range,
                 kind: RegionKind::Rule,
@@ -110,6 +117,25 @@ impl Collector {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn link_bare_addresses(&mut self, source: &str, range: Range<usize>) {
+        if self.stack.iter().any(|node| node.is_literal) {
+            return;
+        }
+        let mut start = range.start.max(self.linked_until);
+        while start < range.end
+            && let Some(address) = links::find_bare(source, start..range.end)
+        {
+            start = address.end;
+            self.linked_until = address.end;
+            self.spans.push(Span {
+                kind: SpanKind::Link,
+                target: Some(source[address.clone()].into()),
+                content: address.clone(),
+                range: address,
+            });
         }
     }
 
@@ -146,11 +172,16 @@ impl Collector {
                 kind,
                 content: range.clone(),
                 range,
+                target: target(tag),
             });
             self.spans.len() - 1
         });
         self.stack.push(Node {
             span,
+            is_literal: matches!(
+                tag,
+                Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } | Tag::HtmlBlock
+            ),
             content: None,
             paragraph,
         });
@@ -175,6 +206,18 @@ impl Collector {
                 kind: RegionKind::Image(path),
             });
         }
+    }
+}
+
+fn target(tag: &Tag) -> Option<Rc<str>> {
+    match tag {
+        Tag::Link {
+            link_type: LinkType::Email,
+            dest_url,
+            ..
+        } => Some(format!("mailto:{dest_url}").into()),
+        Tag::Link { dest_url, .. } => Some(dest_url.as_ref().into()),
+        _ => None,
     }
 }
 
@@ -244,6 +287,7 @@ fn tile(source: &str, starts: &[usize], spans: Vec<Span>, lines: Vec<Line>) -> V
                 kind: span.kind,
                 range: convert(span.range),
                 content: convert(span.content),
+                target: span.target,
             });
         }
         while let Some(mut line) = lines.next_if(|line| line.range.start < end) {
@@ -313,5 +357,23 @@ mod tests {
             }
             assert_eq!(position, source.encode_utf16().count());
         }
+    }
+
+    #[test]
+    fn finds_link_targets() {
+        let targets = |source: &str| -> Vec<String> {
+            let spans = parse(source).into_iter().flat_map(|block| block.spans);
+            spans.filter_map(|span| Some(span.target?.to_string())).collect()
+        };
+        assert_eq!(
+            targets("[a](https://b.c) https://d.e_f_g."),
+            ["https://b.c", "https://d.e_f_g"]
+        );
+        assert_eq!(
+            targets("<https://a.b> <me@a.b>"),
+            ["https://a.b", "mailto:me@a.b"]
+        );
+        assert_eq!(targets("[a][r]\n\n[r]: https://b.c"), ["https://b.c"]);
+        assert!(targets("`https://a.b`\n\n```\nhttps://a.b\n```").is_empty());
     }
 }
