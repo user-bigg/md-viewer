@@ -5,8 +5,9 @@ use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send, rc::Retained,
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSFont, NSFontAttributeName, NSMenuItem, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard,
-    NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextFinderAction, NSTextInputClient,
-    NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
+    NSPasteboardNameFind, NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextField,
+    NSTextFinderAction, NSTextInputClient, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSView,
+    NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -358,9 +359,71 @@ fn check_find(mtm: MainThreadMarker, editor: &Editor) {
     assert_eq!(visible(editor), "a link\n\n**bold**\n");
     perform(NSTextFinderAction::HideFindInterface);
 
+    let pasteboard = NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameFind });
+    let kind = unsafe { NSPasteboardTypeString };
+    let before = pasteboard.stringForType(kind);
+    editor.load("one two\n\nOne\n", Path::new(""));
     editor.setEditable(true);
+    let window = editor.window().unwrap();
+    let wait = || {
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.5);
+        NSRunLoop::currentRunLoop().runUntilDate(&soon);
+    };
+    let scroll = editor.enclosingScrollView().unwrap();
+    let fill = |index: usize, text: &str| {
+        let bar: Retained<NSView> = unsafe { msg_send![&*scroll, findBarView] };
+        let field = &edit_fields(&bar)[index];
+        editor.window().unwrap().makeFirstResponder(Some(field));
+        let input = field.currentEditor().unwrap();
+        unsafe {
+            input.selectAll(None);
+            let _: () = msg_send![&*input, insertText: &*NSString::from_str(text)];
+            let _: () = msg_send![&*input, doCommandBySelector: sel!(insertNewline:)];
+        }
+        wait();
+    };
+    perform(NSTextFinderAction::ShowReplaceInterface);
+    wait();
+    fill(0, "one");
+    fill(1, "1");
     perform(NSTextFinderAction::ReplaceAll);
-    assert_eq!(editor.source(), source, "the find bar never changes the text");
+    wait();
+    assert_eq!(editor.source(), "1 two\n\n1\n");
+    editor.undoManager().unwrap().undo();
+    wait();
+    assert_eq!(
+        editor.source(),
+        "one two\n\nOne\n",
+        "one undo takes all replacements back"
+    );
+    let table = "one\n\n| one | b |\n|---|---|\n|one|one|\n\none\n";
+    for (text, in_cell, last) in [("1|2", "1\\|2", "1\\|2"), ("long\\", "long\\", "long\\ ")] {
+        edit(&window, editor, table);
+        fill(0, "one");
+        fill(1, text);
+        perform(NSTextFinderAction::ReplaceAll);
+        wait();
+        let expected = format!("{text}\n\n| {in_cell} | b |\n|---|---|\n|{last}|{last}|\n\n{text}\n");
+        assert_eq!(editor.source(), expected, "replacing keeps the cells");
+    }
+    perform(NSTextFinderAction::HideFindInterface);
+    pasteboard.clearContents();
+    if let Some(before) = before {
+        pasteboard.setString_forType(&before, kind);
+    }
+}
+
+fn edit_fields(view: &NSView) -> Vec<Retained<NSTextField>> {
+    let mut fields = Vec::new();
+    for child in view.subviews() {
+        fields.extend(edit_fields(&child));
+        if let Ok(field) = child.downcast::<NSTextField>()
+            && field.isEditable()
+        {
+            fields.push(field);
+        }
+    }
+    fields
 }
 
 fn check_long_code(window: &NSWindow, editor: &Editor) {

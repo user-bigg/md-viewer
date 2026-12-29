@@ -21,6 +21,7 @@ pub struct Ivars {
     matches: RefCell<Vec<NSRange>>,
     text: RefCell<Option<Retained<NSString>>>,
     current: Cell<Option<NSRange>>,
+    is_replacing: Cell<bool>,
     is_refresh_planned: Cell<bool>,
 }
 
@@ -46,7 +47,7 @@ define_class!(
 
         #[unsafe(method(isEditable))]
         fn is_editable(&self) -> bool {
-            false
+            self.editor().is_some_and(|editor| editor.isEditable())
         }
 
         #[unsafe(method_id(string))]
@@ -90,6 +91,35 @@ define_class!(
             if let Some(editor) = self.editor() {
                 editor.show_found(range);
                 editor.redraw();
+            }
+        }
+
+        #[unsafe(method(shouldReplaceCharactersInRanges:withStrings:))]
+        fn should_replace(&self, ranges: &NSArray<NSValue>, strings: &NSArray<NSString>) -> bool {
+            let is_allowed = self
+                .editor()
+                .is_some_and(|editor| editor.shouldChangeTextInRanges_replacementStrings(ranges, Some(strings)));
+            self.ivars().is_replacing.set(is_allowed);
+            is_allowed
+        }
+
+        #[unsafe(method(replaceCharactersInRange:withString:))]
+        fn replace(&self, range: NSRange, text: &NSString) {
+            let Some(editor) = self.editor() else {
+                return;
+            };
+            let in_cell = editor.text_for_cell(range, &text.to_string());
+            let in_cell = in_cell.map(|text| NSString::from_str(&text));
+            if let Some(storage) = unsafe { editor.textStorage() } {
+                storage.replaceCharactersInRange_withString(range, in_cell.as_deref().unwrap_or(text));
+            }
+        }
+
+        #[unsafe(method(didReplaceCharacters))]
+        fn did_replace(&self) {
+            self.ivars().is_replacing.set(false);
+            if let Some(editor) = self.editor() {
+                editor.didChangeText();
             }
         }
     }
@@ -148,6 +178,7 @@ impl Finder {
             matches: RefCell::default(),
             text: RefCell::default(),
             current: Cell::new(None),
+            is_replacing: Cell::new(false),
             is_refresh_planned: Cell::new(false),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -176,7 +207,9 @@ impl Finder {
 
     pub fn text_changes(&self) {
         let ivars = self.ivars();
-        ivars.finder.noteClientStringWillChange();
+        if !ivars.is_replacing.get() {
+            ivars.finder.noteClientStringWillChange();
+        }
         ivars.text.take();
         ivars.matches.borrow_mut().clear();
         ivars.current.set(None);

@@ -21,6 +21,7 @@
 - A backslash typed before a hidden pipe gets a space after it. Otherwise it would escape the pipe and join two cells.
 - `Enter` after a line like `| a | b |` turns it into a table.
 - Text pasted into a cell stays in the cell: line breaks become spaces and pipes are escaped. Copied table rows become new rows, without the delimiter row.
+- Replacing text through the find bar escapes pipes inside a cell in the same way.
 - The caret skips hidden table syntax: one arrow key press goes from the end of a cell to the next one.
 - New lines use the newline style of the file: `\n`, `\r\n` or `\r`.
 - Numbering changes only as far as numbers clash, and never crosses into another list. A gap the author left stays.

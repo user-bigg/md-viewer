@@ -29,6 +29,21 @@ fn is_delimiter(text: &str) -> bool {
             .all(|cell| is_rule(text[cell].trim()))
 }
 
+pub fn text_for_cell(lines: &[Line], range: &Range<usize>, text: &str) -> Option<String> {
+    let row = lines[table::row_at(lines, range.start)?].row.as_ref()?;
+    let is_inside = |cell: &&Cell| cell.raw.start <= range.start && range.end <= cell.raw.end;
+    let cell = row.cells.iter().find(is_inside)?;
+    let mut text = text
+        .replace(['\n', '\r'], " ")
+        .replace("\\|", "|")
+        .replace('|', "\\|");
+    let slashes = text.chars().rev().take_while(|ch| *ch == '\\').count();
+    if slashes % 2 == 1 && range.end == cell.raw.end {
+        text.push(' ');
+    }
+    Some(text)
+}
+
 pub fn selected_rows(lines: &[Line], selection: &Range<usize>, keeps_rows: bool) -> Option<Range<usize>> {
     let first = table::row_at(lines, selection.start)?;
     let last = table::row_at(lines, selection.end)?;

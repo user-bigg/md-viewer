@@ -813,6 +813,12 @@ impl Editor {
         true
     }
 
+    pub fn text_for_cell(&self, range: NSRange, text: &str) -> Option<String> {
+        self.with_block(range.location, |block, start| {
+            table_keys::text_for_cell(&block.lines, &(start..start + range.length), text)
+        })
+    }
+
     fn selects_cells(&self, keeps_rows: bool) -> bool {
         self.restyle_changes();
         let selection = self.selectedRange();
