@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path};
+use std::{cell::RefCell, collections::HashMap, path::Path};
 
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
@@ -15,22 +15,27 @@ use super::{
         special_width,
     },
     images::Images,
+    tables::{self, Tables},
     theme,
 };
 use crate::core::{
     lines::LineKind,
     markdown::Block,
-    style::{self, Face, Look, Style, StyledLine, Visibility},
+    style::{self, Face, Look, Style, StyledLine, TableMode, Visibility},
+    table::RowKind,
 };
 
 pub type Attributes = NSDictionary<NSString, AnyObject>;
+
+const MAX_LOOKS: usize = 4_096;
 
 #[derive(Default)]
 pub struct Styler {
     column: f64,
     images: Images,
-    styles: HashMap<Style, Retained<Attributes>>,
+    styles: RefCell<HashMap<Style, Retained<Attributes>>>,
     looks: HashMap<Look, Retained<Attributes>>,
+    tables: Tables,
 }
 
 impl Styler {
@@ -59,21 +64,45 @@ impl Styler {
     }
 
     pub fn style(&self, block: &Block, caret: Option<usize>, edited: bool) -> Vec<StyledLine> {
-        style::style(block, caret, edited, &|source| self.images.get(source).is_some())
+        let mut lines = style::style(block, caret, edited, &|source| self.images.get(source).is_some());
+        if block.lines.iter().any(|line| line.row.is_some()) {
+            self.tables.arrange(self, block, &mut lines, caret);
+        }
+        lines
+    }
+
+    pub fn column(&self) -> f64 {
+        self.column
+    }
+
+    pub fn attributes(&self, style: Style) -> Retained<Attributes> {
+        let mut styles = self.styles.borrow_mut();
+        styles
+            .entry(style)
+            .or_insert_with(|| style_attributes(style))
+            .clone()
+    }
+
+    pub fn finish(&mut self) {
+        self.tables.forget_drawn();
+        if self.looks.len() > MAX_LOOKS {
+            self.looks.clear();
+        }
     }
 
     pub fn apply(&mut self, storage: &NSTextStorage, line: &StyledLine) {
         let start = line.start;
         for (range, style) in &line.runs {
             let range = NSRange::new(start + range.start, range.len());
-            let attributes = self
-                .styles
-                .entry(*style)
-                .or_insert_with(|| style_attributes(*style));
-            unsafe { storage.setAttributes_range(Some(attributes), range) };
+            unsafe { storage.setAttributes_range(Some(&self.attributes(*style)), range) };
         }
         let range = NSRange::new(start, line.len);
         unsafe { storage.addAttributes_range(self.look(&line.look), range) };
+        for (index, width) in &line.kerns {
+            let range = NSRange::new(start + index, 1);
+            let width = NSNumber::new_f64(*width);
+            unsafe { storage.addAttribute_value_range(NSKernAttributeName, &width, range) };
+        }
         for (range, target) in &line.links {
             let range = NSRange::new(start + range.start, range.len());
             unsafe { storage.addAttribute_value_range(link_key(), &NSString::from_str(target), range) };
@@ -91,9 +120,14 @@ impl Styler {
                 let size = image.fit(width);
                 (image, size)
             });
+            let row = look
+                .table
+                .filter(|table| table.mode == TableMode::Drawn)
+                .and_then(|table| self.tables.drawn(table.key));
             let details = Details {
                 look: look.clone(),
                 image,
+                row,
             };
             self.looks.insert(look.clone(), look_attributes(details));
         }
@@ -199,6 +233,26 @@ fn look_attributes(details: Details) -> Retained<Attributes> {
     paragraph.setTailIndent(-theme::GUTTER - card);
     set_tabs(&paragraph, look, left);
     let mut space_before = theme::gap(look.gap);
+    if let Some(table) = look.table {
+        if table.kind == RowKind::Delimiter {
+            height = theme::TABLE_RULE;
+        } else if let (Some(row), None) = (&details.row, table.live) {
+            height = row.height;
+        } else {
+            space_before += theme::TABLE_ABOVE;
+            space_after = theme::TABLE_BELOW;
+        }
+        paragraph.setMinimumLineHeight(height);
+        paragraph.setMaximumLineHeight(height);
+        paragraph.setFirstLineHeadIndent(left + f64::from(table.indent) / 4.0);
+        if let Some(cell) = table.live {
+            space_after += f64::from(cell.row_lines - cell.lines) * theme::TABLE_LINE;
+            paragraph.setFirstLineHeadIndent(left + f64::from(cell.left));
+            paragraph.setHeadIndent(left + f64::from(cell.left));
+            paragraph.setTailIndent(left + f64::from(cell.right) + 1.0);
+            paragraph.setAlignment(tables::text_alignment(cell.alignment));
+        }
+    }
     if look.kind == LineKind::Code && look.first {
         space_before += theme::INDENTED_CARD_PADDING;
     }

@@ -1,11 +1,12 @@
 use std::{path::Path, time::Instant};
 
 use md_viewer::ui::editor::Editor;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
-    NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName, NSStandardKeyBindingResponding,
-    NSTextInputClient, NSTextRange, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSFont, NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName,
+    NSStandardKeyBindingResponding, NSTextInputClient, NSTextRange, NSTextSelectionDataSource, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -88,6 +89,7 @@ fn main() {
     check_page_stays_still(&window, &editor);
     check_unusual_text(&window, &editor);
     check_long_list(&window, &editor);
+    check_tables(&window, &editor);
     check_random_edits(&window, &editor);
     check_links(&window, &editor);
     check_resizing(&window, &editor);
@@ -413,6 +415,199 @@ fn blank_height(editor: &Editor) -> f64 {
     blank + (end - position).max(0.0)
 }
 
+fn check_tables(window: &NSWindow, editor: &Editor) {
+    let source = "| Key | Действие |\n|---|--:|\n| **a** | b |\n| c | d |\n\nafter";
+    edit(window, editor, source);
+    let caret_at = |needle: &str| {
+        editor.source()[..editor.source().find(needle).unwrap()]
+            .encode_utf16()
+            .count()
+    };
+    let place = |location: usize| {
+        let rect = unsafe {
+            editor.firstRectForCharacterRange_actualRange(NSRange::new(location, 1), std::ptr::null_mut())
+        };
+        rect.origin.x
+    };
+    assert_eq!(visible(editor).replace('\n', ""), "KeyДействиеabcdafter");
+    assert!(
+        (place(caret_at("c |")) - place(caret_at("Key"))).abs() < 1.0,
+        "the first column is aligned"
+    );
+    let right_edge = |needle: &str| place(caret_at(needle) + 1);
+    assert!(
+        (right_edge("b |") - right_edge("d |")).abs() < 1.0,
+        "the right column is aligned"
+    );
+
+    select(editor, caret_at("c |") + 1);
+    insert(editor, "c ");
+    insert(editor, "x");
+    assert!(editor.source().contains("| cc x | d |"));
+    assert!(
+        (right_edge("b |") - right_edge("d |")).abs() < 1.0,
+        "columns follow the typed text"
+    );
+
+    unsafe { NSTextInputClient::doCommandBySelector(&**editor, sel!(moveRight:)) };
+    let caret = editor.selectedRange().location;
+    unsafe { NSTextInputClient::doCommandBySelector(&**editor, sel!(moveLeft:)) };
+    assert!(caret > editor.selectedRange().location);
+
+    unsafe { editor.insertTab(None) };
+    assert_eq!(editor.selectedRange().location, caret_at("d |") + 1);
+    unsafe { editor.insertTab(None) };
+    assert!(editor.source().ends_with("| cc x | d |\n|  |  |\n\nafter"));
+    insert(editor, "e");
+    assert!(editor.source().contains("| e |  |"));
+    insert(editor, "|");
+    assert!(
+        editor
+            .source()
+            .starts_with("| Key |  | Действие |\n|---|---|--:|\n"),
+        "a pipe adds a column"
+    );
+    editor.undoManager().unwrap().undo();
+    unsafe { editor.insertNewline(None) };
+
+    let wide = format!(
+        "| a | b |\n|---|---|\n| one | {} |\n| x | y |\n",
+        "много слов ".repeat(30)
+    );
+    edit(window, editor, &wide);
+    window.makeFirstResponder(None);
+    editor.setEditable(false);
+    assert_eq!(
+        visible(editor).trim(),
+        "",
+        "a wide table is drawn, not laid out as text"
+    );
+    let left = editor.textContainerOrigin().x + 80.0;
+    click(
+        window,
+        editor,
+        NSPoint::new(left + 2.0, 48.0 + 36.0 + 1.0 + 10.0),
+        1,
+    );
+    assert!(editor.isEditable());
+    let start = caret_at("one");
+    assert!((start..=start + 3).contains(&editor.selectedRange().location));
+    assert_eq!(
+        visible(editor).trim(),
+        "one",
+        "only the cell with the caret is live text"
+    );
+    select(editor, start + 3);
+    insert(editor, "!");
+    unsafe { editor.insertTab(None) };
+    assert!(
+        visible(editor).trim().starts_with("много слов"),
+        "the next cell comes alive"
+    );
+    let row = caret_at("one!");
+    let (lines, height) = live_row(editor, row);
+    assert!(
+        lines > 2,
+        "long text wraps inside its column, it takes {lines} lines"
+    );
+    window.makeFirstResponder(None);
+    let (_, drawn_height) = live_row(editor, row);
+    assert!(
+        (height - drawn_height).abs() < 1.0,
+        "the row keeps its height: {height} and {drawn_height}"
+    );
+
+    let row = "| c | d |";
+    let small = format!("| a | b |\n|---|---|\n{row}\n");
+    edit(window, editor, &small);
+    select(editor, caret_at("d |") + 3);
+    unsafe { editor.deleteBackward(None) };
+    assert_eq!(
+        editor.source(),
+        "| a | b |\n|---|---|\n| c |  |\n",
+        "one key press removes one letter"
+    );
+    edit(window, editor, &small);
+    select(editor, caret_at("d |") + 3);
+    insert(editor, "x");
+    assert_eq!(
+        editor.source(),
+        "| a | b |\n|---|---|\n| c | dx |\n",
+        "typing after the row goes into its last cell"
+    );
+
+    edit(window, editor, &small);
+    select(editor, caret_at("c |") + 1);
+    assert!(editor.paste_into_table(&format!("{row}\n")));
+    assert_eq!(editor.source(), format!("| a | b |\n|---|---|\n{row}\n{row}\n"));
+    assert_eq!(
+        visible(editor).replace('\n', ""),
+        "abcdcd",
+        "a pasted copy of a row looks like a row"
+    );
+    edit(window, editor, &small);
+    editor.setSelectedRange(NSRange::new(caret_at(row), 0));
+    unsafe {
+        let start = NSRange::new(caret_at(row), 0);
+        editor.insertText_replacementRange(&NSString::from_str(&format!("{row}\n")), start);
+    }
+    assert_eq!(
+        visible(editor).replace('\n', ""),
+        "abcdcd",
+        "a copy above the original is styled"
+    );
+    edit(window, editor, "**x** y\n\n**x** y\n");
+    select(editor, 0);
+    insert(editor, "**x** y\n\n");
+    window.makeFirstResponder(None);
+    assert_eq!(
+        visible(editor),
+        "x y\n\nx y\n\nx y\n",
+        "a copy of a paragraph is styled"
+    );
+
+    edit(
+        window,
+        editor,
+        &format!(
+            "| a | b |\n|---|---|\n{}",
+            "| cell **x** | other |\n".repeat(1_000)
+        ),
+    );
+    select(editor, 3);
+    let started = Instant::now();
+    for _ in 0..3 {
+        insert(editor, "x");
+    }
+    println!("key press in a table of 1000 rows: {:?}", started.elapsed() / 3);
+    let words = "много разных слов ".repeat(8);
+    let rows = format!("| one | {words} | {words} |\n").repeat(200);
+    edit(window, editor, &format!("| a | b | c |\n|---|---|---|\n{rows}"));
+    select(editor, caret_at("one") + 3);
+    let started = Instant::now();
+    for _ in 0..3 {
+        insert(editor, "x");
+    }
+    println!(
+        "key press in a wide table of 200 rows: {:?}",
+        started.elapsed() / 3
+    );
+}
+
+fn live_row(editor: &Editor, location: usize) -> (usize, f64) {
+    let manager = editor.textLayoutManager().unwrap();
+    let document = manager.documentRange().location();
+    let location = manager
+        .locationFromLocation_withOffset(&document, location as isize)
+        .unwrap();
+    manager.ensureLayoutForRange(&NSTextRange::initWithLocation(NSTextRange::alloc(), &location));
+    let row = manager.textLayoutFragmentForLocation(&location).unwrap();
+    (
+        row.textLineFragments().len(),
+        row.layoutFragmentFrame().size.height,
+    )
+}
+
 fn check_links(window: &NSWindow, editor: &Editor) {
     editor.load(
         "[site](https://a.b/c) https://d.e, [file](file:///etc/hosts)\n",
@@ -478,6 +673,8 @@ fn check_random_edits(window: &NSWindow, editor: &Editor) {
         "\u{2029}",
         "\u{200b}",
         "![x](assets/earthrise.jpg)",
+        "| a | b |\n|---|---|\n| c | d |\n",
+        "|",
         "===",
         "\n\n",
     ];
@@ -615,7 +812,13 @@ fn check_image_clicks(window: &NSWindow, editor: &Editor) {
 }
 
 fn click(window: &NSWindow, editor: &Editor, point: NSPoint, clicks: isize) {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    app.postEvent_atStart(
+        &mouse(window, editor, NSEventType::LeftMouseUp, point, clicks),
+        true,
+    );
     editor.mouseDown(&mouse(window, editor, NSEventType::LeftMouseDown, point, clicks));
+    app.discardEventsMatchingMask_beforeEvent(NSEventMask::LeftMouseUp, None);
 }
 
 fn mouse(

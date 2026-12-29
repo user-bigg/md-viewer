@@ -4,6 +4,7 @@ use super::{
     lines::{Gap, Line, LineKind, MarkerKind, Nesting},
     links,
     markdown::{Block, Span, SpanKind},
+    table::{Alignment, RowKind},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -51,20 +52,47 @@ pub struct Look {
     pub tabs_before: usize,
     pub tabs_after: usize,
     pub has_specials: bool,
+    pub table: Option<TableLook>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TableMode {
+    Grid,
+    Drawn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TableLook {
+    pub mode: TableMode,
+    pub kind: RowKind,
+    pub width: u32,
+    pub indent: u32,
+    pub key: u64,
+    pub live: Option<LiveCell>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LiveCell {
+    pub column: usize,
+    pub left: u32,
+    pub right: u32,
+    pub lines: u32,
+    pub row_lines: u32,
+    pub alignment: Alignment,
 }
 
 impl Look {
     pub fn face(&self) -> Face {
         match self.kind {
             LineKind::Heading(level) => Face::Heading(level),
-            LineKind::Code | LineKind::Table => Face::Code,
+            LineKind::Code => Face::Code,
             LineKind::Fence | LineKind::Underline => Face::Fence,
             _ => Face::Body,
         }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct StyledLine {
     pub start: usize,
     pub len: usize,
@@ -72,6 +100,7 @@ pub struct StyledLine {
     pub look: Look,
     pub runs: Vec<(Range<usize>, Style)>,
     pub links: Vec<(Range<usize>, Rc<str>)>,
+    pub kerns: Vec<(usize, f64)>,
 }
 
 impl StyledLine {
@@ -81,6 +110,7 @@ impl StyledLine {
             && self.look == other.look
             && self.runs == other.runs
             && self.links == other.links
+            && self.kerns == other.kerns
     }
 }
 
@@ -112,6 +142,10 @@ pub fn style(
             line.prefix.end,
         ]);
         edges.extend(line.marker.map(|marker| marker.start));
+        for cell in line.row.iter().flat_map(|row| &row.cells) {
+            let shown = cell.shown(caret);
+            edges.extend([shown.start, shown.end]);
+        }
         for (range, _) in &line.specials {
             edges.extend([line.range.start + range.start, line.range.start + range.end]);
         }
@@ -123,6 +157,14 @@ pub fn style(
     for line in &block.lines {
         let mut look = look(line, caret, can_show_image);
         look.revealed &= edited || look.kind != LineKind::Blank;
+        look.table = line.row.as_ref().map(|row| TableLook {
+            mode: TableMode::Grid,
+            kind: row.kind,
+            width: 0,
+            indent: 0,
+            key: 0,
+            live: None,
+        });
         styled.push(StyledLine {
             start: line.range.start,
             len: line.range.len(),
@@ -130,6 +172,7 @@ pub fn style(
             look,
             runs: Vec::new(),
             links: Vec::new(),
+            kerns: Vec::new(),
         });
     }
 
@@ -150,6 +193,20 @@ pub fn style(
         let mut style = line_style(line, &styled[line_index].look);
         for span in &active {
             apply(&mut style, span, &segment, caret);
+        }
+        if let Some(row) = &line.row {
+            style.bold |= row.kind == RowKind::Header;
+            let is_in_cell = row.kind != RowKind::Delimiter
+                && row.cells.iter().any(|cell| {
+                    let shown = cell.shown(caret);
+                    shown.start <= segment.start && segment.end <= shown.end
+                });
+            if !is_in_cell {
+                style = Style {
+                    visibility: Visibility::Hidden,
+                    ..Style::default()
+                };
+            }
         }
         if segment.end <= line.prefix.end {
             style = prefix_style(line, &segment, caret);
@@ -215,6 +272,7 @@ fn look(line: &Line, caret: Option<usize>, can_show_image: &dyn Fn(&str) -> bool
         tabs_before: tabs(&line.prefix_text[..hidden]),
         tabs_after: tabs(&line.prefix_text[hidden..]),
         has_specials: !line.specials.is_empty(),
+        table: None,
         nesting: line.nesting.clone(),
         joined_above: line.joined_above,
         joined_below: line.joined_below,
@@ -431,5 +489,14 @@ mod tests {
                 .iter()
                 .all(|look| look.kind == LineKind::Text)
         );
+    }
+
+    #[test]
+    fn hides_table_syntax_in_the_grid() {
+        let source = "| a | **b** |\n|---|:-:|\n| `c` | d |";
+        assert_eq!(visible(source, None), "abcd");
+        assert_eq!(visible(source, Some(2)), "abcd");
+        assert_eq!(visible(source, Some(8)), "a**b**cd");
+        assert_eq!(visible("| a  |\n|---|", Some(4)), "a ");
     }
 }

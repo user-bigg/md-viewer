@@ -5,4 +5,5 @@ mod images;
 mod menu;
 mod scroll;
 mod styler;
+mod tables;
 mod theme;

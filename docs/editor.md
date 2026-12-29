@@ -27,6 +27,7 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 ## Restyling
 
 - Restyle only the lines whose look changed. A whole list is one block, so restyling by block makes typing slow in long lists.
+- Comparing lines with the previous version is not enough to find what to restyle: a pasted copy of the line below looks unchanged. Lines touched by the edit are always restyled.
 - An edit can change the blocks after it: an opening code fence affects everything up to its closing fence. Compare the parsed blocks, not just the edited line.
 - Do not restyle while the text view has marked text. It breaks input method composition.
 
@@ -41,7 +42,7 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - The text view must stay on TextKit 2, which lays out only the visible part of the document.
 - Accessing `layoutManager` on the text view silently switches it to TextKit 1. Use `textLayoutManager`; if it is nil, the switch has happened.
 - `textLineFragments` can be nil before layout, although the bindings declare it as always present. Read it through `Fragment::lines`, or the app crashes.
-- `NSTextTable` also forces TextKit 1. Draw tables in a custom `NSTextLayoutFragment`.
+- `NSTextTable` also forces TextKit 1, so tables are built by hand. See below.
 
 - Never edit the text storage or lay out the viewport inside a method that AppKit calls while it resizes the text view, such as `setFrameSize:` or `viewDidEndLiveResize`. AppKit keeps the viewport range across these calls without retaining it, and crashes when a new layout replaces it. The scroll view does this work after AppKit has finished.
 - Do not let the text container track the width of the view. AppKit then keeps the old width while the window is dragged and wraps the text only on release. The scroll view sets the width at every step instead.
@@ -58,6 +59,14 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 - Lines end with `\n`, `\r\n`, `\r` or U+2029, because AppKit starts a paragraph after each of them.
 - For lists indented with tabs, `pulldown-cmark` reports an item from the end of the previous line. Skip to the marker first.
 - Nesting deeper than 64 levels is ignored. Without a limit, a small hostile file freezes the app.
+
+## Tables
+
+- A row is one line of text. Hidden pipes get a kerning that pushes the next cell to its column, so selection, undo and typing work as in any text.
+- A paragraph cannot wrap in several columns, so the layout fragment draws the cells of a table that does not fit. Only the cell with the caret is live text: the paragraph indents squeeze it into its column, where it wraps by itself. A click first makes the cell live, then goes to AppKit as usual.
+- The caret can end up after the last hidden pipe, for example after a paste or `⌘→`. Move it into the cell before any key or typed text, or the edit breaks the row.
+- Column widths depend on every row. After an edit, rows whose spacing changed are restyled, not only the edited one. Widths of cell texts are cached.
+- Spaces around the text of a cell are hidden, except next to the caret. Otherwise a typed space would throw the caret into the next column.
 
 ## Hidden characters
 

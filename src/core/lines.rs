@@ -4,7 +4,10 @@ use std::{
     ops::Range,
 };
 
-use super::specials;
+use super::{
+    specials,
+    table::{self, Alignment, Row, RowKind},
+};
 
 pub struct Region {
     pub range: Range<usize>,
@@ -88,6 +91,7 @@ pub struct Line {
     pub hashes: usize,
     pub fingerprint: u64,
     pub specials: Vec<(Range<usize>, char)>,
+    pub row: Option<Row>,
 }
 
 pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<Line> {
@@ -97,6 +101,7 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
     let mut active: Vec<&Container> = Vec::new();
     let mut previous: Vec<usize> = Vec::new();
     let mut columns = HashMap::new();
+    let mut alignments: Vec<Alignment> = Vec::new();
     let mut start = 0;
     for full in terminated_lines(source) {
         let end = start + full.len();
@@ -127,6 +132,24 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
             LineKind::Heading(_) if first => rest.bytes().take_while(|&byte| byte == b'#').count(),
             _ => 0,
         };
+        let row = (kind == LineKind::Table).then(|| {
+            let row_kind = if first {
+                RowKind::Header
+            } else if lines
+                .last()
+                .is_some_and(|line: &Line| line.row.as_ref().is_some_and(|row| row.kind == RowKind::Header))
+            {
+                RowKind::Delimiter
+            } else {
+                RowKind::Body
+            };
+            if first {
+                let next = terminated_lines(&source[end..]).next().unwrap_or_default();
+                let next = without_newline(next).trim_start_matches([' ', '\t', '>']);
+                alignments = table::alignments(next);
+            }
+            table::row(text, prefix, row_kind, alignments.clone())
+        });
         let mut hasher = DefaultHasher::new();
         full.hash(&mut hasher);
         let gap = gap(lines.last(), &kind, marker.is_some(), first);
@@ -152,6 +175,13 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
             hashes,
             fingerprint: hasher.finish(),
             specials: specials::find(full),
+            row: row.map(|mut row| {
+                for cell in &mut row.cells {
+                    cell.raw = cell.raw.start + start..cell.raw.end + start;
+                    cell.content = cell.content.start + start..cell.content.end + start;
+                }
+                row
+            }),
         });
         start = end;
     }

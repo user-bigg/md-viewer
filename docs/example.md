@@ -77,7 +77,7 @@ A list with paragraphs:
 
 - [x] Hide inline markers
 - [x] Keep one `#` for every heading
-- [ ] Draw tables as a grid
+- [x] Draw tables as a grid
 - [ ] Задача с длинным описанием, которое переносится на вторую строку и должно остаться выровненным по тексту
 
 ## Quotes
@@ -131,6 +131,13 @@ A missing image shows its description:
 | `⌘O` | open | открыть |
 | `⌘S` | save | сохранить |
 | `⌘B` | sidebar | панель |
+
+A table that does not fit wraps text inside its cells:
+
+| Element | Value | Reason |
+|---|---|---|
+| Column | centered, up to 640 pt, with margins of at least 80 pt | About 70 to 80 characters per line, which is comfortable to read |
+| Код | `SF Mono` 14 pt, мягкая подложка | Моноширинный шрифт крупнее на вид, поэтому кегль **меньше** |
 
 ## Rule
 

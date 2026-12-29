@@ -6,10 +6,10 @@ use objc2::{
     runtime::{AnyObject, NSObject},
 };
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSCompositingOperation, NSFont, NSFontAttributeName, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSLineCapStyle,
-    NSLineJoinStyle, NSStringDrawing, NSTextElement, NSTextLayoutFragment, NSTextLineFragment,
-    NSTextParagraph, NSTextRange, NSTextStorage,
+    NSAttributedStringNSExtendedStringDrawing, NSBezierPath, NSColor, NSCompositingOperation, NSFont,
+    NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
+    NSImageSymbolConfiguration, NSLineCapStyle, NSLineJoinStyle, NSStringDrawing, NSStringDrawingOptions,
+    NSTextElement, NSTextLayoutFragment, NSTextLineFragment, NSTextParagraph, NSTextRange, NSTextStorage,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
@@ -17,17 +17,19 @@ use objc2_foundation::{
     NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSRange, NSString, ns_string,
 };
 
-use super::{images::Picture, theme};
+use super::{images::Picture, tables::DrawnRow, theme};
 use crate::core::{
     lines::{LineKind, MarkerKind, Nesting},
     specials,
     style::Look,
+    table::RowKind,
 };
 
 pub struct Details {
     pub look: Look,
 
     pub image: Option<(Rc<Picture>, CGSize)>,
+    pub row: Option<Rc<DrawnRow>>,
 }
 
 define_class!(
@@ -170,6 +172,35 @@ impl Fragment {
                 NSBezierPath::fillRect(rect(left, middle.floor(), right - left, 1.0));
             }
             _ => {}
+        }
+        if let Some(table) = look.table {
+            let width = f64::from(table.width);
+            if table.kind == RowKind::Delimiter {
+                NSColor::tertiaryLabelColor().setFill();
+                NSBezierPath::fillRect(rect(left, top, width, theme::TABLE_RULE));
+            } else if table.kind == RowKind::Body && !look.last {
+                let below = match (table.live, &details.row) {
+                    (Some(cell), _) => {
+                        let empty = cell.row_lines - cell.lines;
+                        theme::TABLE_BELOW + f64::from(empty) * theme::TABLE_LINE
+                    }
+                    (None, Some(_)) => 0.0,
+                    (None, None) => theme::TABLE_BELOW,
+                };
+                NSColor::separatorColor().setFill();
+                let y = bottom + below - theme::TABLE_RULE;
+                NSBezierPath::fillRect(rect(left, y, width, theme::TABLE_RULE));
+            }
+        }
+        let live = look.table.and_then(|table| table.live);
+        let above = if live.is_some() { theme::TABLE_ABOVE } else { 0.0 };
+        let cells = details.row.iter().flat_map(|row| row.cells.iter().enumerate());
+        for (_, cell) in cells.filter(|(column, _)| live.is_none_or(|live| live.column != *column)) {
+            let mut bounds = cell.bounds;
+            bounds.origin.x += left;
+            bounds.origin.y += top - above + theme::TABLE_DRAWN_SHIFT;
+            let options = NSStringDrawingOptions::UsesLineFragmentOrigin;
+            cell.text.drawWithRect_options_context(bounds, options, None);
         }
         if let Some((picture, size)) = &details.image {
             let y = if look.revealed {

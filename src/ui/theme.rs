@@ -39,6 +39,14 @@ pub const SPECIAL_HEIGHT: f64 = 20.0;
 pub const SPECIAL_PADDING: f64 = 5.0;
 pub const SPECIAL_MARGIN: f64 = 1.0;
 
+pub const TABLE_LINE: f64 = 24.0;
+pub const TABLE_ABOVE: f64 = 4.0;
+pub const TABLE_DRAWN_SHIFT: f64 = 1.0;
+pub const TABLE_BELOW: f64 = 8.0;
+pub const TABLE_GAP: f64 = 28.0;
+pub const TABLE_MIN_COLUMN: f64 = 24.0;
+pub const TABLE_RULE: f64 = 1.0;
+
 pub const IMAGE_MAX_HEIGHT: f64 = 420.0;
 pub const IMAGE_RADIUS: f64 = 8.0;
 pub const IMAGE_GAP: f64 = 12.0;
@@ -79,7 +87,7 @@ pub fn gap(gap: Gap) -> f64 {
 pub fn text_middle(kind: &LineKind) -> f64 {
     match kind {
         LineKind::Heading(level) => font_size(Face::Heading(*level)) * 0.35,
-        LineKind::Code | LineKind::Table => 4.5,
+        LineKind::Code => 4.5,
         _ => 5.5,
     }
 }

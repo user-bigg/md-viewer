@@ -297,6 +297,10 @@ fn tile(source: &str, starts: &[usize], spans: Vec<Span>, lines: Vec<Line>) -> V
             if let Some(marker) = &mut line.marker {
                 marker.start = offsets.at(marker.start) - base;
             }
+            for cell in line.row.iter_mut().flat_map(|row| &mut row.cells) {
+                cell.raw = convert(cell.raw.clone());
+                cell.content = convert(cell.content.clone());
+            }
             block.lines.push(line);
         }
         blocks.push(block);

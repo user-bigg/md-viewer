@@ -8,16 +8,17 @@ use std::{
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, NSObjectProtocol, ProtocolObject},
+    runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType,
-    NSScrollView, NSSelectionAffinity, NSTextContentManagerDelegate, NSTextContentStorage,
-    NSTextContentStorageDelegate, NSTextDelegate, NSTextElement, NSTextInputClient, NSTextInsertionIndicator,
-    NSTextLayoutFragment, NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph,
-    NSTextRange, NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
-    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSTextViewportLayoutController, NSWorkspace,
+    NSPasteboard, NSPasteboardTypeString, NSScrollView, NSSelectionAffinity, NSTextContentManagerDelegate,
+    NSTextContentStorage, NSTextContentStorageDelegate, NSTextDelegate, NSTextElement, NSTextInputClient,
+    NSTextInsertionIndicator, NSTextLayoutFragment, NSTextLayoutManager, NSTextLayoutManagerDelegate,
+    NSTextLocation, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTextStorage,
+    NSTextStorageDelegate, NSTextStorageEditActions, NSTextStorageObserving, NSTextView, NSTextViewDelegate,
+    NSTextViewportLayoutController, NSWorkspace,
 };
 use objc2_foundation::{
     NSInteger, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger,
@@ -31,16 +32,18 @@ use super::{
     theme,
 };
 use crate::core::{
-    keys::{self, Key},
+    keys::{self, Edit, Key},
     lines::{self, LineKind, MarkerKind},
     markdown::{self, Block},
-    style::{Face, StyledLine},
+    style::{Face, StyledLine, TableLook},
+    table::{self, Direction, RowKind},
 };
 
 #[derive(Default)]
 pub struct Ivars {
     state: RefCell<State>,
     stale: Cell<bool>,
+    changed: Cell<Option<(usize, usize)>>,
     bom: Cell<bool>,
     focused: Cell<bool>,
     pointer: Cell<Pointer>,
@@ -188,12 +191,16 @@ define_class!(
                 return;
             }
             let plain = !event.modifierFlags().intersects(NSEventModifierFlags::Shift);
+            if plain {
+                self.wake_drawn_cell(point);
+            }
             if plain && (self.toggle_task_at(point) || self.click_image(point, event.clickCount())) {
                 return;
             }
             self.setEditable(true);
             let _: () = unsafe { msg_send![super(self), mouseDown: event] };
             self.follow_selection();
+            self.leave_table_syntax(Direction::Nearest);
         }
 
         #[unsafe(method(insertNewline:))]
@@ -215,6 +222,82 @@ define_class!(
             if !self.press(Key::ShiftEnter) && !self.insert_own_newline() {
                 let _: () = unsafe { msg_send![super(self), insertNewline: sender] };
             }
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, sender: Option<&AnyObject>) {
+            let text = NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString });
+            if !text.is_some_and(|text| self.paste_into_table(&text.to_string())) {
+                let _: () = unsafe { msg_send![super(self), paste: sender] };
+            }
+        }
+
+        #[unsafe(method(insertTab:))]
+        fn insert_tab(&self, sender: Option<&AnyObject>) {
+            if !self.press(Key::Tab) {
+                let _: () = unsafe { msg_send![super(self), insertTab: sender] };
+            }
+        }
+
+        #[unsafe(method(insertBacktab:))]
+        fn insert_backtab(&self, sender: Option<&AnyObject>) {
+            if !self.press(Key::BackTab) {
+                let _: () = unsafe { msg_send![super(self), insertBacktab: sender] };
+            }
+        }
+
+        #[unsafe(method(deleteForward:))]
+        fn delete_forward(&self, sender: Option<&AnyObject>) {
+            if !self.press(Key::Delete) {
+                let _: () = unsafe { msg_send![super(self), deleteForward: sender] };
+            }
+        }
+
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, text: &AnyObject, range: NSRange) {
+            let before = self.selectedRange();
+            self.settle_in_cell();
+            let range = if range == before { self.selectedRange() } else { range };
+            let is_pipe = text
+                .downcast_ref::<NSString>()
+                .is_some_and(|text| text.length() == 1 && text.characterAtIndex(0) == u16::from(b'|'));
+            if !is_pipe || !self.press(Key::Pipe) {
+                let _: () = unsafe { msg_send![super(self), insertText: text, replacementRange: range] };
+            }
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, command: Sel) {
+            let name = command.name().to_string_lossy();
+            let key = match name.as_ref() {
+                "deleteToBeginningOfLine:" | "deleteToBeginningOfParagraph:" => Some(Key::ClearBefore),
+                "deleteToEndOfLine:" | "deleteToEndOfParagraph:" => Some(Key::ClearAfter),
+                "deleteWordBackward:" if self.is_at_cell_edge(Direction::Back) => Some(Key::Backspace),
+                "deleteWordForward:" if self.is_at_cell_edge(Direction::Forward) => Some(Key::Delete),
+                _ => None,
+            };
+            if key.is_some_and(|key| self.press(key)) {
+                return;
+            }
+            let before = self.drawn_place();
+            let _: () = unsafe { msg_send![super(self), doCommandBySelector: command] };
+            if !name.starts_with("move") || name.contains("ModifySelection") {
+                return;
+            }
+            if matches!(name.as_ref(), "moveUp:" | "moveDown:") && self.is_on_table_rule() {
+                let _: () = unsafe { msg_send![super(self), doCommandBySelector: command] };
+            }
+            if let Some((row, column)) = before
+                && matches!(name.as_ref(), "moveUp:" | "moveDown:")
+                && self.keep_column(row, column)
+            {
+                return;
+            }
+            self.leave_table_syntax(match name.as_ref() {
+                "moveRight:" | "moveForward:" | "moveWordRight:" | "moveWordForward:" => Direction::Forward,
+                "moveLeft:" | "moveBackward:" | "moveWordLeft:" | "moveWordBackward:" => Direction::Back,
+                _ => Direction::Nearest,
+            });
         }
 
         #[unsafe(method(deleteBackward:))]
@@ -271,11 +354,22 @@ define_class!(
             &self,
             _storage: &NSTextStorage,
             mask: NSTextStorageEditActions,
-            _range: NSRange,
-            _delta: NSInteger,
+            range: NSRange,
+            delta: NSInteger,
         ) {
             if mask.contains(NSTextStorageEditActions::EditedCharacters) {
                 self.ivars().stale.set(true);
+                let changed = &self.ivars().changed;
+                let moved = |place: usize| {
+                    if place > range.location {
+                        place.saturating_add_signed(delta).max(range.location)
+                    } else {
+                        place
+                    }
+                };
+                let before = changed.get().map(|(start, end)| (moved(start), moved(end)));
+                let (start, end) = before.unwrap_or((range.location, range.end()));
+                changed.set(Some((start.min(range.location), end.max(range.end()))));
             }
         }
     }
@@ -463,6 +557,78 @@ impl Editor {
     }
 
     fn press(&self, key: Key) -> bool {
+        self.settle_in_cell();
+        self.edit_block(|block, text, caret, newline| keys::edit(block, text, caret, key, newline))
+    }
+
+    pub fn paste_into_table(&self, pasted: &str) -> bool {
+        self.settle_in_cell();
+        self.edit_block(|block, text, caret, newline| keys::paste(block, text, caret, pasted, newline))
+    }
+
+    fn settle_in_cell(&self) {
+        self.restyle_changes();
+        let selection = self.selectedRange();
+        if !self.is_editing() || selection.length > 0 || self.hasMarkedText() {
+            return;
+        }
+        let place = self.with_block(selection.location, |block, caret| {
+            Some(block.start + table::settled_caret(&block.lines, caret)?)
+        });
+        if let Some(place) = place {
+            self.setSelectedRange(NSRange::new(place, 0));
+        }
+    }
+
+    fn with_block<T>(&self, location: usize, find: impl FnOnce(&Block, usize) -> Option<T>) -> Option<T> {
+        let state = self.ivars().state.try_borrow().ok()?;
+        let block = &state.blocks[block_at(&state.blocks, location)?];
+        find(block, location - block.start)
+    }
+
+    fn is_at_cell_edge(&self, direction: Direction) -> bool {
+        let selection = self.selectedRange();
+        let is_edge = self.with_block(selection.location, |block, caret| {
+            let row = block.lines[table::row_at(&block.lines, caret)?].row.as_ref()?;
+            let cell = &row.cells[table::column_at(row, caret)];
+            Some(match direction {
+                Direction::Back => caret <= cell.content.start,
+                _ => caret >= cell.content.end,
+            })
+        });
+        selection.length == 0 && is_edge == Some(true)
+    }
+
+    fn drawn_place(&self) -> Option<(usize, usize)> {
+        let (look, ..) = self.table_look()?;
+        look.live?;
+        self.row_and_column()
+    }
+
+    fn row_and_column(&self) -> Option<(usize, usize)> {
+        self.with_block(self.selectedRange().location, |block, caret| {
+            let index = table::row_at(&block.lines, caret)?;
+            let column = table::column_at(block.lines[index].row.as_ref()?, caret);
+            Some((block.start + block.lines[index].range.start, column))
+        })
+    }
+
+    fn keep_column(&self, row: usize, column: usize) -> bool {
+        if self.row_and_column().is_none_or(|(now, _)| now == row) {
+            return false;
+        }
+        let place = self.with_block(self.selectedRange().location, |block, caret| {
+            let row = block.lines[table::row_at(&block.lines, caret)?].row.as_ref()?;
+            let cell = row.cells.get(column).filter(|_| row.kind != RowKind::Delimiter)?;
+            Some(block.start + cell.content.end)
+        });
+        if let Some(place) = place {
+            self.setSelectedRange(NSRange::new(place, 0));
+        }
+        place.is_some()
+    }
+
+    fn edit_block(&self, change: impl Fn(&Block, &[u16], usize, &str) -> Option<Edit>) -> bool {
         self.restyle_changes();
         let selection = self.selectedRange();
         if !self.isEditable() || selection.length > 0 || self.hasMarkedText() {
@@ -477,7 +643,7 @@ impl Editor {
             let range = NSRange::new(block.start, block.len);
             let text: Vec<u16> = self.text(range).encode_utf16().collect();
             let caret = selection.location - block.start;
-            keys::edit(block, &text, caret, key, state.newline).map(|edit| {
+            change(block, &text, caret, state.newline).map(|edit| {
                 let range = NSRange::new(block.start + edit.range.start, edit.range.len());
                 (range, edit.text, block.start + edit.caret)
             })
@@ -485,9 +651,11 @@ impl Editor {
         let Some((range, text, caret)) = edit else {
             return false;
         };
-        self.breakUndoCoalescing();
-        unsafe { self.insertText_replacementRange(&NSString::from_str(&text), range) };
-        self.breakUndoCoalescing();
+        if range.length > 0 || !text.is_empty() {
+            self.breakUndoCoalescing();
+            unsafe { self.insertText_replacementRange(&NSString::from_str(&text), range) };
+            self.breakUndoCoalescing();
+        }
         self.setSelectedRange(NSRange::new(caret, 0));
         self.scrollRangeToVisible(NSRange::new(caret, 0));
         true
@@ -542,17 +710,69 @@ impl Editor {
             .is_some_and(|hit| hit.is_checkbox() && self.toggle_task(hit.location))
     }
 
+    fn wake_drawn_cell(&self, point: NSPoint) {
+        let Some(hit) = self.hit(point) else {
+            return;
+        };
+        let details = hit.decoration.details();
+        let Some(row) = &details.row else {
+            return;
+        };
+        let x = hit.point.x - theme::GUTTER - theme::indent(&details.look.nesting);
+        let column = row
+            .cells
+            .iter()
+            .position(|cell| x < cell.bounds.origin.x + cell.bounds.size.width + theme::TABLE_GAP / 2.0)
+            .unwrap_or(row.cells.len() - 1);
+        let live = details.look.table.and_then(|table| table.live);
+        if live.is_none_or(|live| live.column != column) {
+            self.start_editing_at(hit.location + row.cells[column].caret);
+        }
+    }
+
+    fn start_editing_at(&self, location: usize) {
+        self.setEditable(true);
+        if let Some(window) = self.window() {
+            window.makeFirstResponder(Some(self));
+        }
+        self.move_caret(Some(location));
+        self.setSelectedRange(NSRange::new(location, 0));
+    }
+
+    fn table_look(&self) -> Option<(TableLook, usize, usize)> {
+        let caret = self.selectedRange();
+        let state = self.ivars().state.try_borrow().ok()?;
+        let block = &state.blocks[block_at(&state.blocks, caret.location)?];
+        let index = table::row_at(&block.lines, caret.location - block.start)?;
+        let look = state.style(block).get(index)?.look.table?;
+        (caret.length == 0).then_some((look, block.start, caret.location))
+    }
+
+    fn is_on_table_rule(&self) -> bool {
+        self.table_look()
+            .is_some_and(|(look, ..)| look.kind == RowKind::Delimiter)
+    }
+
+    fn leave_table_syntax(&self, direction: Direction) {
+        let Some((_, start, caret)) = self.table_look().filter(|_| self.is_editing()) else {
+            return;
+        };
+        let place = {
+            let state = self.ivars().state.borrow();
+            block_at(&state.blocks, caret)
+                .and_then(|index| table::legal_caret(&state.blocks[index].lines, caret - start, direction))
+        };
+        if let Some(place) = place {
+            self.setSelectedRange(NSRange::new(start + place, 0));
+        }
+    }
+
     fn click_image(&self, point: NSPoint, clicks: NSInteger) -> bool {
         let Some(hit) = self.hit(point).filter(Hit::is_image) else {
             return false;
         };
         if clicks == 2 {
-            self.setEditable(true);
-            if let Some(window) = self.window() {
-                window.makeFirstResponder(Some(self));
-            }
-            self.move_caret(Some(hit.location));
-            self.setSelectedRange(NSRange::new(hit.location, 0));
+            self.start_editing_at(hit.location);
             self.scroll_to_line_above(hit.location);
         }
         true
@@ -791,6 +1011,12 @@ impl Editor {
         let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
             return;
         };
+        let has_table = |block: &&Block| block.lines.iter().any(|line| line.row.is_some());
+        let tables = |state: &State| -> Vec<StyledLine> {
+            let blocks = state.blocks.iter().filter(has_table);
+            blocks.flat_map(|block| state.style(block)).collect()
+        };
+        let before = tables(&state);
         let old = state.styler.set_column(column.max(0.0));
         if old == column {
             return;
@@ -806,6 +1032,12 @@ impl Editor {
             .flat_map(|block| state.style(block))
             .collect();
         lines.retain(|line| state.styler.refit(line, old));
+        let changed = tables(&state).into_iter().zip(&before);
+        lines.extend(
+            changed
+                .filter(|(new, old)| !new.looks_like(old))
+                .map(|(new, _)| new),
+        );
         self.set_styles(&mut state, &lines);
     }
 
@@ -836,7 +1068,11 @@ impl Editor {
             new_caret.map(|index| (index, blocks.len())),
         ];
         let (mut head, mut rest) = (unchanged, tail);
-        for (index, len) in touched.into_iter().flatten() {
+        let changed = self.ivars().changed.take();
+        let edited = changed.map_or([None, None], |(start, end)| {
+            [start, end].map(|place| Some((block_at(&blocks, place)?, blocks.len())))
+        });
+        for (index, len) in touched.into_iter().chain(edited).flatten() {
             head = head.min(index);
             rest = rest.min(len - index - 1);
         }
@@ -857,7 +1093,13 @@ impl Editor {
             .take(limit)
             .take_while(|(a, b)| a.looks_like(b))
             .count();
-        self.apply(&mut state, &new[prefix..new.len() - suffix]);
+        let is_edited = |line: &StyledLine| {
+            changed.is_some_and(|(start, end)| line.start <= end && start <= line.start + line.len)
+        };
+        let first = new.iter().position(is_edited).unwrap_or(prefix).min(prefix);
+        let last = new.iter().rposition(is_edited).map_or(0, |index| index + 1);
+        let last = last.max(new.len() - suffix);
+        self.apply(&mut state, &new[first..last]);
         drop(state);
         self.settle();
     }
@@ -975,6 +1217,7 @@ impl Editor {
             state.styler.apply(&storage, line);
         }
         storage.endEditing();
+        state.styler.finish();
     }
 }
 

@@ -49,6 +49,8 @@ const PIECES: &[&str] = &[
     "===",
     "---",
     "| a | b |\n|---|---|\n| c | d |",
+    "|",
+    "| x |\n|---|\n",
     "текст",
     "мир ",
     "👋🏽",
@@ -108,7 +110,17 @@ fn check(source: &str, random: &mut Random) {
             assert_eq!(inside, block.len, "{source:?}");
         }
         let text = &units[block.start..block.start + block.len];
-        for key in [Key::Enter, Key::ShiftEnter, Key::Backspace] {
+        for key in [
+            Key::Enter,
+            Key::ShiftEnter,
+            Key::Backspace,
+            Key::Delete,
+            Key::Tab,
+            Key::BackTab,
+            Key::Pipe,
+            Key::ClearBefore,
+            Key::ClearAfter,
+        ] {
             for caret in 0..=block.len {
                 let is_inside_pair = text
                     .get(caret)
@@ -119,10 +131,9 @@ fn check(source: &str, random: &mut Random) {
                 }
                 if let Some(edit) = keys::edit(block, text, caret, key, lines::newline_of(source)) {
                     let context = format!("{key:?} at {caret} in {source:?} gives {edit:?}");
-                    assert!(edit.range.start <= caret && caret <= edit.range.end, "{context}");
                     assert!(edit.range.end <= block.len, "{context}");
                     let removed = String::from_utf16(&text[edit.range.clone()]).expect(&context);
-                    if key != Key::Backspace {
+                    if !matches!(key, Key::Backspace | Key::ClearBefore | Key::ClearAfter) {
                         let kept = |text: &str| -> String {
                             text.chars()
                                 .filter(|ch| ch.is_alphabetic() && *ch != 'x')

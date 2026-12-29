@@ -8,11 +8,17 @@
 | List item | next item; clashing numbers below shift | new line under the text of the item |
 | Checkbox | next checkbox, unchecked | same as a list item |
 | Quote | new paragraph in the quote | new line in the quote |
-| Code, table | new line | new line |
+| Table | new row below; leaves the table from an empty last row | same as `Enter` |
+| Code | new line | new line |
 
 - `Enter` in an empty item or quote leaves it, one level at a time.
 - `⌫` at the start of an item or quote removes the whole marker at once, because the reader does not see its separate characters.
 - `⇧Enter` in text ends the line with two spaces. Without them, other Markdown viewers join the lines.
 - A line cleared while editing keeps its full height until the caret leaves. Then it becomes a normal 12 pt gap.
+- In a table, `Tab` and `⇧Tab` move between cells, and `Tab` in the last cell adds a row. `|` adds a column after the current one, because the pipe has the same meaning in the source. Type `\|` for the character itself.
+- `⌫` never removes a hidden pipe. In an empty row it removes the row, in an empty column the column.
+- `Enter` after a line like `| a | b |` turns it into a table.
+- Text pasted into a cell stays in the cell: line breaks become spaces and pipes are escaped. Copied table rows become new rows.
+- The caret skips hidden table syntax: one arrow key press goes from the end of a cell to the next one.
 - New lines use the newline style of the file: `\n`, `\r\n` or `\r`.
 - Numbering changes only as far as numbers clash, and never crosses into another list. A gap the author left stays.

@@ -5,4 +5,6 @@ pub mod markdown;
 pub mod offsets;
 pub mod specials;
 pub mod style;
+pub mod table;
+pub mod table_keys;
 pub mod volumes;

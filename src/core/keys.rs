@@ -3,6 +3,8 @@ use std::ops::Range;
 use super::{
     lines::{Line, LineKind, MarkerKind, Nesting, without_newline},
     markdown::Block,
+    table,
+    table_keys::{self, TableKeys},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +12,12 @@ pub enum Key {
     Enter,
     ShiftEnter,
     Backspace,
+    Delete,
+    Tab,
+    BackTab,
+    Pipe,
+    ClearBefore,
+    ClearAfter,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,10 +28,29 @@ pub struct Edit {
 }
 
 impl Edit {
-    fn new(range: Range<usize>, text: String) -> Self {
+    pub fn caret(caret: usize) -> Self {
+        Self {
+            range: caret..caret,
+            text: String::new(),
+            caret,
+        }
+    }
+
+    pub fn new(range: Range<usize>, text: String) -> Self {
         let caret = range.start + utf16_len(&text);
         Self { range, text, caret }
     }
+}
+
+pub fn paste(block: &Block, text: &[u16], caret: usize, pasted: &str, newline: &str) -> Option<Edit> {
+    let index = table::row_at(&block.lines, caret)?;
+    let table = TableKeys {
+        lines: &block.lines,
+        text,
+        index,
+        newline,
+    };
+    Some(table.paste(caret, pasted))
 }
 
 pub fn edit(block: &Block, text: &[u16], caret: usize, key: Key, newline: &str) -> Option<Edit> {
@@ -48,7 +75,17 @@ pub fn edit(block: &Block, text: &[u16], caret: usize, key: Key, newline: &str) 
     if caret < context.line().prefix.end {
         return None;
     }
+    if context.line().row.is_some() {
+        let table = TableKeys {
+            lines: &block.lines,
+            text,
+            index,
+            newline,
+        };
+        return table.press(caret, key);
+    }
     match key {
+        Key::Delete | Key::Tab | Key::BackTab | Key::Pipe | Key::ClearBefore | Key::ClearAfter => None,
         Key::Enter => context.enter(caret),
         Key::ShiftEnter => context.shift_enter(caret),
         Key::Backspace => context.backspace(caret),
@@ -94,6 +131,9 @@ impl Context<'_> {
                 format!("{}{}", self.newline, continuation(line)),
             ));
         }
+        if let Some(edit) = self.start_table(caret) {
+            return Some(edit);
+        }
         match line.nesting.last() {
             Some(Nesting::Item) => {
                 let opener = self.opener(line.nesting.len())?;
@@ -111,6 +151,24 @@ impl Context<'_> {
             None if line.kind == LineKind::Blank || caret == line.range.start => None,
             None => Some(Edit::new(caret..caret, self.newline.repeat(2))),
         }
+    }
+
+    fn start_table(&self, caret: usize) -> Option<Edit> {
+        let line = self.line();
+        let end = self.content_end(line);
+        if line.kind != LineKind::Text || caret != end {
+            return None;
+        }
+        let columns = table_keys::starts_table(&self.slice(line.prefix.end..end))?;
+        let prefix = continuation(line);
+        let delimiter = table_keys::delimiter_row(columns);
+        let row = table_keys::empty_row(columns);
+        let mut edit = Edit::new(
+            caret..caret,
+            format!("{0}{prefix}{delimiter}{0}{prefix}{row}", self.newline),
+        );
+        edit.caret -= utf16_len(&row) - 2;
+        Some(edit)
     }
 
     fn shift_enter(&self, caret: usize) -> Option<Edit> {
@@ -248,7 +306,7 @@ impl Context<'_> {
 }
 
 fn is_verbatim(kind: &LineKind) -> bool {
-    matches!(kind, LineKind::Code | LineKind::Fence | LineKind::Table)
+    matches!(kind, LineKind::Code | LineKind::Fence)
 }
 
 fn marker_lead(line: &Line) -> &str {
@@ -433,6 +491,128 @@ mod tests {
                 ("- ab|", "- a|"),
                 ("- ```\n  a  \n  |b\n  ```", "- ```\n  a  |b\n  ```"),
             ],
+        );
+    }
+
+    fn check_table(key: Key, cases: &[(&str, &str)]) {
+        for (before, after) in cases {
+            let caret = before.find('^').unwrap();
+            let caret = before[..caret].encode_utf16().count();
+            let source = before.replacen('^', "", 1);
+            let units: Vec<u16> = source.encode_utf16().collect();
+            let block = &parse(&source)[0];
+            let edit = edit(block, &units, caret, key, newline_of(&source)).expect(before);
+            let mut result = units;
+            result.splice(edit.range, edit.text.encode_utf16());
+            result.insert(edit.caret, u16::from(b'^'));
+            assert_eq!(
+                String::from_utf16(&result).unwrap(),
+                *after,
+                "{key:?} in {before:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_in_a_table_adds_and_leaves_rows() {
+        check_table(
+            Key::Enter,
+            &[
+                (
+                    "| a^ | b |\n|---|---|\n| c | d |",
+                    "| a | b |\n|---|---|\n| ^ |  |\n| c | d |",
+                ),
+                (
+                    "| a | b |\n|---|---|\n| c^ | d |",
+                    "| a | b |\n|---|---|\n| c | d |\n| ^ |  |",
+                ),
+                ("| a | b |\n|---|---|\n| ^ |  |", "| a | b |\n|---|---|\n\n^"),
+                (
+                    "> | a | b |\n> |---|---|\n> | c^ | d |",
+                    "> | a | b |\n> |---|---|\n> | c | d |\n> | ^ |  |",
+                ),
+                ("| a | b |^", "| a | b |\n|---|---|\n| ^ |  |"),
+            ],
+        );
+    }
+
+    #[test]
+    fn tab_walks_through_cells() {
+        check_table(
+            Key::Tab,
+            &[
+                (
+                    "| ^a | b |\n|---|---|\n| c | d |",
+                    "| a | b^ |\n|---|---|\n| c | d |",
+                ),
+                (
+                    "| a | b^ |\n|---|---|\n| c | d |",
+                    "| a | b |\n|---|---|\n| c^ | d |",
+                ),
+                (
+                    "| a | b |\n|---|---|\n| c | d^ |",
+                    "| a | b |\n|---|---|\n| c | d |\n| ^ |  |",
+                ),
+            ],
+        );
+        check_table(
+            Key::BackTab,
+            &[(
+                "| a | b |\n|---|---|\n| c^ | d |",
+                "| a | b^ |\n|---|---|\n| c | d |",
+            )],
+        );
+    }
+
+    #[test]
+    fn pipe_adds_a_column_and_backspace_removes_it() {
+        check_table(
+            Key::Pipe,
+            &[(
+                "| a | b |\n|---|---|\n| я^ | d |",
+                "| a |  | b |\n|---|---|---|\n| я | ^ | d |",
+            )],
+        );
+        check_table(
+            Key::Backspace,
+            &[
+                (
+                    "| a |  | b |\n|---|---|---|\n| я | ^ | d |",
+                    "| a | b |\n|---|---|\n| я^ | d |",
+                ),
+                ("| a | b |\n|---|---|\n| ^ |  |", "| a | b^ |\n|---|---|"),
+                (
+                    "| a | ^b |\n|---|---|\n| c | d |",
+                    "| a | ^b |\n|---|---|\n| c | d |",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn paste_into_a_table_adds_rows_or_cell_text() {
+        let source = "| a | b |\n|---|---|\n| c | d |";
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let block = &parse(source)[0];
+        let pasted = |caret: usize, text: &str| {
+            let edit = paste(block, &units, caret, text, "\n").unwrap();
+            let mut result = units.clone();
+            result.splice(edit.range, edit.text.encode_utf16());
+            result.insert(edit.caret, u16::from(b'^'));
+            String::from_utf16(&result).unwrap()
+        };
+        assert_eq!(
+            pasted(23, "| x | y |\n"),
+            "| a | b |\n|---|---|\n| c | d |\n| x | y^ |"
+        );
+        assert_eq!(
+            pasted(3, "| x | y |"),
+            "| a | b |\n|---|---|\n| x | y^ |\n| c | d |"
+        );
+        assert_eq!(pasted(3, "1|2"), "| a1\\|2^ | b |\n|---|---|\n| c | d |");
+        assert_eq!(
+            pasted(3, " two\nlines\n"),
+            "| atwo lines^ | b |\n|---|---|\n| c | d |"
         );
     }
 }

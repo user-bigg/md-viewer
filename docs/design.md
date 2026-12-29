@@ -9,7 +9,8 @@ The window is the document. No toolbar, tabs or mode switches. Everything else a
 - Every heading shows a single pale `#`, whatever its level; the text size tells the level. The other `#` characters appear only while the caret is in the heading, so the level stays editable.
 - The `#` hangs in the left margin, so heading text lines up with the body and never shifts.
 - Selecting text never reveals or hides markers: text must not move under the pointer. Copying gives the Markdown source.
-- Code blocks and tables show their full source while the caret is inside.
+- Code blocks show their full source while the caret is inside.
+- Tables are edited in place: cells are ordinary text, and the pipes stay hidden. The source never shows, whether the table is narrow or wide, and the grid does not move when the caret enters.
 - Clicking a checkbox toggles it. With `⌘` held, a link shows the hand pointer, and a click opens it in the default browser. A plain click only places the caret. Bare `https://` addresses are links too.
 - A file opens for reading: at the top, without a caret, and arrow keys scroll. Clicking the text places the caret and starts editing. Clicking a checkbox does not.
 
@@ -54,6 +55,7 @@ The line at the top edge stays in place while the window changes size, and retur
 - Inline code has a rounded background with 3 pt side padding.
 - The mouse pointer is an arrow over checkboxes and images, because a click there does not place the caret. Over text it is the text cursor.
 - Quotes have a thin 2 pt gray bar that runs without breaks through the whole quote. It starts level with the letters, not with the line box. A nested quote adds its own bar.
+- Tables have no frame: a line under the header and thin lines between rows. Columns are as wide as their text, 28 pt apart, and the first one lines up with the body. If the table does not fit, text wraps inside its cells.
 - Hidden characters show as a small badge with a yellow warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
 - Links have a thin line under the text, at 40 % of the link color, with gaps around descenders. The line marks a link without relying on color alone and stays quieter than the text. It is always there: nothing changes on hover except the pointer.
 - Only `http`, `https` and `mailto` links open. A document must not start apps or open local files with a click.
