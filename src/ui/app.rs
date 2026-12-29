@@ -13,8 +13,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
-    NSBackingStoreType, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSTextFinderAction, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask,
+    NSBackingStoreType, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSTextFinderAction, NSTextView, NSView,
+    NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSUserDefaults, ns_string,
@@ -194,7 +194,13 @@ impl AppDelegate {
 
     fn find(&self, action: NSTextFinderAction) {
         let editor = self.editor();
-        if let Some(window) = editor.window() {
+        let is_typing = editor
+            .window()
+            .and_then(|window| window.firstResponder())
+            .is_some_and(|responder| responder.downcast::<NSTextView>().is_ok());
+        if let Some(window) = editor.window()
+            && (action == NSTextFinderAction::ShowFindInterface || !is_typing)
+        {
             window.makeFirstResponder(Some(editor));
         }
         let item = NSMenuItem::new(self.mtm());

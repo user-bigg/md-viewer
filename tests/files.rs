@@ -227,6 +227,10 @@ fn switching(desk: &Desk) {
     desk.files.open(&b);
     assert_eq!(desk.editor.source(), "bbb");
     assert_eq!(desk.title(), "b.md");
+    let fresh = desk.file("fresh.md", &long);
+    desk.files.open(&fresh);
+    let clip = desk.editor.enclosingScrollView().unwrap().contentView();
+    assert_eq!(clip.bounds().origin.y, 0.0, "a new file opens at its beginning");
     desk.files.open(&desk.folder.join("./a.md"));
     assert!(
         desk.editor.source().contains("XYZ"),

@@ -68,6 +68,10 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 - Column widths depend on every row. After an edit, rows whose spacing changed are restyled, not only the edited one. Widths of cell texts are cached.
 - Spaces around the text of a cell are hidden, except next to the caret. Otherwise a typed space would throw the caret into the next column.
 
+## Find
+
+The system find bar only selects the match, and a match can sit in hidden text: a link address, a marker or a drawn table cell. While the bar is open, the found place is treated like the caret, so its source shows. `⌘G` must not move the focus out of the find field, or the next letter replaces the match in the document.
+
 ## Hidden characters
 
 AppKit gives control and zero-width characters no width, even with kerning. The `NSTextContentStorage` delegate replaces them with no-break spaces of the same length for display only. The stored text stays as it is.

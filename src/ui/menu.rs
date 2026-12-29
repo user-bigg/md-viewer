@@ -70,6 +70,17 @@ fn add_submenu(bar: &NSMenu, mtm: MainThreadMarker, title: &str, items: &[(&str,
             )
         };
     }
+    if let Some((title, action, _)) = items.iter().find(|(.., key)| *key == "+") {
+        let same_key = unsafe {
+            menu.addItemWithTitle_action_keyEquivalent(
+                &NSString::from_str(title),
+                Some(*action),
+                &NSString::from_str("="),
+            )
+        };
+        same_key.setHidden(true);
+        same_key.setAllowsKeyEquivalentWhenHidden(true);
+    }
     let item = NSMenuItem::new(mtm);
     item.setSubmenu(Some(&menu));
     bar.addItem(&item);

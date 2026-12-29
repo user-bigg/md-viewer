@@ -261,9 +261,9 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
                 "the top line moved, round {round}, width {width}"
             );
             let container = unsafe { editor.textContainer() }.unwrap().size().width;
-            let expected = editor.frame().size.width.min(800.0);
-            assert_eq!(
-                container, expected,
+            let covered = container + editor.textContainerOrigin().x * 2.0;
+            assert!(
+                (editor.frame().size.width - covered).abs() < 2.0 && container <= 800.0,
                 "text must follow the window while it is dragged"
             );
             check_caret_place(editor);
@@ -335,6 +335,16 @@ fn check_zoom(window: &NSWindow, editor: &Editor) {
             }
         }
     }
+    window.setContentSize(NSSize::new(420.0, size.height));
+    editor.set_zoom(2.5);
+    let left = editor.textContainerOrigin().x + 80.0;
+    let right = left + unsafe { editor.textContainer() }.unwrap().size().width - 160.0;
+    assert!(
+        left >= 39.0 && right <= editor.frame().size.width - 39.0 && right - left > 80.0,
+        "margins give way to text in a narrow window: {left}..{right}"
+    );
+    editor.set_zoom(1.0);
+    window.setContentSize(size);
     window.orderOut(None);
 }
 

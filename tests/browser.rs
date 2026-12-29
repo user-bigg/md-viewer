@@ -13,8 +13,8 @@ use md_viewer::ui::{
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSControlTextEditingDelegate, NSTextField, NSTextInputClient,
-    NSTextView, NSView, NSWindow, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSControlTextEditingDelegate, NSFont, NSFontAttributeName,
+    NSTextField, NSTextInputClient, NSTextView, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSIndexSet, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -241,4 +241,14 @@ fn content_search(desk: &Desk) {
     );
     assert!(!desk.editor.isEditable(), "searching keeps reading mode");
     assert!(desk.window.title().to_string().starts_with("api.md"));
+    fs::write(desk.folder.join("work/docs/bold.md"), "**bold** text").unwrap();
+    desk.browser.open_palette(Mode::Contents);
+    palette.type_query("bold");
+    desk.wait("the bold word", || desk.found() == ["docs/bold.md"]);
+    desk.press(sel!(insertNewline:));
+    let storage = unsafe { desk.editor.textStorage() }.unwrap();
+    let marker =
+        unsafe { storage.attribute_atIndex_effectiveRange(NSFontAttributeName, 0, std::ptr::null_mut()) };
+    let size = marker.unwrap().downcast::<NSFont>().unwrap().pointSize();
+    assert!(size > 1.0, "the source of the found text is visible");
 }

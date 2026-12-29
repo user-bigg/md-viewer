@@ -98,12 +98,11 @@ impl Browser {
         browser.palette.on_choice(move |found| {
             if let Some(browser) = weak.upgrade() {
                 let path = browser.listing.borrow().root.join(&found.file);
-                if browser.files.open_existing(&path)
-                    && let Some(place) = found.place.clone()
-                {
+                let is_open = browser.files.open_existing(&path);
+                browser.window.makeFirstResponder(Some(&browser.page));
+                if is_open && let Some(place) = found.place.clone() {
                     browser.files.reveal(place);
                 }
-                browser.window.makeFirstResponder(Some(&browser.page));
             }
         });
         browser

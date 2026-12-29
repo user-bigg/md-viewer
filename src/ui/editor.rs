@@ -266,6 +266,17 @@ define_class!(
                 || unsafe { msg_send![super(self), readSelectionFromPasteboard: pasteboard, type: kind] }
         }
 
+        #[unsafe(method(scrollRangeToVisible:))]
+        fn scroll_range_to_visible(&self, range: NSRange) {
+            let is_searching = self
+                .enclosingScrollView()
+                .is_some_and(|scroll| unsafe { msg_send![&*scroll, isFindBarVisible] });
+            if is_searching && range.length > 0 && range == self.selectedRange() {
+                self.move_caret(Some(range.location));
+            }
+            let _: () = unsafe { msg_send![super(self), scrollRangeToVisible: range] };
+        }
+
         #[unsafe(method(insertTab:))]
         fn insert_tab(&self, sender: Option<&AnyObject>) {
             if !self.press(Key::Tab) {
@@ -539,7 +550,17 @@ impl Editor {
             undo.removeAllActions();
         }
         self.ivars().stale.set(true);
+        self.scroll_to_top();
         self.restyle_changes();
+        self.scroll_to_top();
+    }
+
+    fn scroll_to_top(&self) {
+        if let Some(scroll) = self.enclosingScrollView() {
+            let clip = scroll.contentView();
+            clip.scrollToPoint(NSPoint::ZERO);
+            scroll.reflectScrolledClipView(&clip);
+        }
     }
 
     pub fn on_edited(&self, call: impl Fn() + 'static) {
@@ -589,6 +610,7 @@ impl Editor {
             place.len().min(length - place.start.min(length)),
         );
         self.setSelectedRange(range);
+        self.move_caret(Some(range.location));
         let height = self.visibleRect().size.height;
         self.restore(&Anchor {
             location: range.location as NSInteger,
@@ -1468,8 +1490,10 @@ impl Editor {
             }
         }
         let width = self.frame().size.width;
-        let side = ((width - theme::COLUMN_WIDTH) / 2.0 - theme::GUTTER).max(0.0);
-        let inset = NSSize::new(side.floor(), theme::VERTICAL_INSET);
+        let side = (width - theme::COLUMN_WIDTH) / 2.0 - theme::GUTTER;
+        let missing = (theme::NARROW_COLUMN + theme::GUTTER * 2.0 - width) / 2.0;
+        let hidden = missing.clamp(0.0, theme::GUTTER - theme::NARROW_GUTTER);
+        let inset = NSSize::new((side.max(0.0) - hidden).floor(), theme::VERTICAL_INSET);
         if self.textContainerInset() != inset {
             self.setTextContainerInset(inset);
         }

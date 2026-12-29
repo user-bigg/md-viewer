@@ -38,7 +38,7 @@ Spacing shows structure: the distance inside an element is always smaller than t
 | Below a heading | 12 |
 | Window edge to text, top | 48 |
 
-- The column is centered and at most 640 pt wide: about 70 to 80 characters. Side margins are at least 80 pt, which leaves room for hanging markers.
+- The column is centered and at most 640 pt wide: about 70 to 80 characters. Side margins are 80 pt, which leaves room for hanging markers. When the column gets narrower than 400 pt, they shrink to 40 pt.
 - One left edge. Heading `#`, bullets, numbers and checkboxes hang in the margin, and text lines up with text. Wrapped lines start under the text, not under the marker.
 - Each nested list level moves 24 pt to the right, a quote 20 pt.
 - Several blank lines in the source stay several: the viewer never hides the structure of the file.
@@ -50,7 +50,7 @@ The line at the top edge stays in place while the window changes size, and retur
 
 ## Text size
 
-`⌘+` scales the whole page: text, images, spacing and the column, which then wraps to the window. Proportions stay the same at every size. The size is remembered between launches. The sidebar and the palette keep the system size.
+`⌘+` scales the whole page: text, images, spacing and the column, which then wraps to the window. Proportions stay the same at every size. The size is remembered between launches. `⌘=` works like `⌘+`, without `⇧`. The sidebar and the palette keep the system size.
 
 ## Elements
 
