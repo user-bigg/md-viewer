@@ -28,7 +28,7 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - An edit can change the blocks after it: an opening code fence affects everything up to its closing fence. Compare the parsed blocks, not just the edited line.
 - Do not restyle while the text view has marked text. It breaks input method composition.
 
-- Undo changes the text without sending `textDidChange`, and selection callbacks can arrive before it. The text storage delegate marks parsed blocks as stale; refresh them before using their ranges, or styling runs out of bounds.
+- Undo changes the text without sending `textDidChange`, so the editor listens for the undo notifications. Selection callbacks can arrive in the middle of an edit, when changing the storage is not safe: skip them while the parsed blocks are stale. The text storage delegate marks parsed blocks as stale; refresh them before using their ranges, or styling runs out of bounds.
 
 - Loading a text must clear the undo history. Otherwise undo applies edits of the previous document to the new one.
 
@@ -40,6 +40,9 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - Accessing `layoutManager` on the text view silently switches it to TextKit 1. Use `textLayoutManager`; if it is nil, the switch has happened.
 - `textLineFragments` can be nil before layout, although the bindings declare it as always present. Read it through `Fragment::lines`, or the app crashes.
 - `NSTextTable` also forces TextKit 1. Draw tables in a custom `NSTextLayoutFragment`.
+
+- Never edit the text storage or lay out the viewport inside a method that AppKit calls while it resizes the text view, such as `setFrameSize:` or `viewDidEndLiveResize`. AppKit keeps the viewport range across these calls without retaining it, and crashes when a new layout replaces it. The scroll view does this work after AppKit has finished.
+- With a vertical container inset, TextKit 2 stops drawing before the bottom of the window. The editor extends the viewport bounds by a margin in both directions. The margin also covers fast scrolling.
 
 ## Offsets
 

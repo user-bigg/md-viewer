@@ -43,6 +43,10 @@ Spacing shows structure: the distance inside an element is always smaller than t
 - Several blank lines in the source stay several: the viewer never hides the structure of the file.
 - The viewer changes only the look. Quotes, dashes and spaces stay as typed.
 
+## Resizing
+
+The line at the top edge stays in place while the window changes size. The window never shows blank areas.
+
 ## Elements
 
 - The caret is as tall as the letters, from ascender to descender, and sits on the baseline: 19 pt in body text. It never takes the line height, so it stays the same next to wrapped lines, list items and blank lines. It changes only with the font: taller in headings, shorter in code.

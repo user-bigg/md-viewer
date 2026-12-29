@@ -7,7 +7,7 @@ use objc2_app_kit::{
     NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName, NSStandardKeyBindingResponding,
     NSTextInputClient, NSTextSelectionDataSource, NSUnderlineStyleAttributeName, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
 fn main() {
     let mtm = MainThreadMarker::new().unwrap();
@@ -90,6 +90,7 @@ fn main() {
     check_long_list(&window, &editor);
     check_random_edits(&window, &editor);
     check_links(&window, &editor);
+    check_resizing(&window, &editor);
 
     let large = "## Heading\n\nSome **bold** and `code` текст.\n\n".repeat(20_000);
     let started = Instant::now();
@@ -208,6 +209,88 @@ fn check_long_list(window: &NSWindow, editor: &Editor) {
         select(editor, 10 + item * 200);
     }
     println!("caret move in it: {:?}", started.elapsed() / 3);
+}
+
+fn check_resizing(window: &NSWindow, editor: &Editor) {
+    let original = window.frame().size;
+    window.setAlphaValue(0.0);
+    window.setIgnoresMouseEvents(true);
+    window.orderFrontRegardless();
+    let draw = || NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01));
+    draw();
+    editor.load(&include_str!("../docs/example.md").repeat(3), Path::new("docs"));
+    let scroll = editor.enclosingScrollView().unwrap();
+    let clip = scroll.contentView();
+    let top_line = || {
+        let manager = editor.textLayoutManager().unwrap();
+        let point = NSPoint::new(100.0, clip.bounds().origin.y - 48.0);
+        let fragment = manager.textLayoutFragmentForPosition(point).unwrap();
+        let document = manager.documentRange().location();
+        manager.offsetFromLocation_toLocation(&document, &fragment.rangeInElement().location())
+    };
+    for step in 0..40 {
+        if step % 10 == 0 {
+            scroll.viewWillStartLiveResize();
+            editor.viewWillStartLiveResize();
+        }
+        if step % 5 == 0 {
+            editor.setEditable(true);
+            window.makeFirstResponder(Some(editor));
+            select(editor, usize::try_from(step * 1_733 % 9_000).unwrap());
+            clip.scrollToPoint(NSPoint::new(0.0, f64::from(step * 2_971 % 7_000)));
+        } else {
+            clip.scrollToPoint(NSPoint::new(0.0, clip.bounds().origin.y + 150.0));
+        }
+        scroll.reflectScrolledClipView(&clip);
+        draw();
+        assert!(
+            blank_height(editor) < 1.0,
+            "{} pt blank after scrolling, step {step}",
+            blank_height(editor)
+        );
+        let line = top_line();
+        let phase = f64::from(step);
+        let size = NSSize::new(870.0 + 440.0 * phase.sin(), 620.0 + 290.0 * (phase * 0.7).cos());
+        window.setContentSize(size);
+        draw();
+        assert!(
+            blank_height(editor) < 1.0,
+            "{} pt blank after resizing, step {step}",
+            blank_height(editor)
+        );
+        assert_eq!(top_line(), line, "the top line moved, step {step}");
+        if step % 10 == 9 {
+            editor.viewDidEndLiveResize();
+            scroll.viewDidEndLiveResize();
+            draw();
+            assert!(blank_height(editor) < 1.0, "blank after letting go, step {step}");
+        }
+    }
+    window.setContentSize(original);
+    window.orderOut(None);
+}
+
+fn blank_height(editor: &Editor) -> f64 {
+    let visible = editor.visibleRect();
+    let end = (visible.origin.y + visible.size.height).min(editor.frame().size.height - 48.0);
+    let mut drawn: Vec<(f64, f64)> = editor
+        .subviews()
+        .iter()
+        .filter(|view| view.class().name().to_bytes() == b"_NSTextContentView")
+        .flat_map(|view| view.subviews().to_vec())
+        .map(|view| view.frame())
+        .map(|frame| (frame.origin.y, frame.origin.y + frame.size.height))
+        .collect();
+    drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut position = visible.origin.y.max(48.0);
+    let mut blank = 0.0;
+    for (top, bottom) in drawn {
+        if position < end && top > position {
+            blank += top.min(end) - position;
+        }
+        position = position.max(bottom);
+    }
+    blank + (end - position).max(0.0)
 }
 
 fn check_links(window: &NSWindow, editor: &Editor) {

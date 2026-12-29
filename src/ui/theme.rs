@@ -7,6 +7,7 @@ pub const COLUMN_WIDTH: f64 = 640.0;
 pub const GUTTER: f64 = 80.0;
 pub const VERTICAL_INSET: f64 = 48.0;
 pub const REVEAL_MARGIN: f64 = 24.0;
+pub const OVERDRAW: f64 = 240.0;
 pub const HIDDEN_SIZE: f64 = 0.01;
 pub const HIDDEN_TAB_WIDTH: f64 = 0.05;
 pub const TAB_WIDTH: f64 = 28.0;

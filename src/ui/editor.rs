@@ -9,6 +9,7 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, NSObjectProtocol, ProtocolObject},
+    sel,
 };
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType,
@@ -16,14 +17,17 @@ use objc2_app_kit::{
     NSTextDelegate, NSTextElement, NSTextInputClient, NSTextInsertionIndicator, NSTextLayoutFragment,
     NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextRange,
     NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
-    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSUnderlineStyleAttributeName, NSWorkspace,
+    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSTextViewportLayoutController,
+    NSUnderlineStyleAttributeName, NSWorkspace,
 };
 use objc2_foundation::{
-    NSInteger, NSNotification, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger, NSURL,
+    NSInteger, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString,
+    NSUInteger, NSURL, NSUndoManagerDidRedoChangeNotification, NSUndoManagerDidUndoChangeNotification,
 };
 
 use super::{
     fragment::{self, Decoration, Fragment},
+    scroll::Scroll,
     styler::{self, Styler},
     theme,
 };
@@ -103,15 +107,33 @@ define_class!(
     unsafe impl NSObjectProtocol for Editor {}
 
     impl Editor {
-        #[unsafe(method(setFrameSize:))]
-        fn set_frame_size(&self, size: NSSize) {
-            let side = ((size.width - theme::COLUMN_WIDTH) / 2.0 - theme::GUTTER).max(0.0);
-            let inset = NSSize::new(side.floor(), theme::VERTICAL_INSET);
-            if self.textContainerInset() != inset {
-                self.setTextContainerInset(inset);
-            }
-            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
-            self.resize_column(self.column());
+        #[unsafe(method(viewportBoundsForTextViewportLayoutController:))]
+        fn viewport_bounds(&self, controller: &NSTextViewportLayoutController) -> NSRect {
+            let mut bounds: NSRect =
+                unsafe { msg_send![super(self), viewportBoundsForTextViewportLayoutController: controller] };
+            bounds.origin.y -= theme::OVERDRAW;
+            bounds.size.height += theme::OVERDRAW * 2.0;
+            bounds
+        }
+
+        #[unsafe(method(viewDidEndLiveResize))]
+        fn view_did_end_live_resize(&self) {
+            let controller = self
+                .textLayoutManager()
+                .map(|manager| manager.textViewportLayoutController());
+            let range = controller.and_then(|controller| controller.viewportRange());
+            let _: () = unsafe { msg_send![super(self), viewDidEndLiveResize] };
+            drop(range);
+        }
+
+        #[unsafe(method(refresh))]
+        fn refresh(&self) {
+            self.restyle_changes();
+        }
+
+        #[unsafe(method(undoFinished:))]
+        fn undo_finished(&self, _notification: &NSNotification) {
+            self.restyle_changes();
         }
 
         #[unsafe(method(becomeFirstResponder))]
@@ -215,8 +237,13 @@ define_class!(
                 unsafe { msg_send![super(self), updateInsertionPointStateAndRestartTimer: restart] };
             self.fit_caret();
             if self.window().is_some_and(|window| !window.isKeyWindow()) {
-                self.underline_link(None);
+                self.clear_link_later();
             }
+        }
+
+        #[unsafe(method(clearLink))]
+        fn clear_link(&self) {
+            self.underline_link(None);
         }
 
         #[unsafe(method(layout))]
@@ -277,7 +304,11 @@ define_class!(
     unsafe impl NSTextViewDelegate for Editor {
         #[unsafe(method(textViewDidChangeSelection:))]
         fn text_view_did_change_selection(&self, _notification: &NSNotification) {
-            self.follow_selection();
+            if self.ivars().stale.get() {
+                self.refresh_later();
+            } else {
+                self.follow_selection();
+            }
         }
     }
 );
@@ -314,15 +345,27 @@ impl Editor {
         }
         editor.setDelegate(Some(ProtocolObject::from_ref(&*editor)));
         editor.setFrame(frame);
+        let center = NSNotificationCenter::defaultCenter();
+        for name in unsafe {
+            [
+                NSUndoManagerDidUndoChangeNotification,
+                NSUndoManagerDidRedoChangeNotification,
+            ]
+        } {
+            unsafe {
+                center.addObserver_selector_name_object(&editor, sel!(undoFinished:), Some(name), None);
+            }
+        }
         editor
     }
 
     pub fn in_scroll_view(&self, mtm: MainThreadMarker, frame: NSRect) -> Retained<NSScrollView> {
-        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+        let scroll = Scroll::new(mtm, frame);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
         scroll.setDocumentView(Some(self));
-        scroll
+        self.fit_width();
+        scroll.into_super()
     }
 
     pub fn load(&self, source: &str, folder: &Path) {
@@ -666,6 +709,13 @@ impl Editor {
             manager.textViewportLayoutController().layoutViewport();
         }
         manager.textViewportLayoutController().layoutViewport();
+        let bounds = clip.bounds();
+        let last = (self.frame().size.height - bounds.size.height).max(0.0);
+        if bounds.origin.y > last {
+            clip.scrollToPoint(NSPoint::new(bounds.origin.x, last));
+            scroll.reflectScrolledClipView(&clip);
+            manager.textViewportLayoutController().layoutViewport();
+        }
     }
 
     fn follow_selection(&self) {
@@ -678,6 +728,9 @@ impl Editor {
     }
 
     fn resize_column(&self, column: f64) {
+        if self.ivars().stale.get() {
+            return;
+        }
         let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
             return;
         };
@@ -690,9 +743,6 @@ impl Editor {
                     )
                 })
             };
-            if self.ivars().stale.get() {
-                return;
-            }
             let lines: Vec<StyledLine> = state
                 .blocks
                 .iter()
@@ -704,12 +754,16 @@ impl Editor {
     }
 
     fn restyle_changes(&self) {
-        if self.hasMarkedText() || !self.ivars().stale.replace(false) {
+        if self.hasMarkedText() || !self.ivars().stale.get() {
             return;
         }
+        let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
+            self.refresh_later();
+            return;
+        };
+        self.ivars().stale.set(false);
         let text = self.text(NSRange::new(0, self.string().length()));
         let blocks = markdown::parse(&text);
-        let mut state = self.ivars().state.borrow_mut();
         state.newline = lines::newline_of(&text);
         let is_editing = self.is_editing();
         let caret = if is_editing {
@@ -757,7 +811,10 @@ impl Editor {
             return;
         }
         self.restyle_changes();
-        let mut state = self.ivars().state.borrow_mut();
+        let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
+            self.refresh_later();
+            return;
+        };
         if state.caret == caret {
             return;
         }
@@ -787,9 +844,42 @@ impl Editor {
         self.settle();
     }
 
+    fn refresh_later(&self) {
+        let _: () = unsafe {
+            msg_send![self, performSelector: sel!(refresh), withObject: None::<&AnyObject>, afterDelay: 0.0f64]
+        };
+    }
+
     fn settle(&self) {
         self.style_empty_last_line();
         self.resize_column(self.column());
+    }
+
+    pub fn resize(&self, change: impl FnOnce()) {
+        let anchor = self.anchor();
+        change();
+        self.fit_width();
+        if let Some(anchor) = anchor {
+            self.restore(&anchor);
+        }
+    }
+
+    fn fit_width(&self) {
+        let width = self.frame().size.width;
+        let side = ((width - theme::COLUMN_WIDTH) / 2.0 - theme::GUTTER).max(0.0);
+        let inset = NSSize::new(side.floor(), theme::VERTICAL_INSET);
+        if self.textContainerInset() != inset {
+            self.setTextContainerInset(inset);
+        }
+        self.resize_column(self.column());
+    }
+
+    fn clear_link_later(&self) {
+        if self.ivars().active_link.borrow().is_some() {
+            let _: () = unsafe {
+                msg_send![self, performSelector: sel!(clearLink), withObject: None::<&AnyObject>, afterDelay: 0.0f64]
+            };
+        }
     }
 
     fn column(&self) -> f64 {
