@@ -38,7 +38,7 @@ Spacing shows structure: the distance inside an element is always smaller than t
 | Below a heading | 12 |
 | Window edge to text, top | 48 |
 
-- The column is centered and at most 640 pt wide: about 70 to 80 characters. Side margins are at least 80 pt, which leaves room for hanging markers.
+- The column is centered and at most 640 pt wide: about 70 to 80 characters. Side margins are at least 80 pt, which leaves room for hanging markers. They shrink to 28 pt when the column would be narrower than 320 pt.
 - One left edge. Heading `#`, bullets, numbers and checkboxes hang in the margin, and text lines up with text. Wrapped lines start under the text, not under the marker.
 - Each nested list level moves 24 pt to the right, a quote 20 pt.
 - Several blank lines in the source stay several: the viewer never hides the structure of the file.

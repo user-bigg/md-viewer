@@ -1,8 +1,24 @@
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
-use objc2_app_kit::NSScrollView;
+use objc2_app_kit::{NSClipView, NSScrollView};
 use objc2_foundation::{NSRect, NSSize};
 
 use super::editor::Editor;
+
+define_class!(
+    #[unsafe(super(NSClipView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MDVClip"]
+    struct Clip;
+
+    impl Clip {
+        #[unsafe(method(constrainBoundsRect:))]
+        fn constrain(&self, bounds: NSRect) -> NSRect {
+            let mut bounds: NSRect = unsafe { msg_send![super(self), constrainBoundsRect: bounds] };
+            bounds.origin.x = 0.0;
+            bounds
+        }
+    }
+);
 
 define_class!(
     #[unsafe(super(NSScrollView))]
@@ -25,7 +41,10 @@ define_class!(
 
 impl Scroll {
     pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
-        unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] }
+        let scroll: Retained<Self> = unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] };
+        let clip: Retained<Clip> = unsafe { msg_send![Clip::alloc(mtm), initWithFrame: frame] };
+        scroll.setContentView(&clip);
+        scroll
     }
 
     fn keep_place(&self, change: impl FnOnce()) {

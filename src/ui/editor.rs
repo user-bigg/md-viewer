@@ -1310,19 +1310,22 @@ impl Editor {
     }
 
     pub fn shown_range(&self) -> Option<NSRange> {
-        let start = usize::try_from(self.anchor()?.location).ok()?;
         let manager = self.textLayoutManager()?;
         let bounds = self.enclosingScrollView()?.contentView().bounds();
-        let bottom = bounds.origin.y + bounds.size.height - self.textContainerOrigin().y;
-        let last = manager.textLayoutFragmentForPosition(NSPoint::new(theme::GUTTER, bottom.max(0.0)));
-        let end = last.map_or(self.string().length() as NSInteger, |last| {
-            let document = manager.documentRange().location();
-            manager.offsetFromLocation_toLocation(&document, &last.rangeInElement().endLocation())
-        });
-        Some(NSRange::new(
-            start,
-            usize::try_from(end).ok()?.saturating_sub(start),
-        ))
+        let top = (bounds.origin.y - self.textContainerOrigin().y).max(0.0);
+        let document = manager.documentRange().location();
+        let line_at = |y: f64| {
+            let line = manager.textLayoutFragmentForPosition(NSPoint::new(theme::GUTTER, y))?;
+            let range = line.rangeInElement();
+            let start = manager.offsetFromLocation_toLocation(&document, &range.location());
+            let end = manager.offsetFromLocation_toLocation(&document, &range.endLocation());
+            let is_cut = line.layoutFragmentFrame().origin.y < y;
+            Some((start as usize, end as usize, is_cut))
+        };
+        let (start, next, is_cut) = line_at(top)?;
+        let end = line_at(top + bounds.size.height).map_or(self.string().length(), |(_, end, _)| end);
+        let start = if is_cut && next < end { next } else { start };
+        Some(NSRange::new(start, end.saturating_sub(start)))
     }
 
     fn restore(&self, anchor: &Anchor) {
@@ -1568,9 +1571,15 @@ impl Editor {
     fn fit_width(&self) {
         if let Some(scroll) = self.enclosingScrollView() {
             let width = scroll.contentView().bounds().size.width;
-            let size = self.frame().size;
-            if (size.width - width).abs() > 0.01 {
-                self.setFrameSize(NSSize::new(width, size.height));
+            let missing = (theme::NARROW_COLUMN + theme::GUTTER * 2.0 - width) / 2.0;
+            let hidden = missing.clamp(0.0, theme::GUTTER - theme::NARROW_GUTTER);
+            let width = width + hidden * 2.0;
+            let frame = self.frame();
+            if (frame.origin.x + hidden).abs() > 0.01 {
+                self.setFrameOrigin(NSPoint::new(-hidden, frame.origin.y));
+            }
+            if (frame.size.width - width).abs() > 0.01 {
+                self.setFrameSize(NSSize::new(width, frame.size.height));
             }
         }
         let width = self.frame().size.width;

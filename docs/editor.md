@@ -49,7 +49,7 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - To keep the page in place, lay out the line at the top edge, scroll to it, and only then lay out the viewport. In the other order, TextKit fills the screen around the old position and what is below the top line lands in the wrong place at every second step. Test this on a short document: a long one hides it.
 - Inside an image, the place at the top edge is kept as a share of its height, because the image changes size with the column.
 - Drawing reads the column width from the text container. Do not store it in attributes: restyling at every step makes resizing slow.
-- Do not narrow the margins with a negative container inset: in a narrow window TextKit 2 then draws nothing at all.
+- In a narrow window the page is wider than the window and starts to the left of it, so only empty margin is cut off. The clip view blocks sideways scrolling. Do not use a negative container inset for this: TextKit 2 then draws nothing at all.
 - With a vertical container inset, TextKit 2 stops drawing before the bottom of the window. The editor extends the viewport bounds by a margin in both directions. The margin also covers fast scrolling.
 
 ## Offsets
@@ -73,7 +73,8 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 
 - The find bar is the system one, but the editor owns its `NSTextFinder` instead of the one inside `NSTextView`. Only this way can the dimming of the page be turned off and the list of matches be read. The fragment draws the highlight.
 - A match can sit in hidden text: a link address, a marker or a drawn table cell. The current match is treated like the caret, so its source shows. The bar scrolls to a match before selecting it, so do not compare it with the selection.
-- Drawn table cells have no source positions. The found words are searched again in the text of the cell.
+- The system searches on another thread. Give it an immutable copy of the text, or an edit during the search crashes the app.
+- The search starts from the selection. When the selection is off screen, the first visible line is given instead, so the page does not jump to the start.
 - `⌘G` must not move the focus out of the find field, or the next letter replaces the match in the document.
 - The system gives matches only to an active app. Automated tests cannot see them; check highlighting in the running app.
 

@@ -17,7 +17,7 @@
 - A line cleared while editing keeps its full height until the caret leaves. Then it becomes a normal 12 pt gap.
 - In a table, `Tab` and `⇧Tab` move between cells, and `Tab` in the last cell adds a row. `|` adds a column after the current one, because the pipe has the same meaning in the source. Type `\|` for the character itself.
 - `⌫` never removes a hidden pipe. In an empty row it removes the row, in an empty column the column.
-- Deleting a selection across several cells clears their text and keeps the grid. Selected whole rows are removed.
+- Deleting a selection across several cells clears their text and keeps the grid. Selected whole rows are removed, except the header, which is only cleared. A selection that continues outside the table clears its cells and removes the text outside.
 - A backslash typed before a hidden pipe gets a space after it. Otherwise it would escape the pipe and join two cells.
 - `Enter` after a line like `| a | b |` turns it into a table.
 - Text pasted into a cell stays in the cell: line breaks become spaces and pipes are escaped. Copied table rows become new rows, without the delimiter row.

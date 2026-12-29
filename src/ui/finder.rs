@@ -59,8 +59,16 @@ define_class!(
 
         #[unsafe(method(firstSelectedRange))]
         fn first_selected_range(&self) -> NSRange {
-            self.editor()
-                .map_or(NSRange::new(0, 0), |editor| editor.selectedRange())
+            let Some(editor) = self.editor() else {
+                return NSRange::new(0, 0);
+            };
+            let selection = editor.selectedRange();
+            match editor.shown_range() {
+                Some(shown) if selection.end() < shown.location || selection.location > shown.end() => {
+                    NSRange::new(shown.location, 0)
+                }
+                _ => selection,
+            }
         }
 
         #[unsafe(method_id(selectedRanges))]
@@ -75,12 +83,6 @@ define_class!(
             if let Some(editor) = self.editor() {
                 editor.setSelectedRanges(ranges);
             }
-        }
-
-        #[unsafe(method_id(visibleCharacterRanges))]
-        fn visible_ranges(&self) -> Retained<NSArray<NSValue>> {
-            let shown = self.editor().and_then(|editor| editor.shown_range());
-            NSArray::from_retained_slice(&shown.map(NSValue::new).into_iter().collect::<Vec<_>>())
         }
 
         #[unsafe(method(scrollRangeToVisible:))]

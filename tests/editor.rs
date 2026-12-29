@@ -260,6 +260,11 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
     window.orderOut(None);
 }
 
+fn shown_width(editor: &Editor) -> f64 {
+    let frame = editor.frame();
+    frame.size.width + frame.origin.x * 2.0
+}
+
 fn check_zoom(window: &NSWindow, editor: &Editor) {
     editor.load(&include_str!("../docs/example.md").repeat(3), Path::new("docs"));
     window.orderFrontRegardless();
@@ -286,7 +291,7 @@ fn check_zoom(window: &NSWindow, editor: &Editor) {
             draw();
             assert_eq!(top_line(), line, "zoom {zoom} keeps the top line after drawing");
             assert!(
-                (editor.frame().size.width - size.width / zoom).abs() < 1.0,
+                (shown_width(editor) - size.width / zoom).abs() < 1.0,
                 "text wraps at {zoom}"
             );
             for width in [size.width - 200.0, size.width] {
@@ -303,7 +308,7 @@ fn check_zoom(window: &NSWindow, editor: &Editor) {
                     "width {width} at zoom {zoom} keeps it after drawing"
                 );
                 assert!(
-                    (editor.frame().size.width - width / zoom).abs() < 1.0,
+                    (shown_width(editor) - width / zoom).abs() < 1.0,
                     "wraps to {width} at {zoom}"
                 );
             }
