@@ -1,3 +1,4 @@
+pub mod cells;
 pub mod files;
 pub mod highlight;
 pub mod keys;

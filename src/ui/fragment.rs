@@ -432,6 +432,22 @@ impl Fragment {
         }
     }
 
+    pub fn image_bounds(&self) -> Option<CGRect> {
+        let decoration = self.decoration()?;
+        let details = decoration.details();
+        let (_, size) = details.image.as_ref()?;
+        let lines = self.lines()?;
+        let (first, last) = (
+            lines.firstObject()?.typographicBounds(),
+            lines.lastObject()?.typographicBounds(),
+        );
+        let y = match details.look.revealed {
+            true => last.origin.y + last.size.height + theme::IMAGE_GAP,
+            false => first.origin.y,
+        };
+        Some(rect(0.0, y, size.width, size.height))
+    }
+
     pub fn badges(&self) -> Vec<Badge> {
         let middle = self.decoration().map_or(0.0, |decoration| {
             theme::text_middle(&decoration.details().look.kind)

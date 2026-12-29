@@ -21,6 +21,7 @@
 - A backslash typed before a hidden pipe gets a space after it. Otherwise it would escape the pipe and join two cells.
 - `Enter` after a line like `| a | b |` turns it into a table.
 - Text pasted into a cell stays in the cell: line breaks become spaces and pipes are escaped. Copied table rows become new rows, without the delimiter row.
+- Cells copied together stay cells: pasted over a selection they fill it, pasted at the caret they fill empty cells or become a new row. They never overwrite text that was not selected. The app marks such a copy on the pasteboard, because a pipe alone proves nothing: `cat a | grep b` is text.
 - Replacing text through the find bar escapes pipes inside a cell in the same way.
 - The caret skips hidden table syntax: one arrow key press goes from the end of a cell to the next one.
 - New lines use the newline style of the file: `\n`, `\r\n` or `\r`.

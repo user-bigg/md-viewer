@@ -25,8 +25,9 @@ use objc2_app_kit::{
     NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_foundation::{
-    NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString,
-    NSUInteger, NSURL, NSUndoManagerDidRedoChangeNotification, NSUndoManagerDidUndoChangeNotification,
+    NSArray, NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize,
+    NSString, NSUInteger, NSURL, NSUndoManagerDidRedoChangeNotification,
+    NSUndoManagerDidUndoChangeNotification,
 };
 
 use super::{
@@ -39,11 +40,12 @@ use super::{
     theme,
 };
 use crate::core::{
+    cells::{self, CopiedCells},
     files,
     keys::{self, Edit, Key},
     lines::{self, LineKind, MarkerKind},
     links,
-    markdown::{self, Block},
+    markdown::{self, Block, SpanKind},
     style::{Face, StyledLine, TableLook},
     table::{self, Direction, RowKind},
     table_keys,
@@ -66,7 +68,7 @@ pub struct Ivars {
     finder: OnceCell<Retained<Finder>>,
     content: OnceCell<Retained<NSTextContentStorage>>,
     hints: RefCell<Vec<NSToolTipTag>>,
-    hinted: RefCell<Vec<NSRect>>,
+    hinted: RefCell<Vec<(NSRect, String)>>,
     selects_drawn: Cell<bool>,
     is_dragging: Cell<bool>,
 }
@@ -127,6 +129,7 @@ impl Hit {
     }
 }
 
+const CELLS_TYPE: &str = "md-viewer.table-cells";
 const BADGE_HINT: &str = "Invisible character";
 const HINT_DELAY: f64 = 0.1;
 const SCROLL_PERIOD: f64 = 0.05;
@@ -274,13 +277,27 @@ define_class!(
             let _: () = unsafe { msg_send![self, insertTab: sender] };
         }
 
+        #[unsafe(method(writeSelectionToPasteboard:types:))]
+        fn write_pasteboard(&self, pasteboard: &NSPasteboard, types: &NSArray<NSString>) -> bool {
+            let is_written: bool =
+                unsafe { msg_send![super(self), writeSelectionToPasteboard: pasteboard, types: types] };
+            if is_written && let Some(cells) = self.with_selected_cells(cells::copy) {
+                let kind = NSString::from_str(CELLS_TYPE);
+                unsafe { pasteboard.addTypes_owner(&NSArray::from_slice(&[&*kind]), None) };
+                pasteboard.setString_forType(&NSString::from_str(&cells.encode()), &kind);
+            }
+            is_written
+        }
+
         #[unsafe(method(readSelectionFromPasteboard:type:))]
         fn read_pasteboard(&self, pasteboard: &NSPasteboard, kind: &NSString) -> bool {
             let text = pasteboard.stringForType(unsafe { NSPasteboardTypeString });
             if text.as_deref().is_some_and(|text| !starts_row(text)) {
                 self.start_paragraph_below_table();
             }
-            text.is_some_and(|text| self.paste_into_table(&text.to_string()))
+            let cells = pasteboard.stringForType(&NSString::from_str(CELLS_TYPE));
+            cells.is_some_and(|cells| self.paste_cells(&cells.to_string()))
+                || text.is_some_and(|text| self.paste_into_table(&text.to_string()))
                 || unsafe { msg_send![super(self), readSelectionFromPasteboard: pasteboard, type: kind] }
         }
 
@@ -439,11 +456,11 @@ define_class!(
         fn hint(
             &self,
             _view: &NSView,
-            _tag: NSToolTipTag,
+            tag: NSToolTipTag,
             _point: NSPoint,
             _data: *mut c_void,
         ) -> Retained<NSString> {
-            NSString::from_str(BADGE_HINT)
+            NSString::from_str(&self.hint_of(tag).unwrap_or_default())
         }
 
         #[unsafe(method(updateInsertionPointStateAndRestartTimer:))]
@@ -969,6 +986,31 @@ impl Editor {
         self.edit_block(|block, text, caret, newline| keys::edit(block, text, caret, key, newline))
     }
 
+    fn with_selected_cells<T>(
+        &self,
+        read: impl FnOnce(&Block, &[u16], &Range<usize>) -> Option<T>,
+    ) -> Option<T> {
+        self.restyle_changes();
+        let selection = self.selectedRange();
+        self.with_block(selection.location, |block, start| {
+            let text = self.text(NSRange::new(block.start, block.len));
+            let text: Vec<u16> = text.encode_utf16().collect();
+            read(block, &text, &(start..start + selection.length))
+        })
+    }
+
+    fn paste_cells(&self, copied: &str) -> bool {
+        let Some(copied) = CopiedCells::decode(copied).filter(|_| self.isEditable()) else {
+            return false;
+        };
+        if self.selectedRange().length == 0 {
+            self.settle_in_cell();
+        }
+        self.edit_selection(|block, text, selection, newline| {
+            cells::paste(block, text, &selection, &copied, newline)
+        })
+    }
+
     pub fn paste_into_table(&self, pasted: &str) -> bool {
         if self.selectedRange().length > 0 {
             self.drop_selection_in_cell(false);
@@ -1147,21 +1189,60 @@ impl Editor {
         }
     }
 
+    pub fn hint_of(&self, tag: NSToolTipTag) -> Option<String> {
+        let index = self.ivars().hints.borrow().iter().position(|hint| *hint == tag)?;
+        self.ivars()
+            .hinted
+            .borrow()
+            .get(index)
+            .map(|(_, text)| text.clone())
+    }
+
+    pub fn hinted_areas(&self) -> Vec<(NSRect, String)> {
+        self.ivars().hinted.borrow().clone()
+    }
+
     fn prepare_hints(&self) {
-        let badges = self.shown_badges();
+        if self.ivars().stale.get() {
+            return;
+        }
+        let badges = self.shown_hints();
         if *self.ivars().hinted.borrow() == badges {
             return;
         }
         for tag in self.ivars().hints.take() {
             self.removeToolTip(tag);
         }
-        let add = |bounds: &NSRect| unsafe { self.addToolTipRect_owner_userData(*bounds, self, null_mut()) };
+        let add = |(bounds, _): &(NSRect, String)| unsafe {
+            self.addToolTipRect_owner_userData(*bounds, self, null_mut())
+        };
         let tags = badges.iter().map(add).collect();
         self.ivars().hints.replace(tags);
         self.ivars().hinted.replace(badges);
     }
 
-    fn shown_badges(&self) -> Vec<NSRect> {
+    fn image_hint(&self, line: &Fragment, start: usize) -> Option<(NSRect, String)> {
+        let bounds = line.image_bounds()?;
+        let source = self.with_block(start, |block, local| {
+            let line = block.lines.iter().find(|line| line.range.contains(&local))?;
+            let mut spans = block.spans.iter();
+            let image =
+                spans.find(|span| span.kind == SpanKind::Image && line.range.contains(&span.range.start))?;
+            Some(NSRange::new(
+                block.start + image.content.start,
+                image.content.len(),
+            ))
+        })?;
+        let text = markdown::plain_description(&self.text(source));
+        let decoration = line.decoration()?;
+        let origin = self.textContainerOrigin();
+        let x = origin.x + theme::GUTTER + theme::indent(&decoration.details().look.nesting);
+        let y = origin.y + line.layoutFragmentFrame().origin.y + bounds.origin.y;
+        let bounds = NSRect::new(NSPoint::new(x, y), bounds.size);
+        (!text.trim().is_empty()).then_some((bounds, text))
+    }
+
+    fn shown_hints(&self) -> Vec<(NSRect, String)> {
         let badges = RefCell::new(Vec::new());
         let Some(manager) = self.textLayoutManager() else {
             return Vec::new();
@@ -1179,7 +1260,14 @@ impl Editor {
                 return Bool::NO;
             }
             if let Some(line) = fragment.downcast_ref::<Fragment>() {
-                badges.borrow_mut().extend(self.badges_in(line));
+                let marks = self.badges_in(line).into_iter();
+                let mut badges = badges.borrow_mut();
+                badges.extend(marks.map(|bounds| (bounds, BADGE_HINT.to_owned())));
+                let start = manager.offsetFromLocation_toLocation(
+                    &manager.documentRange().location(),
+                    &line.rangeInElement().location(),
+                );
+                badges.extend(self.image_hint(line, start as usize));
             }
             Bool::YES
         });

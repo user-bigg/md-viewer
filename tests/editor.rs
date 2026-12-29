@@ -105,6 +105,7 @@ fn main() {
     check_hints(&window, &editor);
     check_wide_table_drags(&window, &editor);
     check_below_table(&window, &editor);
+    check_copied_cells(&window, &editor);
     check_keyboard_selection(&window, &editor);
     check_quote_marks(&window, &editor);
     check_quoted_blocks(&window, &editor);
@@ -1138,6 +1139,18 @@ fn check_hints(window: &NSWindow, editor: &Editor) {
     let shown = areas(24.0);
     assert_eq!(shown.len(), 1, "a drawn cell has a hint for its badge only");
     assert!(shown[0].origin.x > left() + 5.0 && shown[0].size.width < 100.0);
+
+    edit(
+        window,
+        editor,
+        "text\n\n![Earth **rise**](assets/earthrise.jpg)\n\n![](assets/earthrise.jpg)\n",
+    );
+    wait();
+    let hints = editor.hinted_areas();
+    assert_eq!(hints.len(), 1, "an image without a description has no hint");
+    let (area, text) = &hints[0];
+    assert_eq!(text, "Earth rise");
+    assert!(area.size.height > 300.0 && (area.origin.x - left()).abs() < 1.0);
 }
 
 fn drag(window: &NSWindow, editor: &Editor, from: NSPoint, to: NSPoint) -> NSRange {
@@ -1417,6 +1430,56 @@ fn check_keyboard_selection(window: &NSWindow, editor: &Editor) {
     select(editor, 6);
     unsafe { NSTextInputClient::doCommandBySelector(&**editor, down) };
     assert_eq!(editor.selectedRange().location, 6);
+}
+
+fn check_copied_cells(window: &NSWindow, editor: &Editor) {
+    let words = "word ".repeat(40);
+    let source = format!(
+        "| Имя | b | c |\n|---|---|---|\n| Код | `SF` 14 pt | {}**меньше** |\n| x | y | z |\n",
+        words
+    );
+    let at = |part: &str| source[..source.find(part).unwrap()].encode_utf16().count();
+    let kind = unsafe { NSPasteboardTypeString };
+    let carry = |from: Range<usize>, to: Range<usize>| {
+        edit(window, editor, &source);
+        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        pasteboard.clearContents();
+        editor.setSelectedRange(from.into());
+        let types = editor.writablePasteboardTypes();
+        let _: bool = unsafe { msg_send![editor, writeSelectionToPasteboard: &*pasteboard, types: &*types] };
+        editor.setSelectedRange(to.into());
+        let read: bool = unsafe { msg_send![editor, readSelectionFromPasteboard: &*pasteboard, type: kind] };
+        assert!(read, "the copy is pasted");
+        let _: () = unsafe { msg_send![&*pasteboard, releaseGlobally] };
+        editor.source()
+    };
+    let row = at("Код")..at("меньше** |") + 8;
+    assert_eq!(
+        carry(row.clone(), row.clone()),
+        source,
+        "pasting over the copied cells changes nothing"
+    );
+    let half = carry(row.clone(), at("x | y")..at("x | y") + 5);
+    assert!(
+        half.ends_with("| Код | `SF` 14 pt | ")
+            || half.lines().nth(3).unwrap().starts_with("| Код | `SF` 14 pt | "),
+        "{half}"
+    );
+    let part = at("д | `SF`")..at("14 pt") + 2;
+    assert_eq!(carry(part.clone(), part), source, "the same with parts of cells");
+    let two_rows = at("14 pt")..at("| y |") + 3;
+    assert_eq!(carry(two_rows.clone(), two_rows), source, "and with several rows");
+    let line = at("| Код")..at("| x | y");
+    assert_eq!(carry(line.clone(), line), source, "and with a whole row");
+    let below = carry(row, at("z |") + 1..at("z |") + 1);
+    assert_eq!(below.lines().nth(4), source.lines().nth(2), "a new row below");
+    assert_eq!(below.lines().count(), 5);
+    let letters = at("Код")..at("Код") + 2;
+    let target = at("x | y")..at("x | y") + 1;
+    assert!(
+        carry(letters, target).contains("| Ко | y | z |"),
+        "text of one cell is text"
+    );
 }
 
 fn check_below_table(window: &NSWindow, editor: &Editor) {

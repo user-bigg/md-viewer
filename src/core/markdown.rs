@@ -75,6 +75,16 @@ pub fn parse(source: &str) -> Vec<Block> {
     tile(source, &collector.starts, collector.spans, lines)
 }
 
+pub fn plain_description(description: &str) -> String {
+    let source = format!("![{description}](_)");
+    let parts = Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH).filter_map(|event| match event {
+        Event::Text(text) | Event::Code(text) => Some(text.to_string()),
+        Event::SoftBreak | Event::HardBreak => Some(" ".to_owned()),
+        _ => None,
+    });
+    parts.collect()
+}
+
 impl Collector {
     fn event(&mut self, source: &str, event: Event, range: Range<usize>) {
         if let Event::End(_) = event {
@@ -378,6 +388,12 @@ mod tests {
             }
             assert_eq!(position, source.encode_utf16().count());
         }
+    }
+
+    #[test]
+    fn describes_images_without_markup() {
+        assert_eq!(plain_description("A **b** \\[x\\] &amp; `c`"), "A b [x] & c");
+        assert_eq!(plain_description(""), "");
     }
 
     #[test]
