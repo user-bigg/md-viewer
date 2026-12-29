@@ -175,6 +175,15 @@ fn sidebar(desk: &Desk) {
         "folders stay open after a refresh"
     );
 
+    let docs = list.itemAtRow(0).unwrap();
+    unsafe { list.collapseItem(Some(&docs)) };
+    unsafe {
+        desk.editor
+            .insertText_replacementRange(&NSString::from_str("x"), NSRange::new(0, 0));
+    }
+    assert_eq!(desk.rows()[1], "new", "a folder stays collapsed while typing");
+    desk.editor.undoManager().unwrap().undo();
+
     desk.files.open(&desk.folder.join("other/alone.md"));
     desk.wait("the other folder", || desk.rows() == ["alone"]);
     desk.files.open(&desk.folder.join("work/README.md"));
@@ -198,6 +207,9 @@ fn palette(desk: &Desk) {
     assert_eq!(desk.found(), ["note 2.md", "note 10.md"]);
     desk.press(sel!(moveDown:));
     desk.press(sel!(moveDown:));
+    fs::write(desk.folder.join("work/note.md"), "").unwrap();
+    desk.browser.refresh_if_shown();
+    desk.wait("the third note", || desk.found().len() == 3);
     desk.press(sel!(insertNewline:));
     assert!(!palette.is_open());
     assert_eq!(desk.editor.source(), "ten");

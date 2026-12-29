@@ -16,6 +16,7 @@ pub enum Key {
     Tab,
     BackTab,
     Pipe,
+    Backslash,
     ClearBefore,
     ClearAfter,
 }
@@ -85,7 +86,13 @@ pub fn edit(block: &Block, text: &[u16], caret: usize, key: Key, newline: &str) 
         return table.press(caret, key);
     }
     match key {
-        Key::Delete | Key::Tab | Key::BackTab | Key::Pipe | Key::ClearBefore | Key::ClearAfter => None,
+        Key::Delete
+        | Key::Tab
+        | Key::BackTab
+        | Key::Pipe
+        | Key::Backslash
+        | Key::ClearBefore
+        | Key::ClearAfter => None,
         Key::Enter => context.enter(caret),
         Key::ShiftEnter => context.shift_enter(caret),
         Key::Backspace => context.backspace(caret),
@@ -344,7 +351,7 @@ fn utf16_len(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{lines::newline_of, markdown::parse};
+    use crate::core::{lines::newline_of, markdown::parse, table_keys::clear_cells};
 
     fn press(source: &str, key: Key) -> String {
         let newline = newline_of(source);
@@ -590,6 +597,51 @@ mod tests {
     }
 
     #[test]
+    fn a_backslash_never_swallows_the_pipe() {
+        check_table(
+            Key::Backslash,
+            &[
+                ("|a|b|\n|---|---|\n|c^|d|", "|a|b|\n|---|---|\n|c\\^ |d|"),
+                ("|a|b|\n|---|---|\n|c\\\\^|d|", "|a|b|\n|---|---|\n|c\\\\\\^ |d|"),
+            ],
+        );
+        let source = "|a|b|\n|---|---|\n|c|d|";
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let edit = paste(&parse(source)[0], &units, 18, "C:\\", "\n").unwrap();
+        assert_eq!(edit.text, "C:\\ ");
+    }
+
+    #[test]
+    fn clearing_a_selection_keeps_the_cells() {
+        let cleared = |marked: &str| {
+            let start = marked.find('[').unwrap();
+            let end = marked.find(']').unwrap() - 1;
+            let source = marked.replace(['[', ']'], "");
+            let units: Vec<u16> = source.encode_utf16().collect();
+            let lines = &parse(&source)[0].lines;
+            let edit = clear_cells(lines, &units, start..end)?;
+            let mut result = units;
+            result.splice(edit.range, edit.text.encode_utf16());
+            result.insert(edit.caret, u16::from(b'^'));
+            Some(String::from_utf16(&result).unwrap())
+        };
+        let check = |marked: &str, after: &str| assert_eq!(cleared(marked).as_deref(), Some(after));
+        check("| a[b | c]d |\n|---|---|\n", "| a^ | d |\n|---|---|\n");
+        check(
+            "| a | [b |\n|---|---|\n| c | d] |\n",
+            "| a | ^ |\n|---|---|\n|  |  |\n",
+        );
+        for whole in [
+            "| a[a] | b |\n|---|---|\n",
+            "| a | b |\n|---|---|\n[| c | d |\n]| e | f |\n",
+            "| a | b |\n|---|---|\n[| c | d |]\n",
+            "[| a | b |\n|---|---|\n| c | d |]\n",
+        ] {
+            assert_eq!(cleared(whole), None, "{whole:?} is deleted as usual");
+        }
+    }
+
+    #[test]
     fn paste_into_a_table_adds_rows_or_cell_text() {
         let source = "| a | b |\n|---|---|\n| c | d |";
         let units: Vec<u16> = source.encode_utf16().collect();
@@ -613,6 +665,11 @@ mod tests {
         assert_eq!(
             pasted(3, " two\nlines\n"),
             "| atwo lines^ | b |\n|---|---|\n| c | d |"
+        );
+        assert_eq!(
+            pasted(23, "| h | i |\n|---|:-:|\n| x | y |"),
+            "| a | b |\n|---|---|\n| c | d |\n| h | i |\n| x | y^ |",
+            "the delimiter of a pasted table is not data"
         );
     }
 }

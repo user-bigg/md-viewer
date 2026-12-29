@@ -71,9 +71,9 @@ The line at the top edge stays in place while the window changes size, and retur
 
 - One window. The sidebar and the palette switch files inside it.
 - The sidebar is closed by default. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
-- The root is the folder of the first opened file. Opening a file outside it changes the root. It lists `.md` and `.markdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
-- Hidden files, `node_modules` and build caches are left out. Of the home folder and anything above it, only the top level is listed: walking it would take long and bring up permission requests.
-- The palette lists recent files first until you type, then fuzzy-matches names. Content search uses the same palette and opens the file at the match. Both also see unsaved text.
+- The root is the folder of the first opened file. Opening a file outside it changes the root. It lists `.md`, `.markdown` and `.mdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
+- Hidden files, `node_modules`, build caches and folders named `Library` are left out. Of the home folder and anything above it, only the top level is listed: walking it would take long and bring up permission requests.
+- The palette lists recent files first until you type, then fuzzy-matches names. Content search uses the same palette and opens the file at the match. Both also see unsaved text. Content search skips files not downloaded from iCloud, because reading them would download them.
 - A capital letter in the query makes content search match case.
 - The selected row is gray, not the accent color, so the list stays quieter than the page.
 
@@ -101,7 +101,7 @@ Keep this list short. A new shortcut needs a strong reason.
 - A path that does not exist opens an empty page. The file appears only when it is saved.
 - Links to `.md` files open in the same window.
 - When another program changes the open file, the page updates in place. With unsaved edits the app asks, once per change, and keeping your version is the default. Saving over someone else's change also asks.
-- A deleted file stays open and can be saved again.
+- A deleted file stays open and counts as unsaved, because the only copy is in memory. A listed file that is gone shows an error, not an empty page.
 
 ## Out of scope
 

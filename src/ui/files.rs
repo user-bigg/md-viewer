@@ -34,9 +34,24 @@ pub trait Ask {
 
 struct Document {
     path: PathBuf,
-    saved: u64,
-    on_disk: Option<u64>,
+    seen: u64,
+    is_on_disk: bool,
     kept: Option<Kept>,
+}
+
+impl Document {
+    fn differs(&self, mark: u64) -> bool {
+        mark != if self.is_on_disk {
+            self.seen
+        } else {
+            fingerprint("")
+        }
+    }
+
+    fn see(&mut self, mark: u64) {
+        self.seen = mark;
+        self.is_on_disk = true;
+    }
 }
 
 struct Kept {
@@ -147,6 +162,29 @@ impl Files {
         Some(folder_of(path))
     }
 
+    pub fn open_existing(&self, path: &Path) -> bool {
+        let is_kept = || {
+            let documents = self.documents.borrow();
+            let mut known = documents
+                .iter()
+                .enumerate()
+                .filter(|(_, document)| files::same_file(&document.path, path));
+            known.any(|(index, document)| {
+                self.current.get() == Some(index)
+                    || document.kept.as_ref().is_some_and(|kept| kept.text.is_some())
+            })
+        };
+        if !path.exists() && !is_kept() {
+            self.error(
+                "Cannot open",
+                path,
+                &io::Error::other("the file no longer exists"),
+            );
+            return false;
+        }
+        self.open(path)
+    }
+
     pub fn open(&self, path: &Path) -> bool {
         let known = {
             let documents = self.documents.borrow();
@@ -165,7 +203,7 @@ impl Files {
             }) => (text, Some(place), true),
             kept => match files::read(path) {
                 Ok(text) => (text, kept.map(|kept| kept.place), false),
-                Err(error) if error.kind() == io::ErrorKind::NotFound && path.parent().is_some() => {
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
                     (String::new(), None, false)
                 }
                 Err(error) => {
@@ -180,16 +218,16 @@ impl Files {
             let mark = fingerprint(&text);
             let index = known.unwrap_or_else(|| {
                 documents.push(Document {
-                    path: std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
-                    saved: mark,
-                    on_disk: path.exists().then_some(mark),
+                    path: files::real_path(path),
+                    seen: mark,
+                    is_on_disk: path.exists(),
                     kept: None,
                 });
                 documents.len() - 1
             });
             if !is_edited {
-                documents[index].saved = mark;
-                documents[index].on_disk = path.exists().then_some(mark);
+                documents[index].seen = mark;
+                documents[index].is_on_disk = path.exists();
             }
             index
         };
@@ -219,7 +257,7 @@ impl Files {
         let text = self.editor.source();
         let mut documents = self.documents.borrow_mut();
         let document = &mut documents[index];
-        let is_edited = fingerprint(&text) != document.saved;
+        let is_edited = document.differs(fingerprint(&text));
         document.kept = Some(Kept {
             text: is_edited.then_some(text),
             place: self.editor.place(),
@@ -230,7 +268,7 @@ impl Files {
         let Some(index) = self.current.get() else {
             return false;
         };
-        self.editor.text_mark() != self.documents.borrow()[index].saved
+        self.documents.borrow()[index].differs(self.editor.text_mark())
     }
 
     fn show_state(&self) {
@@ -269,12 +307,13 @@ impl Files {
     }
 
     fn write(&self, index: usize, text: &str) -> bool {
-        let (path, on_disk) = {
-            let documents = self.documents.borrow();
-            (documents[index].path.clone(), documents[index].on_disk)
-        };
+        let path = self.documents.borrow()[index].path.clone();
         let now = files::read(&path).ok().map(|text| fingerprint(&text));
-        let is_changed_elsewhere = path.exists() && now != on_disk && now != Some(fingerprint(text));
+        let is_known = {
+            let document = &self.documents.borrow()[index];
+            document.is_on_disk && now == Some(document.seen)
+        };
+        let is_changed_elsewhere = path.exists() && !is_known && now != Some(fingerprint(text));
         if is_changed_elsewhere && !self.asking(|ask| ask.whether_to_overwrite(&name_of(&path))) {
             return false;
         }
@@ -282,12 +321,7 @@ impl Files {
             self.error("Cannot save", &path, &error);
             return false;
         }
-        {
-            let mut documents = self.documents.borrow_mut();
-            let mark = fingerprint(text);
-            documents[index].saved = mark;
-            documents[index].on_disk = Some(mark);
-        }
+        self.documents.borrow_mut()[index].see(fingerprint(text));
         self.show_state();
         true
     }
@@ -299,25 +333,36 @@ impl Files {
         let Some(index) = self.current.get() else {
             return;
         };
-        let (path, on_disk) = {
-            let documents = self.documents.borrow();
-            (documents[index].path.clone(), documents[index].on_disk)
+        let (path, seen, is_on_disk) = {
+            let document = &self.documents.borrow()[index];
+            (document.path.clone(), document.seen, document.is_on_disk)
         };
-        let Ok(text) = files::read(&path) else {
-            return;
+        let text = match files::read(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && is_on_disk => {
+                self.documents.borrow_mut()[index].is_on_disk = false;
+                self.show_state();
+                return;
+            }
+            Err(_) => return,
         };
         let mark = fingerprint(&text);
-        if Some(mark) == on_disk {
+        if is_on_disk && mark == seen {
             return;
         }
-        let is_edited = self.is_edited() && self.editor.text_mark() != mark;
+        self.editor.finish_input();
+        let is_edited = ![seen, mark].contains(&self.editor.text_mark());
         let reload = !is_edited || self.asking(|ask| ask.whether_to_reload(&name_of(&path)));
-        self.documents.borrow_mut()[index].on_disk = Some(mark);
-        if reload {
-            self.documents.borrow_mut()[index].saved = mark;
+        self.documents.borrow_mut()[index].see(mark);
+        if reload && self.current.get() == Some(index) {
             self.editor.replace_all(&text);
+        } else if reload {
+            self.documents.borrow_mut()[index].kept = None;
         }
         self.show_state();
+        if is_edited {
+            self.check_disk();
+        }
     }
 
     pub fn may_close(&self) -> bool {

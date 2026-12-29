@@ -20,6 +20,50 @@ pub fn starts_table(text: &str) -> Option<usize> {
     (is_framed && columns > 1).then_some(columns)
 }
 
+fn is_delimiter(text: &str) -> bool {
+    let is_rule = |cell: &str| cell.contains('-') && cell.trim_matches(':').chars().all(|ch| ch == '-');
+    starts_table(text).is_some()
+        && table::split_cells(text)
+            .into_iter()
+            .all(|cell| is_rule(text[cell].trim()))
+}
+
+pub fn selected_rows(lines: &[Line], selection: &Range<usize>) -> Option<Range<usize>> {
+    let first = table::row_at(lines, selection.start)?;
+    let last = table::row_at(lines, selection.end)?;
+    let row = |index: usize| lines[index].row.as_ref();
+    let cell = |index: usize, place| Some((index, table::column_at(row(index)?, place)));
+    let line = &lines[last];
+    let ends_whole = selection.end >= line.range.start + row(last)?.text.len()
+        || selection.end == line.range.start && last > first;
+    let is_whole = selection.start <= lines[first].prefix.end && ends_whole;
+    let is_one_cell = cell(first, selection.start) == cell(last, selection.end);
+    let is_one_table = table::bounds(lines, first).contains(&last);
+    (is_one_table && !is_whole && !is_one_cell && selection.end <= line.range.end).then_some(first..last + 1)
+}
+
+pub fn clear_cells(lines: &[Line], text: &[u16], selection: Range<usize>) -> Option<Edit> {
+    let rows = selected_rows(lines, &selection)?;
+    let texts: Vec<Range<usize>> = lines[rows]
+        .iter()
+        .filter_map(|line| line.row.as_ref())
+        .filter(|row| row.kind != RowKind::Delimiter)
+        .flat_map(|row| &row.cells)
+        .map(|cell| cell.content.start.max(selection.start)..cell.content.end.min(selection.end))
+        .filter(|text| !text.is_empty())
+        .collect();
+    let (Some(first), Some(last)) = (texts.first(), texts.last()) else {
+        return Some(Edit::caret(selection.start));
+    };
+    let kept: String = texts
+        .windows(2)
+        .map(|pair| String::from_utf16_lossy(&text[pair[0].end..pair[1].start]))
+        .collect();
+    let mut edit = Edit::new(first.start..last.end, kept);
+    edit.caret = first.start;
+    Some(edit)
+}
+
 pub fn empty_row(columns: usize) -> String {
     format!("|{}", "  |".repeat(columns))
 }
@@ -37,6 +81,10 @@ impl TableKeys<'_> {
             Key::Backspace => self.backspace(caret),
             Key::Delete => self.delete(caret),
             Key::Pipe => self.pipe(caret),
+            Key::Backslash => {
+                let edit = self.insert_text(caret, "\\".to_owned());
+                (edit.text.len() > 1).then_some(edit)
+            }
             Key::ClearBefore => {
                 let start = self.cell(caret).content.start.min(caret);
                 Some(Edit::new(start..caret, String::new()))
@@ -73,11 +121,27 @@ impl TableKeys<'_> {
         &self.row(self.index).cells[self.cell_at(caret)]
     }
 
+    fn insert_text(&self, caret: usize, mut text: String) -> Edit {
+        let before = self.text[..caret].iter().rev();
+        let mut slashes = text.chars().rev().take_while(|ch| *ch == '\\').count();
+        if slashes == text.chars().count() {
+            slashes += before.take_while(|unit| **unit == u16::from(b'\\')).count();
+        }
+        let escapes_pipe = slashes % 2 == 1 && self.text.get(caret) == Some(&u16::from(b'|'));
+        let length = utf16_len(&text);
+        if escapes_pipe {
+            text.push(' ');
+        }
+        let mut edit = Edit::new(caret..caret, text);
+        edit.caret = caret + length;
+        edit
+    }
+
     pub fn paste(&self, caret: usize, pasted: &str) -> Edit {
         let rows: Vec<&str> = pasted
             .split(['\n', '\r'])
             .map(str::trim)
-            .filter(|row| !row.is_empty())
+            .filter(|row| !row.is_empty() && !is_delimiter(row))
             .collect();
         let are_rows = !rows.is_empty() && rows.iter().all(|row| starts_table(row).is_some());
         if !are_rows {
@@ -88,7 +152,7 @@ impl TableKeys<'_> {
             } else {
                 text
             };
-            return Edit::new(caret..caret, text);
+            return self.insert_text(caret, text);
         }
         let table = self.table();
         let above = if self.row(self.index).kind == RowKind::Body {

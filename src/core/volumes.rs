@@ -1,5 +1,6 @@
 use std::{
     ffi::{CStr, OsStr},
+    fs::Metadata,
     os::{macos::fs::MetadataExt, unix::ffi::OsStrExt},
     path::{Component, Path, PathBuf},
 };
@@ -9,6 +10,10 @@ const SF_DATALESS: u32 = 0x4000_0000;
 pub struct Mount {
     path: PathBuf,
     local: bool,
+}
+
+pub fn is_downloaded(metadata: &Metadata) -> bool {
+    metadata.st_flags() & SF_DATALESS == 0
 }
 
 pub fn local_file(folder: &Path, relative: &str) -> Option<PathBuf> {
@@ -25,8 +30,7 @@ pub fn local_file(folder: &Path, relative: &str) -> Option<PathBuf> {
     }
     let path = path.canonicalize().ok().filter(|path| allowed(path))?;
     let metadata = path.metadata().ok()?;
-    let is_downloaded = metadata.st_flags() & SF_DATALESS == 0;
-    (metadata.is_file() && is_downloaded).then_some(path)
+    (metadata.is_file() && is_downloaded(&metadata)).then_some(path)
 }
 
 fn normalize(path: &Path) -> PathBuf {

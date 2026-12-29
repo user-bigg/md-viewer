@@ -2,10 +2,13 @@ use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     os::{
         fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
     },
     path::{Path, PathBuf},
     process,
@@ -47,7 +50,10 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return create(path, text),
         Err(error) => return Err(error),
     };
-    let original = OpenOptions::new().write(true).open(&path)?;
+    let original = OpenOptions::new().read(true).write(true).open(&path)?;
+    if original.metadata()?.nlink() > 1 {
+        return overwrite(original, text);
+    }
     let (temporary, mut file) = match temporary_file(&path) {
         Ok(created) => created,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -69,21 +75,34 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
 
 fn create(path: &Path, text: &str) -> io::Result<()> {
     let mut file = File::create_new(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
+    let result = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
 }
 
 fn overwrite(mut file: File, text: &str) -> io::Result<()> {
-    file.write_all(text.as_bytes())?;
-    file.set_len(text.len() as u64)?;
+    let mut old = Vec::new();
+    file.read_to_end(&mut old)?;
+    let result = replace(&mut file, text.as_bytes());
+    if result.is_err() {
+        let _ = replace(&mut file, &old);
+    }
+    result
+}
+
+fn replace(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.rewind()?;
+    file.write_all(bytes)?;
+    file.set_len(bytes.len() as u64)?;
     file.sync_all()
 }
 
 fn temporary_file(path: &Path) -> io::Result<(PathBuf, File)> {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let number = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = path.with_file_name(format!(".{name}.{}-{number}.tmp", process::id()));
+    let temporary = path.with_file_name(format!(".mdv-{}-{number}.tmp", process::id()));
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -102,9 +121,21 @@ fn copy_metadata(from: &Path, to: &File) -> io::Result<()> {
     }
 }
 
+pub fn real_path(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return path;
+    };
+    let Ok(folder) = folder.canonicalize() else {
+        return path;
+    };
+    let on_disk = path.canonicalize().ok().filter(|_| !path.is_symlink());
+    folder.join(on_disk.as_ref().and_then(|path| path.file_name()).unwrap_or(name))
+}
+
 pub fn same_file(a: &Path, b: &Path) -> bool {
-    let resolve = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path));
-    matches!((resolve(a), resolve(b)), (Ok(a), Ok(b)) if a == b)
+    let resolve = |path: &Path| path.canonicalize().unwrap_or_else(|_| real_path(path));
+    resolve(a) == resolve(b)
 }
 
 pub(super) fn c_path(path: &Path) -> Option<CString> {
@@ -113,7 +144,7 @@ pub(super) fn c_path(path: &Path) -> Option<CString> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
 
@@ -160,6 +191,11 @@ mod tests {
         assert!(link.is_symlink());
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o640);
+
+        let twin = folder.join("twin.md");
+        fs::hard_link(&path, &twin).unwrap();
+        write(&path, "a").unwrap();
+        assert_eq!(fs::read_to_string(&twin).unwrap(), "a");
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -177,6 +213,16 @@ mod tests {
         write(&path, "new").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn saves_under_the_longest_name() {
+        let folder = folder("long");
+        let path = folder.join(format!("{}.md", "я".repeat(120)));
+        fs::write(&path, "old").unwrap();
+        write(&path, "new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         fs::remove_dir_all(folder).unwrap();
     }
 

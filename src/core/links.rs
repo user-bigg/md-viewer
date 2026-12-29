@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use super::workspace::is_markdown;
+
 const SCHEMES: [&str; 3] = ["http://", "https://", "mailto:"];
 
 pub fn is_openable(target: &str) -> bool {
@@ -13,8 +15,7 @@ pub fn is_openable(target: &str) -> bool {
 
 pub fn local_document(target: &str) -> Option<&str> {
     let path = target.split('#').next().filter(|path| !path.is_empty())?;
-    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
-    let is_document = matches!(extension.as_str(), "md" | "markdown");
+    let is_document = is_markdown(path.rsplit('/').next()?);
     let has_scheme = path
         .split_once(':')
         .is_some_and(|(scheme, _)| !scheme.contains('/'));

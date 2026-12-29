@@ -1,12 +1,12 @@
 use std::{path::Path, time::Instant};
 
 use md_viewer::ui::editor::Editor;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained, sel};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFont, NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName,
-    NSStandardKeyBindingResponding, NSTextInputClient, NSTextRange, NSTextSelectionDataSource, NSWindow,
-    NSWindowStyleMask,
+    NSFont, NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard,
+    NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextInputClient, NSTextRange,
+    NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -633,6 +633,7 @@ fn check_tables(window: &NSWindow, editor: &Editor) {
         insert(editor, "x");
     }
     println!("key press in a table of 1000 rows: {:?}", started.elapsed() / 3);
+    check_table_commands(window, editor);
     let words = "много разных слов ".repeat(8);
     let rows = format!("| one | {words} | {words} |\n").repeat(200);
     edit(window, editor, &format!("| a | b | c |\n|---|---|---|\n{rows}"));
@@ -645,6 +646,71 @@ fn check_tables(window: &NSWindow, editor: &Editor) {
         "key press in a wide table of 200 rows: {:?}",
         started.elapsed() / 3
     );
+}
+
+fn check_table_commands(window: &NSWindow, editor: &Editor) {
+    let source = "| one | two |\n|---|---|\n| three | ! |\n";
+    let start = |part: &str| source[..source.find(part).unwrap()].encode_utf16().count();
+    let run = |part: &str, command: Sel| {
+        edit(window, editor, source);
+        editor.setSelectedRange(NSRange::new(start(part), part.encode_utf16().count()));
+        unsafe { NSTextInputClient::doCommandBySelector(&**editor, command) };
+        editor.source()
+    };
+    let new_row = format!("{source}|  |  |\n");
+    assert_eq!(run("three", sel!(insertNewline:)), new_row);
+    assert_eq!(
+        run("one | two", sel!(insertNewline:)),
+        source.replace("| three", "|  |  |\n| three")
+    );
+    assert_eq!(run("three", sel!(insertTab:)), source);
+    assert_eq!(editor.selectedRange(), NSRange::new(start("!") + 1, 0));
+    assert_eq!(run("one | two", sel!(insertTab:)), source);
+    assert_eq!(editor.selectedRange(), NSRange::new(start("three") + 5, 0));
+    for command in [
+        sel!(deleteBackward:),
+        sel!(deleteForward:),
+        sel!(deleteWordBackward:),
+        sel!(deleteToBeginningOfLine:),
+    ] {
+        assert_eq!(run("one | two", command), source.replace("one | two", " | "));
+    }
+    editor.undoManager().unwrap().undo();
+    assert_eq!(editor.source(), source);
+
+    let press = |location: usize, command: Sel| {
+        edit(window, editor, source);
+        select(editor, location);
+        unsafe { NSTextInputClient::doCommandBySelector(&**editor, command) };
+        editor.source()
+    };
+    let end = start("!") + 1;
+    assert_eq!(press(end, sel!(insertNewlineIgnoringFieldEditor:)), new_row);
+    assert_eq!(press(end, sel!(deleteWordBackward:)), source.replace('!', ""));
+    assert_eq!(press(end, sel!(transpose:)), source);
+
+    let replace = |part: &str, text: &str| {
+        edit(window, editor, source);
+        editor.setSelectedRange(NSRange::new(start(part), part.encode_utf16().count()));
+        insert(editor, text);
+        editor.source()
+    };
+    assert_eq!(replace("one | two", "x"), source.replace("one | two", "x | "));
+    assert_eq!(
+        replace("three", "|"),
+        "| one |  | two |\n|---|---|---|\n|  |  | ! |\n"
+    );
+
+    edit(window, editor, source);
+    editor.setSelectedRange(NSRange::new(start("three"), 5));
+    let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+    pasteboard.clearContents();
+    pasteboard.setString_forType(&NSString::from_str("x\ny|z"), unsafe { NSPasteboardTypeString });
+    let kind = unsafe { NSPasteboardTypeString };
+    let is_read: bool = unsafe { msg_send![editor, readSelectionFromPasteboard: &*pasteboard, type: kind] };
+    assert!(is_read);
+    assert_eq!(editor.source(), source.replace("three", "x y\\|z"));
+    let _: () = unsafe { msg_send![&*pasteboard, releaseGlobally] };
 }
 
 fn live_row(editor: &Editor, location: usize) -> (usize, f64) {

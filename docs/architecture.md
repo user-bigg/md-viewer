@@ -25,7 +25,7 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 
 ## Files on disk
 
-- Writes are atomic: the text goes to a temporary file next to the original, which then replaces it. A crash must not leave a half-written file. Permissions, extended attributes and symbolic links survive. If the folder is read-only, the file is overwritten in place.
+- Writes are atomic: the text goes to a temporary file next to the original, which then replaces it. A crash must not leave a half-written file. Permissions, extended attributes and symbolic links survive. If the folder is read-only or the file has hard links, it is overwritten in place, and a failed write puts the old text back.
 - The temporary file gets the current modification time. Copying metadata brings the old one, and other programs would miss the change.
 - Changes are found by comparing a hash of the content, not by time. Many programs touch files without changing them, and our own saves cause events too.
 - `kqueue` watches the file and its folder. The folder is needed because most programs replace the file instead of writing into it.

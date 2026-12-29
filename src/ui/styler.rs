@@ -6,6 +6,7 @@ use objc2_app_kit::{
     NSFontWeightSemibold, NSForegroundColorAttributeName, NSKernAttributeName, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName, NSStringDrawing, NSTextAlignment,
     NSTextStorage, NSTextTab, NSUnderlineColorAttributeName, NSUnderlineStyleAttributeName,
+    NSWritingDirection,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString};
 
@@ -85,7 +86,7 @@ impl Styler {
     }
 
     pub fn finish(&mut self) {
-        self.tables.forget_drawn();
+        self.tables.trim_drawn();
         if self.looks.len() > MAX_LOOKS {
             self.looks.clear();
         }
@@ -245,6 +246,7 @@ fn look_attributes(details: Details) -> Retained<Attributes> {
         }
         paragraph.setMinimumLineHeight(height);
         paragraph.setMaximumLineHeight(height);
+        paragraph.setBaseWritingDirection(NSWritingDirection::LeftToRight);
         paragraph.setFirstLineHeadIndent(left + f64::from(table.indent) / 4.0);
         if let Some(cell) = table.live {
             space_after += f64::from(cell.row_lines - cell.lines) * theme::TABLE_LINE;

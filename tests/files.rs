@@ -16,9 +16,11 @@ use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSTextInputClient, NSTextSelectionDataSource, NSWindow,
     NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString};
 
 static DISK_CHANGES: AtomicUsize = AtomicUsize::new(0);
+
+type Event = Box<dyn Fn()>;
 
 #[derive(Clone, Default)]
 struct Answers {
@@ -26,11 +28,15 @@ struct Answers {
     reload: Rc<Cell<bool>>,
     overwrite: Rc<Cell<bool>>,
     asked: Rc<RefCell<Vec<String>>>,
+    meanwhile: Rc<RefCell<Option<Event>>>,
 }
 
 impl Answers {
     fn note(&self, question: String) {
         self.asked.borrow_mut().push(question);
+        if let Some(happen) = self.meanwhile.take() {
+            happen();
+        }
     }
 
     fn take(&self) -> Vec<String> {
@@ -116,6 +122,21 @@ impl Desk {
         }
     }
 
+    fn compose(&self, text: &str) {
+        self.editor.setEditable(true);
+        self.window.makeFirstResponder(Some(&self.editor));
+        self.editor.setSelectedRange(NSRange::new(0, 0));
+        let text = NSString::from_str(text);
+        let nowhere = NSRange::new(NSNotFound as usize, 0);
+        unsafe {
+            self.editor.setMarkedText_selectedRange_replacementRange(
+                &text,
+                NSRange::new(text.length(), 0),
+                nowhere,
+            );
+        }
+    }
+
     fn title(&self) -> String {
         self.window.title().to_string()
     }
@@ -133,6 +154,13 @@ fn main() {
     saving(&Desk::new(mtm, "saving"));
     switching(&Desk::new(mtm, "switching"));
     outside_changes(&Desk::new(mtm, "outside"));
+    switching_during_a_question(&Desk::new(mtm, "question"));
+    changing_during_a_question(&Desk::new(mtm, "twice"));
+    keeping_my_version(&Desk::new(mtm, "mine"));
+    deleted_file(&Desk::new(mtm, "deleted"));
+    replaced_file(&Desk::new(mtm, "replaced"));
+    change_during_composition(&Desk::new(mtm, "composition"));
+    missing_choice(&Desk::new(mtm, "missing"));
     closing(&Desk::new(mtm, "closing"));
     links_and_errors(&Desk::new(mtm, "links"));
     println!("files test passed");
@@ -265,6 +293,108 @@ fn outside_changes(desk: &Desk) {
     assert_eq!(desk.editor.source(), "theirs 2", "a deleted file stays open");
     assert!(desk.files.save());
     assert_eq!(fs::read_to_string(&path).unwrap(), "theirs 2");
+}
+
+fn switching_during_a_question(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "aaa"), desk.file("b.md", "bbb"));
+    desk.files.open(&a);
+    desk.type_at(0, "mine ");
+    fs::write(&a, "theirs").unwrap();
+    desk.answers.reload.set(true);
+    let files = desk.files.clone();
+    let other = b.clone();
+    *desk.answers.meanwhile.borrow_mut() = Some(Box::new(move || {
+        files.open(&other);
+    }));
+    desk.files.check_disk();
+    assert_eq!(desk.title(), "b.md");
+    assert_eq!(desk.editor.source(), "bbb", "the answer is about the other file");
+    desk.files.open(&a);
+    assert_eq!(desk.editor.source(), "theirs");
+    assert_eq!(desk.title(), "a.md");
+}
+
+fn changing_during_a_question(desk: &Desk) {
+    let path = desk.file("a.md", "aaa");
+    desk.files.open(&path);
+    desk.type_at(0, "mine ");
+    fs::write(&path, "theirs").unwrap();
+    desk.answers.reload.set(true);
+    let changed = path.clone();
+    *desk.answers.meanwhile.borrow_mut() = Some(Box::new(move || {
+        fs::write(&changed, "newer").unwrap();
+    }));
+    desk.files.check_disk();
+    assert_eq!(desk.editor.source(), "newer", "no change is missed");
+}
+
+fn keeping_my_version(desk: &Desk) {
+    let path = desk.file("a.md", "old");
+    desk.files.open(&path);
+    desk.type_at(0, "x");
+    fs::write(&path, "theirs").unwrap();
+    desk.files.check_disk();
+    desk.editor.undoManager().unwrap().undo();
+    assert_eq!(desk.editor.source(), "old");
+    assert_eq!(desk.title(), "a.md •", "this text is no longer on disk");
+    desk.answers.take();
+    desk.answers.unsaved.set(Some(Unsaved::Cancel));
+    assert!(!desk.files.may_close());
+}
+
+fn deleted_file(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "only copy"), desk.file("b.md", "bbb"));
+    desk.files.open(&a);
+    fs::remove_file(&a).unwrap();
+    desk.files.check_disk();
+    assert_eq!(desk.title(), "a.md •", "the only copy is in memory");
+    desk.answers.unsaved.set(Some(Unsaved::Cancel));
+    assert!(!desk.files.may_close());
+    desk.files.open(&b);
+    desk.files.open(&a);
+    assert_eq!(desk.editor.source(), "only copy");
+    assert!(desk.files.save());
+    assert_eq!(desk.title(), "a.md");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "only copy");
+}
+
+fn replaced_file(desk: &Desk) {
+    let path = desk.file("a.md", "old");
+    desk.files.open(&path);
+    fs::remove_file(&path).unwrap();
+    desk.files.check_disk();
+    fs::write(&path, "new").unwrap();
+    desk.files.check_disk();
+    assert_eq!(desk.editor.source(), "new");
+    assert_eq!(desk.title(), "a.md");
+    assert!(
+        desk.answers.take().is_empty(),
+        "a program that deletes and writes again loses nothing of mine"
+    );
+}
+
+fn change_during_composition(desk: &Desk) {
+    let path = desk.file("a.md", "aaa");
+    desk.files.open(&path);
+    desk.compose("にほん");
+    fs::write(&path, "theirs").unwrap();
+    desk.files.check_disk();
+    assert_eq!(desk.answers.take(), ["reload a.md"]);
+    assert_eq!(desk.editor.source(), "にほんaaa");
+}
+
+fn missing_choice(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "aaa"), desk.file("b.md", "bbb"));
+    desk.files.open(&a);
+    fs::remove_file(&b).unwrap();
+    assert!(!desk.files.open_existing(&b));
+    assert!(desk.answers.take()[0].contains("Cannot open “b.md”"));
+    assert_eq!(desk.title(), "a.md");
+
+    let link = desk.folder.join("link.md");
+    std::os::unix::fs::symlink("nowhere.md", &link).unwrap();
+    assert!(!desk.files.open(&link), "it could not be saved");
+    desk.answers.take();
 }
 
 fn closing(desk: &Desk) {

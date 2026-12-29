@@ -7,6 +7,7 @@ use std::{
 
 const MAX_FILES: usize = 20_000;
 const MAX_FOLDERS: usize = 50_000;
+pub const EXTENSIONS: [&str; 3] = ["md", "markdown", "mdown"];
 const SKIPPED: [&str; 4] = ["node_modules", "bower_components", "__pycache__", "Library"];
 const CACHE_MARK: &str = "CACHEDIR.TAG";
 
@@ -27,7 +28,7 @@ pub struct Node {
 pub fn is_markdown(name: &str) -> bool {
     let extension = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty());
     extension.is_some_and(|(_, extension)| {
-        ["md", "markdown"]
+        EXTENSIONS
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
     })

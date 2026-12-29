@@ -1,4 +1,8 @@
-use std::{cell::OnceCell, path::Path, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    path::Path,
+    rc::Rc,
+};
 
 use dispatch2::DispatchQueue;
 use objc2::{
@@ -18,13 +22,16 @@ use objc2_foundation::{
 
 use super::{alerts::Alerts, browser::Browser, editor::Editor, files::Files, menu, palette::Mode, theme};
 
+use crate::core::workspace::EXTENSIONS;
+
 const DISK_CHECK_DELAY: f64 = 0.1;
 
 #[derive(Default)]
 struct Ivars {
     files: OnceCell<Rc<Files>>,
     browser: OnceCell<Rc<Browser>>,
-    is_closing: std::cell::Cell<bool>,
+    is_closing: Cell<bool>,
+    is_check_planned: Cell<bool>,
 }
 
 define_class!(
@@ -143,24 +150,20 @@ define_class!(
 
         #[unsafe(method(checkDisk))]
         fn check_disk(&self) {
+            self.ivars().is_check_planned.set(false);
             self.files().check_disk();
             self.browser().refresh_if_shown();
         }
 
         #[unsafe(method(checkDiskSoon))]
         fn check_disk_soon(&self) {
-            let check = sel!(checkDisk);
-            let none = None::<&AnyObject>;
-            unsafe {
-                let class = objc2::class!(NSObject);
-                let _: () = msg_send![
-                    class,
-                    cancelPreviousPerformRequestsWithTarget: self,
-                    selector: check,
-                    object: none
-                ];
-                let _: () = msg_send![self, performSelector: check, withObject: none, afterDelay: DISK_CHECK_DELAY];
+            if self.ivars().is_check_planned.replace(true) {
+                return;
             }
+            let none = None::<&AnyObject>;
+            let _: () = unsafe {
+                msg_send![self, performSelector: sel!(checkDisk), withObject: none, afterDelay: DISK_CHECK_DELAY]
+            };
         }
     }
 );
@@ -210,7 +213,11 @@ impl AppDelegate {
         let panel = NSOpenPanel::openPanel(self.mtm());
         panel.setCanChooseDirectories(false);
         panel.setAllowsMultipleSelection(false);
-        let types = ["md", "markdown", "mdown", "txt"].map(NSString::from_str);
+        let types: Vec<_> = EXTENSIONS
+            .into_iter()
+            .chain(["txt"])
+            .map(NSString::from_str)
+            .collect();
         #[allow(deprecated)]
         panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
         if let Some(folder) = self.files().current_folder() {

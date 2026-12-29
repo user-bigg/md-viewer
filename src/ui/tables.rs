@@ -24,9 +24,11 @@ use crate::core::{
 };
 
 const MAX_MEASURED: usize = 20_000;
+const MAX_DRAWN: usize = 4_096;
 const PLACEHOLDER: &str = "\u{A0}";
 
 type Pieces = Vec<(Style, String)>;
+type MeasuredCell = (Range<usize>, Pieces, f64);
 
 #[derive(Default)]
 pub struct Tables {
@@ -47,7 +49,7 @@ pub struct DrawnCell {
 
 struct Grid {
     widths: Vec<f64>,
-    cells: Vec<Vec<(Range<usize>, Pieces, f64)>>,
+    cells: Vec<Vec<MeasuredCell>>,
 }
 
 impl Grid {
@@ -65,8 +67,11 @@ impl Tables {
         self.drawn.borrow().get(&key).cloned()
     }
 
-    pub fn forget_drawn(&self) {
-        self.drawn.borrow_mut().clear();
+    pub fn trim_drawn(&self) {
+        let mut drawn = self.drawn.borrow_mut();
+        if drawn.len() > MAX_DRAWN {
+            drawn.clear();
+        }
     }
 
     pub fn arrange(&self, styler: &Styler, block: &Block, lines: &mut [StyledLine], caret: Option<usize>) {
@@ -83,7 +88,8 @@ impl Tables {
                 .collect();
             let available = styler.column() - theme::indent(&lines[start].look.nesting) - 1.0;
             let grid = self.measure(styler, &rows, &lines[start..end], caret);
-            if grid.total() <= available {
+            let has_right_to_left = rows.iter().any(|row| row.text.iter().any(is_right_to_left));
+            if grid.total() <= available && !has_right_to_left {
                 place(&grid, &rows, &mut lines[start..end]);
             } else {
                 self.draw(styler, &grid, &rows, &mut lines[start..end], available, caret);
@@ -150,7 +156,8 @@ impl Tables {
             };
             let texts: Vec<&Pieces> = cells.iter().map(|(_, pieces, _)| pieces).collect();
             let bits: Vec<u64> = widths.iter().map(|width| width.to_bits()).collect();
-            let key = hash(&(&texts, bits, line.fingerprint));
+            let ends: Vec<usize> = cells.iter().map(|(range, ..)| range.end).collect();
+            let key = hash(&(&texts, bits, ends, &row.alignments, line.fingerprint));
             let live = caret
                 .filter(|&caret| row.kind != RowKind::Delimiter && is_on_line(row, line, caret))
                 .map(|caret| table::column_at(row, caret));
@@ -171,50 +178,23 @@ impl Tables {
             if row.kind == RowKind::Delimiter {
                 continue;
             }
-            let mut x = 0.0;
-            let mut height = theme::TABLE_LINE;
-            let mut drawn = Vec::new();
-            let mut live_cell = None;
-            for (column, (range, pieces, _)) in cells.iter().enumerate() {
-                let text = attributed(styler, pieces, true);
-                set_paragraph(&text, alignment(row, column));
-                let limit = NSSize::new(widths[column], f64::MAX);
-                let options = NSStringDrawingOptions::UsesLineFragmentOrigin;
-                let size = text
-                    .boundingRectWithSize_options_context(limit, options, None)
-                    .size;
-                let rows = (size.height / theme::TABLE_LINE).ceil().max(1.0);
-                let cell_height = rows * theme::TABLE_LINE;
-                height = height.max(cell_height);
-                if live == Some(column) {
-                    live_cell = Some(LiveCell {
-                        column,
-                        left: x as u32,
-                        right: (x + widths[column]) as u32,
-                        lines: rows as u32,
-                        row_lines: 0,
-                        alignment: alignment(row, column),
-                    });
-                }
-                drawn.push(DrawnCell {
-                    text: Retained::into_super(text),
-                    bounds: CGRect::new(
-                        CGPoint::new(x, theme::TABLE_ABOVE),
-                        CGSize::new(widths[column], cell_height),
-                    ),
-                    caret: range.end,
-                });
-                x += widths[column] + theme::TABLE_GAP;
-            }
-            look.live = live_cell.map(|cell| LiveCell {
-                row_lines: (height / theme::TABLE_LINE) as u32,
-                ..cell
+            let drawn = self.drawn(key).unwrap_or_else(|| {
+                let drawn = Rc::new(draw_row(styler, row, cells, &widths));
+                self.drawn.borrow_mut().insert(key, drawn.clone());
+                drawn
             });
-            let row = DrawnRow {
-                height: height + theme::TABLE_ABOVE + theme::TABLE_BELOW,
-                cells: drawn,
-            };
-            self.drawn.borrow_mut().insert(key, Rc::new(row));
+            let lines_in = |height: f64| (height / theme::TABLE_LINE) as u32;
+            look.live = live.map(|column| {
+                let bounds = drawn.cells[column].bounds;
+                LiveCell {
+                    column,
+                    left: bounds.origin.x as u32,
+                    right: (bounds.origin.x + bounds.size.width) as u32,
+                    lines: lines_in(bounds.size.height),
+                    row_lines: lines_in(drawn.height - theme::TABLE_ABOVE - theme::TABLE_BELOW),
+                    alignment: alignment(row, column),
+                }
+            });
         }
     }
 
@@ -264,6 +244,40 @@ impl Tables {
         widths
             .map(|(all, min)| (min + (all - min).max(0.0) * share).floor())
             .collect()
+    }
+}
+
+fn is_right_to_left(unit: &u16) -> bool {
+    matches!(unit, 0x590..=0x8FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC)
+}
+
+fn draw_row(styler: &Styler, row: &Row, cells: &[MeasuredCell], widths: &[f64]) -> DrawnRow {
+    let mut x = 0.0;
+    let mut height = theme::TABLE_LINE;
+    let mut drawn = Vec::with_capacity(cells.len());
+    for (column, (range, pieces, _)) in cells.iter().enumerate() {
+        let text = attributed(styler, pieces, true);
+        set_paragraph(&text, alignment(row, column));
+        let limit = NSSize::new(widths[column], f64::MAX);
+        let options = NSStringDrawingOptions::UsesLineFragmentOrigin;
+        let size = text
+            .boundingRectWithSize_options_context(limit, options, None)
+            .size;
+        let cell_height = (size.height / theme::TABLE_LINE).ceil().max(1.0) * theme::TABLE_LINE;
+        height = height.max(cell_height);
+        drawn.push(DrawnCell {
+            text: Retained::into_super(text),
+            bounds: CGRect::new(
+                CGPoint::new(x, theme::TABLE_ABOVE),
+                CGSize::new(widths[column], cell_height),
+            ),
+            caret: range.end,
+        });
+        x += widths[column] + theme::TABLE_GAP;
+    }
+    DrawnRow {
+        height: height + theme::TABLE_ABOVE + theme::TABLE_BELOW,
+        cells: drawn,
     }
 }
 

@@ -73,6 +73,7 @@ pub struct Ivars {
     roots: RefCell<Vec<Retained<Item>>>,
     files: RefCell<Vec<String>>,
     edited: RefCell<HashSet<String>>,
+    current: RefCell<Option<String>>,
     is_updating: Cell<bool>,
     on_open: OnceCell<OpenHandler>,
 }
@@ -204,6 +205,7 @@ impl Sidebar {
             roots: RefCell::default(),
             files: RefCell::default(),
             edited: RefCell::default(),
+            current: RefCell::default(),
             is_updating: Cell::new(false),
             on_open: OnceCell::new(),
         });
@@ -270,18 +272,28 @@ impl Sidebar {
         let is_same = *ivars.files.borrow() == files;
         let is_marked = *ivars.edited.borrow() == edited;
         *ivars.edited.borrow_mut() = edited;
+        let is_moved = ivars.current.borrow().as_deref() != current;
+        *ivars.current.borrow_mut() = current.map(str::to_owned);
+        let selected = self
+            .item_at(outline.selectedRow())
+            .map(|item| item.ivars().path.clone());
         if !is_same {
             let expanded = self.expanded();
             let roots = workspace::tree(files).into_iter().map(Item::new).collect();
-            *ivars.roots.borrow_mut() = roots;
+            let _old_roots = ivars.roots.replace(roots);
             files.clone_into(&mut ivars.files.borrow_mut());
             outline.reloadData();
             self.expand(|path| expanded.contains(path));
+            if !is_moved && let Some(selected) = &selected {
+                self.select_row(selected);
+            }
         } else if !is_marked {
             let rows = NSIndexSet::indexSetWithIndexesInRange((0..outline.numberOfRows() as usize).into());
             outline.reloadDataForRowIndexes_columnIndexes(&rows, &NSIndexSet::indexSetWithIndex(0));
         }
-        self.select(current);
+        if is_moved || selected.is_none() && !is_same {
+            self.select(current);
+        }
         ivars.is_updating.set(was_updating);
     }
 
@@ -323,8 +335,13 @@ impl Sidebar {
                 .strip_prefix(folder)
                 .is_some_and(|rest| rest.starts_with('/'))
         });
+        self.select_row(current);
+    }
+
+    fn select_row(&self, path: &str) {
+        let outline = &self.ivars().outline;
         let row = (0..outline.numberOfRows())
-            .find(|&row| self.item_at(row).is_some_and(|item| item.ivars().path == current));
+            .find(|&row| self.item_at(row).is_some_and(|item| item.ivars().path == path));
         match row {
             Some(row) => {
                 let rows = NSIndexSet::indexSetWithIndex(row as usize);

@@ -10,7 +10,7 @@ use nucleo_matcher::{
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
-use super::{files, workspace::Listing};
+use super::{files, volumes::is_downloaded, workspace::Listing};
 
 const MAX_FOUND: usize = 200;
 const MAX_FROM_FILE: usize = 20;
@@ -25,7 +25,7 @@ pub struct Found {
     pub place: Option<Range<usize>>,
 }
 
-pub fn names(files: &[String], query: &str, recent: &[String]) -> Vec<Found> {
+pub fn names(files: &[String], query: &str, decomposed: &str, recent: &[String]) -> Vec<Found> {
     let query = query.trim();
     let plain = |file: &String| Found {
         file: file.clone(),
@@ -39,24 +39,32 @@ pub fn names(files: &[String], query: &str, recent: &[String]) -> Vec<Found> {
         return known.chain(others).take(MAX_FOUND).map(plain).collect();
     }
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-    let pattern = Pattern::new(query, CaseMatching::Smart, Normalization::Smart, AtomKind::Fuzzy);
+    let mut spellings = vec![query];
+    spellings.extend(Some(decomposed.trim()).filter(|other| *other != query));
+    let patterns: Vec<Pattern> = spellings
+        .into_iter()
+        .map(|query| Pattern::new(query, CaseMatching::Smart, Normalization::Smart, AtomKind::Fuzzy))
+        .collect();
     let mut buffer = Vec::new();
-    let mut scored: Vec<(u32, &String)> = files
+    let mut scored: Vec<(u32, &String, &Pattern)> = files
         .iter()
         .filter_map(|file| {
-            let whole = pattern.score(Utf32Str::new(file, &mut buffer), &mut matcher)?;
             let name = file.rsplit('/').next().unwrap_or(file);
-            let name = pattern.score(Utf32Str::new(name, &mut buffer), &mut matcher);
-            Some((whole + name.map_or(0, |score| score + 20), file))
+            let scores = patterns.iter().filter_map(|pattern| {
+                let whole = pattern.score(chars(file, &mut buffer), &mut matcher)?;
+                let name = pattern.score(chars(name, &mut buffer), &mut matcher);
+                Some((whole + name.map_or(0, |score| score + 20), file, pattern))
+            });
+            scores.max_by_key(|(score, ..)| *score)
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1)));
     scored.truncate(MAX_FOUND);
     scored
         .into_iter()
-        .map(|(_, file)| {
+        .map(|(_, file, pattern)| {
             let mut indices = Vec::new();
-            pattern.indices(Utf32Str::new(file, &mut buffer), &mut matcher, &mut indices);
+            pattern.indices(chars(file, &mut buffer), &mut matcher, &mut indices);
             indices.sort_unstable();
             indices.dedup();
             Found {
@@ -67,12 +75,23 @@ pub fn names(files: &[String], query: &str, recent: &[String]) -> Vec<Found> {
         .collect()
 }
 
+fn chars<'a>(text: &'a str, buffer: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if text.is_ascii() {
+        return Utf32Str::Ascii(text.as_bytes());
+    }
+    buffer.clear();
+    buffer.extend(text.chars());
+    Utf32Str::Unicode(buffer)
+}
+
 fn utf16_marks(text: &str, chars: &[u32]) -> Vec<Range<usize>> {
     let mut marks: Vec<Range<usize>> = Vec::new();
     let mut offset = 0;
     for (index, ch) in text.chars().enumerate() {
         let end = offset + ch.len_utf16();
-        if chars.binary_search(&(index as u32)).is_ok() {
+        let is_accent = matches!(ch, '\u{300}'..='\u{36F}');
+        let is_accent_of_mark = is_accent && marks.last().is_some_and(|last| last.end == offset);
+        if is_accent_of_mark || chars.binary_search(&(index as u32)).is_ok() {
             match marks.last_mut() {
                 Some(last) if last.end == offset => last.end = end,
                 _ => marks.push(offset..end),
@@ -102,10 +121,13 @@ pub fn contents(
         let path = listing.root.join(file);
         let text = match unsaved.get(&path) {
             Some(text) => text.clone(),
-            None => match files::read(&path) {
-                Ok(text) => text,
-                Err(_) => continue,
-            },
+            None => {
+                let is_here = path.metadata().is_ok_and(|metadata| is_downloaded(&metadata));
+                match is_here.then(|| files::read(&path)) {
+                    Some(Ok(text)) => text,
+                    _ => continue,
+                }
+            }
         };
         find_in(
             file,
@@ -214,7 +236,7 @@ mod tests {
     }
 
     fn found(files_: &[String], query: &str) -> Vec<String> {
-        names(files_, query, &[])
+        names(files_, query, query, &[])
             .into_iter()
             .map(|found| found.file)
             .collect()
@@ -233,7 +255,7 @@ mod tests {
         assert_eq!(found(&all, "спис")[0], "заметки/Список дел.md");
         assert_eq!(found(&all, "docs des"), ["docs/design.md"]);
         assert!(found(&all, "zzz").is_empty());
-        let marks = &names(&all, "спис", &[])[0].marks;
+        let marks = &names(&all, "спис", "спис", &[])[0].marks;
         assert_eq!((marks.len(), marks[0].clone()), (1, 8..12));
     }
 
@@ -241,8 +263,11 @@ mod tests {
     fn prefers_file_names_and_shows_recent_first() {
         let all = files(&["design/old/notes.md", "docs/design.md"]);
         assert_eq!(found(&all, "design")[0], "docs/design.md");
+        let decomposed = files(&["Мои\u{306} план.md"]);
+        let found = names(&decomposed, "мой п", "мои\u{306} п", &[]);
+        assert_eq!(found[0].marks[0], 0..4, "Finder stores й as two characters");
         let recent = files(&["docs/design.md", "gone.md"]);
-        let empty = names(&all, " ", &recent);
+        let empty = names(&all, " ", " ", &recent);
         assert_eq!(empty[0].file, "docs/design.md");
         assert_eq!(empty.len(), 2);
     }
@@ -284,7 +309,7 @@ mod tests {
             .map(|index| format!("project/{}/some folder/document number {index}.md", index % 97))
             .collect();
         let started = std::time::Instant::now();
-        let result = names(&all, "doc 777", &[]);
+        let result = names(&all, "doc 777", "doc 777", &[]);
         println!("10000 names: {:?}", started.elapsed());
         assert!(result[0].file.contains("777"));
     }

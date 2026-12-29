@@ -57,6 +57,7 @@ pub struct Ivars {
     table: Retained<NSTableView>,
     mode: Cell<Mode>,
     found: RefCell<Vec<Found>>,
+    shown_for: RefCell<String>,
     is_nothing: Cell<bool>,
     on_query: OnceCell<QueryHandler>,
     on_choice: OnceCell<ChoiceHandler>,
@@ -195,6 +196,7 @@ impl Palette {
             table,
             mode: Cell::new(Mode::Names),
             found: RefCell::default(),
+            shown_for: RefCell::default(),
             is_nothing: Cell::new(false),
             on_query: OnceCell::new(),
             on_choice: OnceCell::new(),
@@ -343,13 +345,20 @@ impl Palette {
         let is_nothing = found.is_empty() && !self.query().trim().is_empty();
         ivars.is_nothing.set(is_nothing);
         let is_empty = found.is_empty();
+        let is_same_query = ivars.shown_for.replace(self.query()) == self.query();
+        let chosen = usize::try_from(ivars.table.selectedRow())
+            .ok()
+            .filter(|&row| is_same_query && row > 0)
+            .and_then(|row| ivars.found.borrow().get(row).cloned());
+        let row = chosen.and_then(|chosen| found.iter().position(|new| *new == chosen));
+        let row = row.unwrap_or(0);
         *ivars.found.borrow_mut() = found;
         ivars.table.setRowHeight(self.row_height());
         ivars.table.reloadData();
         if !is_empty {
-            let first = NSIndexSet::indexSetWithIndex(0);
+            let first = NSIndexSet::indexSetWithIndex(row);
             ivars.table.selectRowIndexes_byExtendingSelection(&first, false);
-            ivars.table.scrollRowToVisible(0);
+            ivars.table.scrollRowToVisible(row as NSInteger);
         }
         self.place();
     }

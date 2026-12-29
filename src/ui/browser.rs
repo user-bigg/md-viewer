@@ -11,7 +11,7 @@ use std::{
 
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowOrderingMode};
-use objc2_foundation::NSRect;
+use objc2_foundation::{NSRect, NSString};
 
 use super::{
     background,
@@ -82,7 +82,9 @@ impl Browser {
         browser.sidebar.on_open(move |file| {
             if let Some(browser) = weak.upgrade() {
                 let path = browser.listing.borrow().root.join(file);
-                browser.files.open(&path);
+                if !browser.files.open_existing(&path) {
+                    browser.refresh();
+                }
                 browser.show_files();
             }
         });
@@ -96,7 +98,7 @@ impl Browser {
         browser.palette.on_choice(move |found| {
             if let Some(browser) = weak.upgrade() {
                 let path = browser.listing.borrow().root.join(&found.file);
-                if browser.files.open(&path)
+                if browser.files.open_existing(&path)
                     && let Some(place) = found.place.clone()
                 {
                     browser.files.reveal(place);
@@ -162,6 +164,10 @@ impl Browser {
                 files: Vec::new(),
             });
             self.is_listed.set(true);
+            if let Some(cancel) = self.searching.borrow_mut().take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.palette.show_found(Vec::new());
             self.refresh_if_shown();
         }
         self.show_files();
@@ -237,8 +243,11 @@ impl Browser {
                 .iter()
                 .filter_map(|path| Some(path.strip_prefix(&listing.root).ok()?.to_str()?.to_owned()))
                 .collect();
+            let decomposed = NSString::from_str(query)
+                .decomposedStringWithCanonicalMapping()
+                .to_string();
             self.palette
-                .show_found(search::names(&listing.files, query, &recent));
+                .show_found(search::names(&listing.files, query, &decomposed, &recent));
             return;
         }
         if query.trim().is_empty() {
