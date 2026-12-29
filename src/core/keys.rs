@@ -54,6 +54,21 @@ pub fn paste(block: &Block, text: &[u16], caret: usize, pasted: &str, newline: &
     Some(table.paste(caret, pasted))
 }
 
+pub fn break_code(block: &Block, text: &[u16], selection: &Range<usize>, newline: &str) -> Option<Edit> {
+    let mut touched = block
+        .lines
+        .iter()
+        .filter(|line| line.range.start <= selection.end && line.range.end > selection.start);
+    if !touched.all(|line| line.kind == LineKind::Code) {
+        return None;
+    }
+    let edit = edit(block, text, selection.start, Key::Enter, newline)?;
+    Some(Edit {
+        range: selection.clone(),
+        ..edit
+    })
+}
+
 pub fn edit(block: &Block, text: &[u16], caret: usize, key: Key, newline: &str) -> Option<Edit> {
     let index = block.lines.iter().position(|line| line.range.contains(&caret));
     let index = match index {
@@ -133,10 +148,7 @@ impl Context<'_> {
     fn enter(&self, caret: usize) -> Option<Edit> {
         let line = self.line();
         if is_verbatim(&line.kind) {
-            return Some(Edit::new(
-                caret..caret,
-                format!("{}{}", self.newline, continuation(line)),
-            ));
+            return Some(self.code_line(caret));
         }
         if let Some(edit) = self.start_table(caret) {
             return Some(edit);
@@ -160,6 +172,14 @@ impl Context<'_> {
         }
     }
 
+    fn code_line(&self, caret: usize) -> Edit {
+        let line = self.line();
+        let before = self.slice(line.prefix.end..caret);
+        let indent = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
+        let text = format!("{}{}{indent}", self.newline, continuation(line));
+        Edit::new(caret..caret, text)
+    }
+
     fn start_table(&self, caret: usize) -> Option<Edit> {
         let line = self.line();
         let end = self.content_end(line);
@@ -180,6 +200,9 @@ impl Context<'_> {
 
     fn shift_enter(&self, caret: usize) -> Option<Edit> {
         let line = self.line();
+        if is_verbatim(&line.kind) {
+            return Some(self.code_line(caret));
+        }
         let before = self.slice(line.prefix.end..caret);
         let can_break = line.kind == LineKind::Text && !before.trim().is_empty() && !before.ends_with("  ");
         let hard_break = if can_break { "  " } else { "" };
@@ -402,6 +425,8 @@ mod tests {
                 ("> a|", "> a\n>\n> |"),
                 ("> - a|", "> - a\n> - |"),
                 ("```\na|\n```", "```\na\n|\n```"),
+                ("```\n  a|b\n```", "```\n  a\n  |b\n```"),
+                ("> ```\n> \ta|\n> ```", "> ```\n> \ta\n> \t|\n> ```"),
                 ("1. ```\n   a|\n   ```", "1. ```\n   a\n   |\n   ```"),
                 ("- > a|", "- > a\n  >\n  > |"),
                 ("|", "\n|"),
@@ -485,6 +510,8 @@ mod tests {
                 ("10. a|", "10. a  \n    |"),
                 ("> a|", "> a  \n> |"),
                 ("```\na|\n```", "```\na\n|\n```"),
+                ("```\n  a|b\n```", "```\n  a\n  |b\n```"),
+                ("> ```\n> \ta|\n> ```", "> ```\n> \ta\n> \t|\n> ```"),
             ],
         );
     }

@@ -76,6 +76,10 @@ pub fn language(info: &str) -> Option<usize> {
     })
 }
 
+pub fn name(language: usize) -> &'static str {
+    LANGUAGES[language].names[0]
+}
+
 fn words(language: usize) -> &'static HashMap<&'static str, Token> {
     static WORDS: [OnceLock<HashMap<&str, Token>>; LANGUAGES.len()] =
         [const { OnceLock::new() }; LANGUAGES.len()];

@@ -42,6 +42,7 @@ use super::{
 use crate::core::{
     cells::{self, CopiedCells},
     files,
+    indent::{self, Shift},
     keys::{self, Edit, Key},
     lines::{self, LineKind, MarkerKind},
     links,
@@ -312,14 +313,14 @@ define_class!(
 
         #[unsafe(method(insertTab:))]
         fn insert_tab(&self, sender: Option<&AnyObject>) {
-            if !self.press(Key::Tab) {
+            if !self.shift_code(Shift::In) && !self.press(Key::Tab) {
                 let _: () = unsafe { msg_send![super(self), insertTab: sender] };
             }
         }
 
         #[unsafe(method(insertBacktab:))]
         fn insert_backtab(&self, sender: Option<&AnyObject>) {
-            if !self.press(Key::BackTab) {
+            if !self.shift_code(Shift::Out) && !self.press(Key::BackTab) {
                 let _: () = unsafe { msg_send![super(self), insertBacktab: sender] };
             }
         }
@@ -967,6 +968,14 @@ impl Editor {
     }
 
     fn press(&self, key: Key) -> bool {
+        if matches!(key, Key::Enter | Key::ShiftEnter)
+            && self.selectedRange().length > 0
+            && self.edit_selection(|block, text, selection, newline| {
+                keys::break_code(block, text, &selection, newline)
+            })
+        {
+            return true;
+        }
         let mut is_replacing = false;
         if matches!(
             key,
@@ -1114,7 +1123,35 @@ impl Editor {
         edit.map(|edit| self.apply_edit(edit)).is_some()
     }
 
+    fn shift_code(&self, direction: Shift) -> bool {
+        self.restyle_changes();
+        if !self.isEditable() || self.hasMarkedText() {
+            return false;
+        }
+        let selection = self.selectedRange();
+        let text = self.text(NSRange::new(0, self.string().length()));
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let range = selection.location..selection.end();
+        let shifted = indent::shift(&self.ivars().state.borrow().blocks, &text, &range, direction);
+        let Some((edit, selection)) = shifted else {
+            return false;
+        };
+        let is_caret = selection.is_empty();
+        self.replace(edit);
+        self.setSelectedRange(selection.into());
+        if is_caret {
+            self.scrollRangeToVisible(self.selectedRange());
+        }
+        true
+    }
+
     fn apply_edit(&self, edit: Edit) {
+        let caret = edit.caret;
+        self.replace(edit);
+        self.scrollRangeToVisible(NSRange::new(caret, 0));
+    }
+
+    fn replace(&self, edit: Edit) {
         let Edit { range, text, caret } = edit;
         let range = NSRange::from(range);
         let selection = self.selectedRange();
@@ -1128,7 +1165,6 @@ impl Editor {
             self.breakUndoCoalescing();
         }
         self.setSelectedRange(NSRange::new(caret, 0));
-        self.scrollRangeToVisible(NSRange::new(caret, 0));
     }
 
     fn update_pointer(&self, event: &NSEvent) -> bool {

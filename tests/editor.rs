@@ -105,6 +105,7 @@ fn main() {
     check_hints(&window, &editor);
     check_wide_table_drags(&window, &editor);
     check_below_table(&window, &editor);
+    check_code_indent(&window, &editor);
     check_copied_cells(&window, &editor);
     check_keyboard_selection(&window, &editor);
     check_quote_marks(&window, &editor);
@@ -1480,6 +1481,52 @@ fn check_copied_cells(window: &NSWindow, editor: &Editor) {
         carry(letters, target).contains("| Ко | y | z |"),
         "text of one cell is text"
     );
+}
+
+fn check_code_indent(window: &NSWindow, editor: &Editor) {
+    let run = |source: &str, selection: Range<usize>, commands: &[Sel]| {
+        edit(window, editor, source);
+        editor.setSelectedRange(selection.into());
+        for command in commands {
+            unsafe { NSTextInputClient::doCommandBySelector(&**editor, *command) };
+        }
+        editor.source()
+    };
+    let (tab, back, enter) = (sel!(insertTab:), sel!(insertBacktab:), sel!(insertNewline:));
+    let code = "```rust\nfn main() {\n  let a = 1;\n}\n```\n";
+    let end = code.find(";").unwrap() + 1;
+    assert_eq!(
+        run(code, end..end, &[enter]),
+        code.replace(";", ";\n  "),
+        "Enter keeps the indent"
+    );
+    assert_eq!(run(code, end..end, &[enter, tab]), code.replace(";", ";\n    "));
+    assert_eq!(
+        run(code, end..end, &[enter, tab, back, back]),
+        code.replace(";", ";\n")
+    );
+    editor.undoManager().unwrap().undo();
+    assert_eq!(editor.source(), code, "undo brings the code back");
+    let lines = code.find("fn").unwrap()..end;
+    let shifted = code.replace("fn main", "  fn main").replace("  let", "    let");
+    assert_eq!(run(code, lines.clone(), &[tab]), shifted);
+    assert_eq!(
+        run(code, lines, &[tab, back]),
+        code,
+        "both directions keep the selection"
+    );
+    let quoted = "> ```py\n>   abc\n> ```\n";
+    let middle = quoted.find('b').unwrap();
+    assert_eq!(
+        run(quoted, middle..middle + 1, &[enter]),
+        quoted.replace("abc", "a\n>   c")
+    );
+    let new = "```py\ndef f():";
+    assert_eq!(
+        run(new, new.len()..new.len(), &[enter, tab]),
+        format!("{new}\n    ")
+    );
+    assert_eq!(run("a\n", 1..1, &[tab]), "a\t\n", "outside code Tab is a tab");
 }
 
 fn check_below_table(window: &NSWindow, editor: &Editor) {
