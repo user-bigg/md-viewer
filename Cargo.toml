@@ -30,8 +30,10 @@ panic = "abort"
 strip = true
 
 [dependencies]
+block2 = "0.6.2"
 dispatch2 = "0.3.1"
 libc = "0.2.192"
+nucleo-matcher = "0.3.1"
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
 objc2-core-foundation = "0.3.2"
@@ -46,4 +48,8 @@ harness = false
 
 [[test]]
 name = "files"
+harness = false
+
+[[test]]
+name = "browser"
 harness = false

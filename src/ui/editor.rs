@@ -538,6 +538,22 @@ impl Editor {
         }
     }
 
+    pub fn reveal(&self, place: Range<usize>) {
+        let length = self.string().length();
+        let range = NSRange::new(
+            place.start.min(length),
+            place.len().min(length - place.start.min(length)),
+        );
+        self.setSelectedRange(range);
+        let height = self.visibleRect().size.height;
+        self.restore(&Anchor {
+            location: range.location as NSInteger,
+            offset: self.textContainerOrigin().y - (height / 3.0).round(),
+            image_height: None,
+        });
+        self.showFindIndicatorForRange(range);
+    }
+
     pub fn replace_all(&self, source: &str) {
         self.finish_input();
         let text = source.strip_prefix(BOM);
@@ -1086,7 +1102,7 @@ impl Editor {
                 Some(height) if inside > 0.0 => inset + inside * frame.size.height / height,
                 _ => anchor.offset.min(inset + frame.size.height),
             };
-            let top = frame.origin.y + offset;
+            let top = (frame.origin.y + offset).max(0.0);
             let bounds = clip.bounds();
             let is_in_place = (top - bounds.origin.y).abs() < 0.5;
             if is_in_place && attempt > 0 {

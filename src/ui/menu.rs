@@ -33,6 +33,16 @@ pub fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
             ("Select All", sel!(selectAll:), "a"),
         ],
     );
+    add_submenu(
+        &bar,
+        mtm,
+        "Go",
+        &[
+            ("Go to File…", sel!(goToFile:), "p"),
+            ("Search in All Files…", sel!(searchFiles:), "F"),
+            ("Files Sidebar", sel!(toggleFiles:), "b"),
+        ],
+    );
     bar
 }
 

@@ -20,8 +20,8 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 ## Threads
 
 - AppKit objects stay on the main thread.
-- Folder walks and searches run in the background. A new query cancels the previous one, so typing never waits for results.
-- File names are kept in memory. File contents are not indexed: an index costs memory, and scanning Markdown files is fast enough without one.
+- Folder walks and content searches run in the background. A new query cancels the previous one, so typing never waits for results. Matching names is fast enough for the main thread: about 1.5 ms for 10,000 files.
+- File names are kept in memory and read again when the sidebar or the palette opens, when the app becomes active and when the folder of the open file changes. File contents are not indexed: an index costs memory, and scanning Markdown files is fast enough without one.
 
 ## Files on disk
 

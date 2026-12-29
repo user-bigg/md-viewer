@@ -1,13 +1,15 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
     fs, io,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSWindow;
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::NSString;
 
 use super::editor::{Editor, Place};
 use crate::core::{
@@ -51,6 +53,8 @@ pub struct Files {
     watch: RefCell<Option<Watch>>,
     is_asking: Cell<bool>,
     on_disk_change: fn(),
+    on_change: OnceCell<Box<dyn Fn()>>,
+    recent: RefCell<Vec<PathBuf>>,
 }
 
 impl Files {
@@ -69,6 +73,8 @@ impl Files {
             watch: RefCell::default(),
             is_asking: Cell::new(false),
             on_disk_change,
+            on_change: OnceCell::new(),
+            recent: RefCell::default(),
         });
         let weak = Rc::downgrade(&files);
         files.editor.on_edited(move || {
@@ -83,6 +89,48 @@ impl Files {
             }
         });
         files
+    }
+
+    pub fn on_change(&self, call: impl Fn() + 'static) {
+        let _ = self.on_change.set(Box::new(call));
+    }
+
+    pub fn current_path(&self) -> Option<PathBuf> {
+        Some(self.documents.borrow()[self.current.get()?].path.clone())
+    }
+
+    pub fn recent_paths(&self) -> Vec<PathBuf> {
+        self.recent.borrow().clone()
+    }
+
+    pub fn edited_paths(&self) -> Vec<PathBuf> {
+        let is_current_edited = self.is_edited();
+        let documents = self.documents.borrow();
+        let edited = documents.iter().enumerate().filter(|(index, document)| {
+            if self.current.get() == Some(*index) {
+                is_current_edited
+            } else {
+                document.kept.as_ref().is_some_and(|kept| kept.text.is_some())
+            }
+        });
+        edited.map(|(_, document)| document.path.clone()).collect()
+    }
+
+    pub fn unsaved_texts(&self) -> HashMap<PathBuf, String> {
+        let current = self
+            .current_path()
+            .filter(|_| self.is_edited())
+            .map(|path| (path, self.editor.source()));
+        let documents = self.documents.borrow();
+        let kept = documents.iter().filter_map(|document| {
+            let text = document.kept.as_ref()?.text.clone()?;
+            Some((document.path.clone(), text))
+        });
+        kept.chain(current).collect()
+    }
+
+    pub fn reveal(&self, place: Range<usize>) {
+        self.editor.reveal(place);
     }
 
     pub fn has_document(&self) -> bool {
@@ -142,6 +190,12 @@ impl Files {
             index
         };
         self.current.set(Some(index));
+        {
+            let path = self.documents.borrow()[index].path.clone();
+            let mut recent = self.recent.borrow_mut();
+            recent.retain(|known| *known != path);
+            recent.insert(0, path);
+        }
         self.editor.load(&text, &folder_of(path));
         if let Some(place) = place {
             self.editor.go_to(&place);
@@ -186,10 +240,10 @@ impl Files {
         let title = if is_edited { format!("{name} •") } else { name };
         self.window.setTitle(&NSString::from_str(&title));
         self.window.setDocumentEdited(is_edited);
-        let url = path
-            .to_str()
-            .map(|path| NSURL::fileURLWithPath(&NSString::from_str(path)));
-        self.window.setRepresentedURL(url.as_deref());
+        drop(documents);
+        if let Some(call) = self.on_change.get() {
+            call();
+        }
     }
 
     fn watch_current(&self) {

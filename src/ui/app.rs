@@ -9,17 +9,19 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
-    NSBackingStoreType, NSModalResponseOK, NSOpenPanel, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSBackingStoreType, NSModalResponseOK, NSOpenPanel, NSView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 
-use super::{alerts::Alerts, editor::Editor, files::Files, menu};
+use super::{alerts::Alerts, browser::Browser, editor::Editor, files::Files, menu, palette::Mode};
 
 const DISK_CHECK_DELAY: f64 = 0.1;
 
 #[derive(Default)]
 struct Ivars {
     files: OnceCell<Rc<Files>>,
+    browser: OnceCell<Rc<Browser>>,
     is_closing: std::cell::Cell<bool>,
 }
 
@@ -66,6 +68,7 @@ define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
             self.files().check_disk();
+            self.browser().refresh_if_shown();
         }
     }
 
@@ -89,9 +92,25 @@ define_class!(
             self.files().save();
         }
 
+        #[unsafe(method(goToFile:))]
+        fn go_to_file(&self, _sender: Option<&AnyObject>) {
+            self.browser().open_palette(Mode::Names);
+        }
+
+        #[unsafe(method(searchFiles:))]
+        fn search_files(&self, _sender: Option<&AnyObject>) {
+            self.browser().open_palette(Mode::Contents);
+        }
+
+        #[unsafe(method(toggleFiles:))]
+        fn toggle_files(&self, _sender: Option<&AnyObject>) {
+            self.browser().toggle_sidebar();
+        }
+
         #[unsafe(method(checkDisk))]
         fn check_disk(&self) {
             self.files().check_disk();
+            self.browser().refresh_if_shown();
         }
 
         #[unsafe(method(checkDiskSoon))]
@@ -123,6 +142,13 @@ impl AppDelegate {
             .files
             .get()
             .expect("files are set before the app runs")
+    }
+
+    fn browser(&self) -> &Browser {
+        self.ivars()
+            .browser
+            .get()
+            .expect("the browser is set before the app runs")
     }
 
     fn choose_file(&self) -> bool {
@@ -165,9 +191,12 @@ pub fn run(path: Option<&Path>) -> bool {
     window.setTitle(ns_string!("MD Viewer"));
     let editor = Editor::new(mtm, frame);
     let scroll = editor.in_scroll_view(mtm, frame);
-    window.setContentView(Some(&scroll));
+
     let files = Files::new(window.clone(), editor, Box::new(Alerts(mtm)), disk_changed);
+    let page: Retained<NSView> = scroll.clone().into_super();
+    let browser = Browser::new(mtm, window.clone(), page, files.clone(), frame);
     let _ = delegate.ivars().files.set(files.clone());
+    let _ = delegate.ivars().browser.set(browser);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     if path.is_some_and(|path| !files.open(path)) {

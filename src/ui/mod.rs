@@ -1,11 +1,16 @@
 pub mod alerts;
 pub mod app;
+mod background;
+pub mod browser;
+mod colors;
 pub mod editor;
 pub mod files;
 mod fragment;
 mod images;
 mod menu;
+pub mod palette;
 mod scroll;
+pub mod sidebar;
 mod styler;
 mod tables;
 mod theme;

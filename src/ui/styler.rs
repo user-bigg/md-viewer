@@ -10,6 +10,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString};
 
 use super::{
+    colors,
     fragment::{
         Decoration, Details, decoration_key, inline_code_key, link_key, special_key, special_label,
         special_width,
@@ -169,12 +170,12 @@ fn style_attributes(style: Style) -> Retained<Attributes> {
     let color = match style.visibility {
         Visibility::Hidden => NSColor::clearColor(),
         Visibility::Pale => NSColor::tertiaryLabelColor(),
-        Visibility::Normal if style.link => NSColor::linkColor(),
+        Visibility::Normal if style.link => colors::link(),
         Visibility::Normal if matches!(style.face, Face::Heading(5..)) => NSColor::secondaryLabelColor(),
         Visibility::Normal => NSColor::labelColor(),
     };
     let one = NSNumber::new_isize(1);
-    let underline = NSColor::linkColor().colorWithAlphaComponent(theme::LINK_LINE_ALPHA);
+    let underline = colors::link().colorWithAlphaComponent(theme::LINK_LINE_ALPHA);
     let padding = NSNumber::new_f64(theme::INLINE_CODE_PADDING);
     let special = style.special.map(|ch| {
         let label = special_label(ch);

@@ -60,15 +60,18 @@ The line at the top edge stays in place while the window changes size, and retur
 - Links have a thin line under the text, at 40 % of the link color, with gaps around descenders. The line marks a link without relying on color alone and stays quieter than the text. It is always there: nothing changes on hover except the pointer.
 - Only `http`, `https` and `mailto` links open. A document must not start apps or open local files with a click.
 - Images fit the column, up to 420 pt high. One click on an image does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. A missing or remote image shows its description; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Images on network volumes and files not downloaded from iCloud count as remote.
-- Colors come from the system and follow its appearance. The accent is only for links and checked boxes.
-- Motion: sidebar and palette only, up to 150 ms, respects Reduce Motion.
+- Colors come from the system and follow its appearance. The one exception is the link color on dark: the system blue is too saturated there, so it is lighter and softer. The accent is only for links and checked boxes.
+- No animations: the sidebar and the palette appear at once.
 
 ## Files
 
 - One window. The sidebar and the palette switch files inside it.
-- The sidebar is closed by default. `⌘B` toggles it.
-- The sidebar root is the folder of the opened file. It lists `.md` and `.markdown` files and the folders that contain them. With no such files it stays empty.
-- The palette lists recent files until you type, then fuzzy-matches names. Content search uses the same palette and opens the file at the match.
+- The sidebar is closed by default. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
+- The root is the folder of the first opened file. Opening a file outside it changes the root. It lists `.md` and `.markdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
+- Hidden files, `node_modules` and build caches are left out. Of the home folder and anything above it, only the top level is listed: walking it would take long and bring up permission requests.
+- The palette lists recent files first until you type, then fuzzy-matches names. Content search uses the same palette and opens the file at the match. Both also see unsaved text.
+- A capital letter in the query makes content search match case.
+- The selected row is gray, not the accent color, so the list stays quieter than the page.
 
 ## Shortcuts
 
@@ -76,7 +79,7 @@ Keep this list short. A new shortcut needs a strong reason.
 
 | Keys | Action |
 |---|---|
-| `⌘O` | open a file or folder |
+| `⌘O` | open a file |
 | `⌘P` | go to file |
 | `⇧⌘F` | search in all files |
 | `⌘F` | find in document |
