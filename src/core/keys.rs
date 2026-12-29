@@ -475,6 +475,7 @@ mod tests {
             Key::ShiftEnter,
             &[
                 ("a|", "a  \n|"),
+                ("a  |", "a  \n|"),
                 ("- a|", "- a  \n  |"),
                 ("- [ ] a|", "- [ ] a  \n  |"),
                 ("10. a|", "10. a  \n    |"),
@@ -666,6 +667,7 @@ mod tests {
             pasted(3, " two\nlines\n"),
             "| atwo lines^ | b |\n|---|---|\n| c | d |"
         );
+        assert_eq!(pasted(23, "1|2\n3"), "| a | b |\n|---|---|\n| c1\\|2 3^ | d |");
         assert_eq!(
             pasted(23, "| h | i |\n|---|:-:|\n| x | y |"),
             "| a | b |\n|---|---|\n| c | d |\n| h | i |\n| x | y^ |",

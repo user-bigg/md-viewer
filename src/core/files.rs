@@ -217,6 +217,28 @@ mod tests {
     }
 
     #[test]
+    fn replaces_the_file_at_once_and_keeps_its_tags() {
+        let folder = folder("atomic");
+        let path = folder.join("a.md");
+        fs::write(&path, "old text").unwrap();
+        let xattr = |arguments: &[&str]| {
+            let command = process::Command::new("/usr/bin/xattr")
+                .args(arguments)
+                .arg(&path)
+                .output();
+            String::from_utf8(command.unwrap().stdout).unwrap()
+        };
+        xattr(&["-w", "com.example.tag", "red"]);
+        let mut reader = File::open(&path).unwrap();
+        write(&path, "new").unwrap();
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen).unwrap();
+        assert_eq!(seen, "old text", "a program reading the file sees it whole");
+        assert_eq!(xattr(&["-p", "com.example.tag"]).trim(), "red");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn saves_under_the_longest_name() {
         let folder = folder("long");
         let path = folder.join(format!("{}.md", "я".repeat(120)));

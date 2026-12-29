@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::{AtomicUsize, Ordering},
@@ -161,7 +162,12 @@ fn main() {
     replaced_file(&Desk::new(mtm, "replaced"));
     change_during_composition(&Desk::new(mtm, "composition"));
     missing_choice(&Desk::new(mtm, "missing"));
+    failed_save(&Desk::new(mtm, "failed"));
+    undo_after_reload(&Desk::new(mtm, "undo"));
+    byte_order_mark(&Desk::new(mtm, "mark"));
+    changes_in_other_files(&Desk::new(mtm, "other"));
     closing(&Desk::new(mtm, "closing"));
+    closing_during_composition(&Desk::new(mtm, "input"));
     links_and_errors(&Desk::new(mtm, "links"));
     println!("files test passed");
 }
@@ -399,6 +405,78 @@ fn missing_choice(desk: &Desk) {
     std::os::unix::fs::symlink("nowhere.md", &link).unwrap();
     assert!(!desk.files.open(&link), "it could not be saved");
     desk.answers.take();
+}
+
+fn failed_save(desk: &Desk) {
+    let path = desk.file("a.md", "old");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    desk.files.open(&path);
+    desk.type_at(0, "!");
+    assert!(!desk.files.save());
+    assert!(desk.answers.take()[0].contains("Cannot save"));
+    assert_eq!(desk.title(), "a.md •");
+    desk.answers.unsaved.set(Some(Unsaved::Save));
+    assert!(!desk.files.may_close(), "unsaved text keeps the window open");
+    assert_eq!(desk.editor.source(), "!old");
+}
+
+fn undo_after_reload(desk: &Desk) {
+    let path = desk.file("a.md", "one two three");
+    desk.files.open(&path);
+    desk.type_at(0, "!");
+    assert!(desk.files.save());
+    let undo = desk.editor.undoManager().unwrap();
+    undo.undo();
+    assert_eq!(desk.title(), "a.md •");
+    undo.redo();
+    assert_eq!(desk.title(), "a.md");
+
+    desk.type_at(4, "mine ");
+    desk.answers.reload.set(true);
+    fs::write(&path, "X").unwrap();
+    desk.files.check_disk();
+    undo.undo();
+    assert_eq!(
+        desk.editor.source(),
+        "X",
+        "old edits do not apply to the new text"
+    );
+}
+
+fn byte_order_mark(desk: &Desk) {
+    let path = desk.file("a.md", "\u{feff}one");
+    desk.files.open(&path);
+    fs::write(&path, "two").unwrap();
+    desk.files.check_disk();
+    assert_eq!(desk.editor.source(), "two");
+    fs::write(&path, "\u{feff}three").unwrap();
+    desk.files.check_disk();
+    assert!(desk.files.save());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "\u{feff}three");
+}
+
+fn changes_in_other_files(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "a"), desk.file("b.md", "b"));
+    desk.files.open(&a);
+    desk.type_at(0, "!");
+    desk.files.open(&b);
+    fs::write(&a, "theirs").unwrap();
+    desk.answers.unsaved.set(Some(Unsaved::Save));
+    assert!(!desk.files.may_close());
+    assert_eq!(desk.answers.take(), ["unsaved a.md", "overwrite a.md"]);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "theirs");
+    desk.files.open(&a);
+    assert_eq!(desk.answers.take(), ["reload a.md"]);
+    assert_eq!(desk.editor.source(), "!a");
+}
+
+fn closing_during_composition(desk: &Desk) {
+    let path = desk.file("a.md", "old");
+    desk.files.open(&path);
+    desk.compose("に");
+    desk.answers.unsaved.set(Some(Unsaved::Save));
+    assert!(desk.files.may_close());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "にold");
 }
 
 fn closing(desk: &Desk) {

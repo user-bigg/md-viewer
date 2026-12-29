@@ -72,6 +72,7 @@ mod tests {
             ["U+200B", "U+202E", "U+FEFF"]
         );
         assert_eq!(labels("a\u{200D}b\u{E0041}"), ["U+200D", "U+E0041"]);
+        assert_eq!(labels("a\u{2066}b\u{2069}"), ["U+2066", "U+2069"]);
         assert_eq!(find("👋\0"), [(2..3, '\0')]);
     }
 

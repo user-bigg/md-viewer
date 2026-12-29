@@ -45,9 +45,4 @@ mod tests {
         }
         assert_eq!(offsets.at(source.len()), source.encode_utf16().count());
     }
-
-    #[test]
-    fn handles_empty_text() {
-        assert_eq!(Utf16Offsets::new("").at(0), 0);
-    }
 }

@@ -302,15 +302,4 @@ mod tests {
         assert!(search("привет", &HashMap::new()).is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
-
-    #[test]
-    fn ten_thousand_names_are_fast() {
-        let all: Vec<String> = (0..10_000)
-            .map(|index| format!("project/{}/some folder/document number {index}.md", index % 97))
-            .collect();
-        let started = std::time::Instant::now();
-        let result = names(&all, "doc 777", "doc 777", &[]);
-        println!("10000 names: {:?}", started.elapsed());
-        assert!(result[0].file.contains("777"));
-    }
 }

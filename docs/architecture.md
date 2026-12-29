@@ -47,4 +47,4 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 | App size | 5 MB |
 | Palette response with 10,000 files | 16 ms |
 
-These are limits to measure against in release builds, not measured results.
+These are limits to measure against in release builds, not measured results. `cargo run --release --example bench` measures typing and opening. Timing stays out of the tests, where a busy computer would fail them.

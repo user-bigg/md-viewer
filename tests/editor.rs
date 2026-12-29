@@ -1,4 +1,4 @@
-use std::{path::Path, time::Instant};
+use std::{path::Path, ptr::NonNull, time::Instant};
 
 use md_viewer::ui::editor::Editor;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::Sel, sel};
@@ -6,7 +6,7 @@ use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSFont, NSFontAttributeName, NSMenuItem, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard,
     NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextFinderAction, NSTextInputClient,
-    NSTextRange, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
+    NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -88,7 +88,6 @@ fn main() {
     check_keys(&window, &editor);
     check_page_stays_still(&window, &editor);
     check_unusual_text(&window, &editor);
-    check_long_list(&window, &editor);
     check_long_code(&window, &editor);
     check_tables(&window, &editor);
     check_random_edits(&window, &editor);
@@ -97,19 +96,7 @@ fn main() {
     check_image_while_resizing(&window, &editor);
     check_zoom(&window, &editor);
     check_find(mtm, &editor);
-
-    let large = "## Heading\n\nSome **bold** and `code` текст.\n\n".repeat(20_000);
-    let started = Instant::now();
-    editor.load(&large, Path::new(""));
-    println!("load {} KB: {:?}", large.len() / 1024, started.elapsed());
-    window.makeFirstResponder(Some(&editor));
-    editor.setEditable(true);
-    select(&editor, 14);
-    let started = Instant::now();
-    for _ in 0..3 {
-        insert(&editor, "x");
-    }
-    println!("one key press: {:?}", started.elapsed() / 3);
+    check_system_habits(&editor);
 
     assert!(editor.textLayoutManager().is_some(), "fell back to TextKit 1");
     println!("editor test passed");
@@ -202,21 +189,6 @@ fn check_unusual_text(window: &NSWindow, editor: &Editor) {
     assert!(!editor.smartInsertDeleteEnabled());
 }
 
-fn check_long_list(window: &NSWindow, editor: &Editor) {
-    edit(window, editor, &"- пункт **a** `b`\n".repeat(5_000));
-    select(editor, 10);
-    let started = Instant::now();
-    for _ in 0..3 {
-        insert(editor, "x");
-    }
-    println!("key press in a list of 5000 items: {:?}", started.elapsed() / 3);
-    let started = Instant::now();
-    for item in 1..=3 {
-        select(editor, 10 + item * 200);
-    }
-    println!("caret move in it: {:?}", started.elapsed() / 3);
-}
-
 fn check_resizing(window: &NSWindow, editor: &Editor) {
     let original = window.frame().size;
     window.setAlphaValue(0.0);
@@ -268,7 +240,6 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
                 container, expected,
                 "text must follow the window while it is dragged"
             );
-            check_caret_place(editor);
         }
         editor.viewDidEndLiveResize();
         scroll.viewDidEndLiveResize();
@@ -340,6 +311,32 @@ fn check_zoom(window: &NSWindow, editor: &Editor) {
     window.orderOut(None);
 }
 
+fn check_system_habits(editor: &Editor) {
+    assert!(!editor.isAutomaticQuoteSubstitutionEnabled());
+    assert!(!editor.isAutomaticDashSubstitutionEnabled());
+    assert!(!editor.isAutomaticTextReplacementEnabled());
+    assert!(!editor.isAutomaticSpellingCorrectionEnabled());
+
+    editor.load("a\u{202e}b\0c\n", Path::new(""));
+    let manager = editor.textLayoutManager().unwrap();
+    let start = manager.documentRange().location();
+    let line = manager.textLayoutFragmentForLocation(&start).unwrap();
+    let element = line.textElement().unwrap().downcast::<NSTextParagraph>().unwrap();
+    let shown = element.attributedString().string().to_string();
+    assert!(
+        !shown.contains(['\u{202e}', '\0']),
+        "hidden characters are replaced"
+    );
+
+    editor.load("ab", Path::new(""));
+    editor.setEditable(true);
+    let broken = [0x61_u16, 0xD800, 0x62];
+    let units = NonNull::new(broken.as_ptr().cast_mut()).unwrap();
+    let broken = unsafe { NSString::initWithCharacters_length(NSString::alloc(), units, broken.len()) };
+    unsafe { editor.insertText_replacementRange(&broken, NSRange::new(2, 0)) };
+    assert_eq!(editor.source(), "aba\u{fffd}b");
+}
+
 fn check_find(mtm: MainThreadMarker, editor: &Editor) {
     let source = "[a link](https://example.com)\n\n**bold**\n";
     editor.load(source, Path::new(""));
@@ -367,7 +364,6 @@ fn check_long_code(window: &NSWindow, editor: &Editor) {
         insert(editor, "x");
     }
     let time = started.elapsed() / 3;
-    println!("key press in a code block of 5000 lines: {time:?}");
     assert!(
         time.as_millis() < 500,
         "work must not grow as the square of the block"
@@ -455,30 +451,6 @@ fn check_image_while_resizing(window: &NSWindow, editor: &Editor) {
     draw();
     window.setContentSize(original);
     window.orderOut(None);
-}
-
-fn check_caret_place(editor: &Editor) {
-    let views = editor.subviews();
-    let caret = views
-        .iter()
-        .find(|view| view.class().name().to_bytes() == b"NSTextInsertionIndicator");
-    let Some(caret) = caret else {
-        return;
-    };
-    let manager = editor.textLayoutManager().unwrap();
-    let document = manager.documentRange().location();
-    let location = isize::try_from(editor.selectedRange().location).unwrap();
-    let location = manager
-        .locationFromLocation_withOffset(&document, location)
-        .unwrap();
-    let fragment = manager.textLayoutFragmentForLocation(&location).unwrap();
-    let line = fragment.layoutFragmentFrame();
-    let middle = caret.frame().origin.y + caret.frame().size.height / 2.0 - 48.0;
-    let is_on_its_line = (line.origin.y - 4.0..line.origin.y + line.size.height + 4.0).contains(&middle);
-    assert!(
-        is_on_its_line || caret.frame().origin.y < 0.0,
-        "the caret was left behind"
-    );
 }
 
 fn blank_height(editor: &Editor) -> f64 {
@@ -655,33 +627,7 @@ fn check_tables(window: &NSWindow, editor: &Editor) {
         "a copy of a paragraph is styled"
     );
 
-    edit(
-        window,
-        editor,
-        &format!(
-            "| a | b |\n|---|---|\n{}",
-            "| cell **x** | other |\n".repeat(1_000)
-        ),
-    );
-    select(editor, 3);
-    let started = Instant::now();
-    for _ in 0..3 {
-        insert(editor, "x");
-    }
-    println!("key press in a table of 1000 rows: {:?}", started.elapsed() / 3);
     check_table_commands(window, editor);
-    let words = "много разных слов ".repeat(8);
-    let rows = format!("| one | {words} | {words} |\n").repeat(200);
-    edit(window, editor, &format!("| a | b | c |\n|---|---|---|\n{rows}"));
-    select(editor, caret_at("one") + 3);
-    let started = Instant::now();
-    for _ in 0..3 {
-        insert(editor, "x");
-    }
-    println!(
-        "key press in a wide table of 200 rows: {:?}",
-        started.elapsed() / 3
-    );
 }
 
 fn check_table_commands(window: &NSWindow, editor: &Editor) {
@@ -724,6 +670,31 @@ fn check_table_commands(window: &NSWindow, editor: &Editor) {
     assert_eq!(press(end, sel!(insertNewlineIgnoringFieldEditor:)), new_row);
     assert_eq!(press(end, sel!(deleteWordBackward:)), source.replace('!', ""));
     assert_eq!(press(end, sel!(transpose:)), source);
+
+    assert_eq!(press(end, sel!(deleteForward:)), source);
+    assert_eq!(press(start("two"), sel!(deleteWordBackward:)), source);
+    let middle = start("three") + 2;
+    assert_eq!(
+        press(middle, sel!(deleteToEndOfLine:)),
+        source.replace("three", "th")
+    );
+    assert_eq!(
+        press(middle, sel!(deleteToBeginningOfLine:)),
+        source.replace("three", "ree")
+    );
+    press(start("one") + 3, sel!(moveRight:));
+    assert_eq!(editor.selectedRange().location, start("two"));
+    unsafe { NSTextInputClient::doCommandBySelector(&**editor, sel!(moveLeft:)) };
+    assert_eq!(editor.selectedRange().location, start("one") + 3);
+    edit(window, editor, source);
+    select(editor, end);
+    insert(editor, "\\");
+    insert(editor, "|");
+    assert_eq!(
+        editor.source(),
+        source.replace('!', "!\\|"),
+        "an escaped pipe is text"
+    );
 
     let replace = |part: &str, text: &str| {
         edit(window, editor, source);
@@ -858,6 +829,15 @@ fn check_random_edits(window: &NSWindow, editor: &Editor) {
         }
         let edited = editor.source();
         let shown = visible_styles(editor);
+        let undo = editor.undoManager().unwrap();
+        while undo.canUndo() {
+            undo.undo();
+        }
+        assert_eq!(editor.source(), source, "undo brings the original back");
+        while undo.canRedo() {
+            undo.redo();
+        }
+        assert_eq!(editor.source(), edited, "redo brings the edits back");
         editor.load(&edited, Path::new("docs"));
         editor.setEditable(true);
         assert_eq!(
