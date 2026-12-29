@@ -1,0 +1,9 @@
+[package]
+name = "strip-comments"
+description = "Removes comments from Rust source files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

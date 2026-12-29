@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+
+max=60
+types='feat|fix|refactor|perf|test|docs|chore'
+scopes='view|editor|sidebar|palette|search|core'
+pattern="^($types)(\(($scopes)\))?: [^ ].*$"
+
+fail() {
+    echo "commit-msg: $1" >&2
+    echo "Expected: type(scope): summary, for example feat(view): hide inline markers" >&2
+    exit 1
+}
+
+message=$(sed '/^# -* >8 -*$/,$d' "$1" | sed '/^#/d' | sed '/^[[:space:]]*$/d')
+
+if grep -qi '^co-authored-by:' <<<"$message"; then
+    fail "co-author lines are not allowed"
+fi
+[ "$(wc -l <<<"$message")" -eq 1 ] || fail "use a single line without a body"
+[[ $message =~ $pattern ]] || fail "wrong format, type or scope"
+[ ${#message} -le $max ] || fail "${#message} characters, the limit is $max"
+if LC_ALL=C grep -q '[^ -~]' <<<"$message"; then
+    fail "write the message in English"
+fi

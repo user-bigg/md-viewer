@@ -1,0 +1,40 @@
+[workspace]
+members = ["tools/strip-comments"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.lints.clippy]
+missing_safety_doc = "allow"
+
+[package]
+name = "md-viewer"
+description = "Fast, minimal Markdown viewer and editor for macOS"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mdv"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[[test]]
+name = "editor"
+harness = false
