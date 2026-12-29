@@ -14,11 +14,11 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType,
     NSPasteboard, NSPasteboardTypeString, NSScrollView, NSSelectionAffinity, NSTextContentManagerDelegate,
-    NSTextContentStorage, NSTextContentStorageDelegate, NSTextDelegate, NSTextElement, NSTextInputClient,
-    NSTextInsertionIndicator, NSTextLayoutFragment, NSTextLayoutManager, NSTextLayoutManagerDelegate,
-    NSTextLocation, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTextStorage,
-    NSTextStorageDelegate, NSTextStorageEditActions, NSTextStorageObserving, NSTextView, NSTextViewDelegate,
-    NSTextViewportLayoutController, NSWorkspace,
+    NSTextContentStorage, NSTextContentStorageDelegate, NSTextDelegate, NSTextElement, NSTextFinderAction,
+    NSTextInputClient, NSTextInsertionIndicator, NSTextLayoutFragment, NSTextLayoutManager,
+    NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextRange, NSTextSelectionDataSource,
+    NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions, NSTextStorageObserving, NSTextView,
+    NSTextViewDelegate, NSTextViewportLayoutController, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString,
@@ -26,6 +26,7 @@ use objc2_foundation::{
 };
 
 use super::{
+    finder::Finder,
     fragment::{self, Decoration, Fragment},
     scroll::Scroll,
     styler::{self, Styler},
@@ -56,6 +57,7 @@ pub struct Ivars {
     text_mark: Cell<u64>,
     on_edited: OnceCell<Box<dyn Fn()>>,
     on_link: OnceCell<LinkHandler>,
+    finder: OnceCell<Retained<Finder>>,
 }
 
 #[derive(Default)]
@@ -266,15 +268,13 @@ define_class!(
                 || unsafe { msg_send![super(self), readSelectionFromPasteboard: pasteboard, type: kind] }
         }
 
-        #[unsafe(method(scrollRangeToVisible:))]
-        fn scroll_range_to_visible(&self, range: NSRange) {
-            let is_searching = self
-                .enclosingScrollView()
-                .is_some_and(|scroll| unsafe { msg_send![&*scroll, isFindBarVisible] });
-            if is_searching && range.length > 0 {
-                self.move_caret(Some(range.location));
-            }
-            let _: () = unsafe { msg_send![super(self), scrollRangeToVisible: range] };
+        #[unsafe(method(performTextFinderAction:))]
+        fn perform_finder_action(&self, sender: Option<&AnyObject>) {
+            let (Some(finder), Some(sender)) = (self.finder(), sender) else {
+                return;
+            };
+            let tag: NSInteger = unsafe { msg_send![sender, tag] };
+            finder.perform(NSTextFinderAction(tag));
         }
 
         #[unsafe(method(insertTab:))]
@@ -423,6 +423,9 @@ define_class!(
         ) {
             if mask.contains(NSTextStorageEditActions::EditedCharacters) {
                 self.ivars().stale.set(true);
+                if let Some(finder) = self.finder() {
+                    finder.text_changes();
+                }
                 let changed = &self.ivars().changed;
                 let moved = |place: usize| {
                     if place > range.location {
@@ -491,8 +494,6 @@ impl Editor {
         editor.setAutomaticTextReplacementEnabled(false);
         editor.setAutomaticSpellingCorrectionEnabled(false);
         editor.setSmartInsertDeleteEnabled(false);
-        editor.setUsesFindBar(true);
-        editor.setIncrementalSearchingEnabled(true);
         if let Some(container) = unsafe { editor.textContainer() } {
             container.setLineFragmentPadding(0.0);
             container.setWidthTracksTextView(false);
@@ -507,6 +508,7 @@ impl Editor {
             unsafe { content.setDelegate(Some(ProtocolObject::from_ref(&*editor))) };
         }
         editor.setDelegate(Some(ProtocolObject::from_ref(&*editor)));
+        let _ = editor.ivars().finder.set(Finder::new(mtm, &editor));
         editor.setFrame(frame);
         let center = NSNotificationCenter::defaultCenter();
         for name in unsafe {
@@ -529,6 +531,9 @@ impl Editor {
         scroll.setMinMagnification(theme::ZOOMS[0]);
         scroll.setMaxMagnification(theme::ZOOMS[theme::ZOOMS.len() - 1]);
         scroll.setDocumentView(Some(self));
+        if let Some(finder) = self.finder() {
+            finder.set_container(&scroll);
+        }
         self.fit_width();
         scroll.into_super()
     }
@@ -601,6 +606,19 @@ impl Editor {
             top.location = top.location.min(length as NSInteger);
             self.restore(&top);
         }
+    }
+
+    pub fn finder(&self) -> Option<&Finder> {
+        self.ivars().finder.get().map(|finder| &**finder)
+    }
+
+    pub fn show_found(&self, range: NSRange) {
+        self.move_caret(Some(range.location));
+        self.scrollRangeToVisible(range);
+    }
+
+    pub fn redraw(&self) {
+        redraw_all(self);
     }
 
     pub fn reveal(&self, place: Range<usize>) {
@@ -1595,4 +1613,11 @@ fn shared_blocks(old: &[Block], new: &[Block]) -> (usize, usize) {
         .take_while(same)
         .count();
     (prefix, suffix)
+}
+
+fn redraw_all(view: &NSView) {
+    view.setNeedsDisplay(true);
+    for child in view.subviews() {
+        redraw_all(&child);
+    }
 }

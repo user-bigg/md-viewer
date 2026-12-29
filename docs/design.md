@@ -65,6 +65,7 @@ The line at the top edge stays in place while the window changes size, and retur
 - Only `http`, `https` and `mailto` links open. A document must not start apps or open local files with a click.
 - Images fit the column, up to 420 pt high. One click on an image does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. A missing or remote image shows its description; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Images on network volumes and files not downloaded from iCloud count as remote.
 - Colors come from the system and follow its appearance. The one exception is the link color on dark: the system blue is too saturated there, so it is lighter and softer. The accent is only for links and checked boxes.
+- Found text has a translucent yellow background with rounded corners, as tall as the letters. The current match is stronger than the rest. On dark it is a muted amber, so the text stays light. The page is never dimmed. An edit clears the highlight until the next search.
 - No animations: the sidebar and the palette appear at once.
 
 ## Files

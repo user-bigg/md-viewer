@@ -5,6 +5,7 @@ pub mod browser;
 mod colors;
 pub mod editor;
 pub mod files;
+mod finder;
 mod fragment;
 mod images;
 mod menu;

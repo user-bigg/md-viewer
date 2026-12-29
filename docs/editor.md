@@ -71,7 +71,11 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 
 ## Find
 
-The system find bar only selects the match, and a match can sit in hidden text: a link address, a marker or a drawn table cell. While the bar is open, the found place is treated like the caret, so its source shows. The bar scrolls to the match before selecting it, so do not compare it with the selection. `⌘G` must not move the focus out of the find field, or the next letter replaces the match in the document.
+- The find bar is the system one, but the editor owns its `NSTextFinder` instead of the one inside `NSTextView`. Only this way can the dimming of the page be turned off and the list of matches be read. The fragment draws the highlight.
+- A match can sit in hidden text: a link address, a marker or a drawn table cell. The current match is treated like the caret, so its source shows. The bar scrolls to a match before selecting it, so do not compare it with the selection.
+- Drawn table cells have no source positions. The found words are searched again in the text of the cell.
+- `⌘G` must not move the focus out of the find field, or the next letter replaces the match in the document.
+- The system gives matches only to an active app. Automated tests cannot see them; check highlighting in the running app.
 
 ## Hidden characters
 
