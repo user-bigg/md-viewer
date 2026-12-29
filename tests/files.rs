@@ -167,6 +167,7 @@ fn main() {
     byte_order_mark(&Desk::new(mtm, "mark"));
     changes_in_other_files(&Desk::new(mtm, "other"));
     closing(&Desk::new(mtm, "closing"));
+    switching_while_saving(&Desk::new(mtm, "saving2"));
     closing_during_composition(&Desk::new(mtm, "input"));
     links_and_errors(&Desk::new(mtm, "links"));
     println!("files test passed");
@@ -468,6 +469,20 @@ fn changes_in_other_files(desk: &Desk) {
     desk.files.open(&a);
     assert_eq!(desk.answers.take(), ["reload a.md"]);
     assert_eq!(desk.editor.source(), "!a");
+}
+
+fn switching_while_saving(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "a"), desk.file("b.md", "b"));
+    desk.files.open(&a);
+    desk.type_at(0, "!");
+    desk.answers.unsaved.set(Some(Unsaved::Save));
+    let files = desk.files.clone();
+    *desk.answers.meanwhile.borrow_mut() = Some(Box::new(move || {
+        files.open(&b);
+    }));
+    assert!(desk.files.may_close());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "!a");
+    assert!(desk.files.edited_paths().is_empty(), "saved text leaves no dot");
 }
 
 fn closing_during_composition(desk: &Desk) {

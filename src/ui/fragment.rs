@@ -1,25 +1,38 @@
-use std::{cell::OnceCell, ops::Range, ptr::null_mut, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    ops::Range,
+    ptr::{NonNull, null_mut},
+    rc::Rc,
+};
+
+use block2::RcBlock;
 
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, NSObject},
+    runtime::{AnyObject, Bool, NSObject},
 };
 use objc2_app_kit::{
     NSAttributedStringNSExtendedStringDrawing, NSBezierPath, NSColor, NSCompositingOperation, NSFont,
     NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
     NSImageSymbolConfiguration, NSLayoutManager, NSLineCapStyle, NSLineJoinStyle, NSStringDrawing,
-    NSStringDrawingOptions, NSTextContainer, NSTextElement, NSTextLayoutFragment, NSTextLineFragment,
-    NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTextStorage,
+    NSStringDrawingOptions, NSTextContainer, NSTextElement, NSTextLayoutFragment,
+    NSTextLayoutManagerSegmentOptions, NSTextLayoutManagerSegmentType, NSTextLineFragment, NSTextParagraph,
+    NSTextRange, NSTextSelectionDataSource, NSTextStorage,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSRange, NSString,
-    NSStringCompareOptions, ns_string,
+    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSRange, NSString, ns_string,
 };
 
-use super::{colors, editor::Editor, images::Picture, tables::DrawnRow, theme};
+use super::{
+    colors,
+    editor::Editor,
+    images::Picture,
+    tables::{DrawnRow, is_right_to_left},
+    theme,
+};
 use crate::core::{
     lines::{LineKind, MarkerKind, Nesting},
     specials,
@@ -197,13 +210,20 @@ impl Fragment {
         }
         let live = look.table.and_then(|table| table.live);
         let above = if live.is_some() { theme::TABLE_ABOVE } else { 0.0 };
-        let words = details.row.as_ref().map_or(Vec::new(), |_| self.found_words());
+        let found = details
+            .row
+            .as_ref()
+            .and_then(|_| self.matches())
+            .unwrap_or_default();
         let cells = details.row.iter().flat_map(|row| row.cells.iter().enumerate());
         for (_, cell) in cells.filter(|(column, _)| live.is_none_or(|live| live.column != *column)) {
             let mut bounds = cell.bounds;
             bounds.origin.x += left;
             bounds.origin.y += top - above + theme::TABLE_DRAWN_SHIFT;
-            draw_matches_in_cell(&cell.text, bounds, &words);
+            let drawn = found
+                .iter()
+                .filter_map(|(range, is_current)| Some((cell.drawn_range(range)?, *is_current)));
+            draw_matches_in_cell(&cell.text, bounds, &drawn.collect::<Vec<_>>());
             let options = NSStringDrawingOptions::UsesLineFragmentOrigin;
             cell.text.drawWithRect_options_context(bounds, options, None);
         }
@@ -309,23 +329,51 @@ impl Fragment {
         Some(matches)
     }
 
-    fn found_words(&self) -> Vec<Retained<NSString>> {
-        let (Some(text), Some(matches)) = (self.text(), self.matches()) else {
-            return Vec::new();
-        };
-        let mut words: Vec<Retained<NSString>> = matches
-            .into_iter()
-            .map(|(range, _)| text.string().substringWithRange(range.into()).lowercaseString())
-            .collect();
-        words.sort_by_key(|word| word.to_string());
-        words.dedup();
-        words
+    fn segments(&self, range: Range<usize>) -> Option<Vec<(f64, f64)>> {
+        let manager = self.textLayoutManager()?;
+        let start = self.rangeInElement().location();
+        let place = |offset: usize| manager.locationFromLocation_withOffset(&start, offset as isize);
+        let range = NSTextRange::initWithLocation_endLocation(
+            NSTextRange::alloc(),
+            &*place(range.start)?,
+            Some(&*place(range.end)?),
+        )?;
+        let segments = RefCell::new(Vec::new());
+        let collect = RcBlock::new(
+            |_: *mut NSTextRange, frame: CGRect, _: f64, _: NonNull<NSTextContainer>| {
+                segments.borrow_mut().push((frame.origin.x, frame.size.width));
+                Bool::YES
+            },
+        );
+        manager.enumerateTextSegmentsInRange_type_options_usingBlock(
+            &range,
+            NSTextLayoutManagerSegmentType::Standard,
+            NSTextLayoutManagerSegmentOptions::RangeNotRequired,
+            &collect,
+        );
+        drop(collect);
+        let left = self.layoutFragmentFrame().origin.x;
+        Some(
+            segments
+                .take()
+                .into_iter()
+                .map(|(x, width)| (x - left, width))
+                .collect(),
+        )
     }
 
     fn draw_matches(&self, point: CGPoint) {
         let (Some(text), Some(lines), Some(matches)) = (self.text(), self.lines(), self.matches()) else {
             return;
         };
+        if matches.is_empty() {
+            return;
+        }
+        let has_right_to_left = text
+            .string()
+            .to_string()
+            .encode_utf16()
+            .any(|unit| is_right_to_left(&unit));
         for (range, is_current) in matches {
             for line in &lines {
                 let whole = line.characterRange();
@@ -335,9 +383,20 @@ impl Fragment {
                 }
                 let from = line.locationForCharacterAtIndex(first as isize).x;
                 let width = line.locationForCharacterAtIndex(last as isize).x - from;
-                if width >= 1.0 {
-                    let x = point.x + line.typographicBounds().origin.x + from;
-                    draw_match(&text, first, x, width, baseline(&line, point), is_current);
+                let origin = line.typographicBounds().origin.x;
+                let parts = match has_right_to_left {
+                    true => self.segments(first..last).unwrap_or_default(),
+                    false => vec![(origin + from, width)],
+                };
+                for (x, width) in parts.into_iter().filter(|(_, width)| *width >= 1.0) {
+                    draw_match(
+                        &text,
+                        first,
+                        point.x + x,
+                        width,
+                        baseline(&line, point),
+                        is_current,
+                    );
                 }
             }
         }
@@ -464,8 +523,8 @@ fn draw_match(text: &NSAttributedString, index: usize, x: f64, width: f64, basel
     rounded(bounds, theme::MATCH_RADIUS).fill();
 }
 
-fn draw_matches_in_cell(text: &NSAttributedString, bounds: CGRect, words: &[Retained<NSString>]) {
-    if words.is_empty() {
+fn draw_matches_in_cell(text: &NSAttributedString, bounds: CGRect, found: &[(Range<usize>, bool)]) {
+    if found.is_empty() {
         return;
     }
     let storage = NSTextStorage::new();
@@ -476,31 +535,22 @@ fn draw_matches_in_cell(text: &NSAttributedString, bounds: CGRect, words: &[Reta
     container.setLineFragmentPadding(0.0);
     manager.addTextContainer(&container);
     storage.addLayoutManager(&manager);
-    let string = text.string();
-    for word in words {
-        let mut start = 0;
-        while start < string.length() {
-            let rest = NSRange::new(start, string.length() - start);
-            let options = NSStringCompareOptions::CaseInsensitiveSearch;
-            let found = string.rangeOfString_options_range(word, options, rest);
-            if found.length == 0 {
-                break;
-            }
-            start = found.end();
-            let glyphs =
-                unsafe { manager.glyphRangeForCharacterRange_actualCharacterRange(found, null_mut()) };
-            let mut glyph = glyphs.location;
-            while glyph < glyphs.end() {
-                let mut line = NSRange::new(0, 0);
-                let frame =
-                    unsafe { manager.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, &mut line) };
-                let part = NSRange::new(glyph, glyphs.end().min(line.end()).max(glyph + 1) - glyph);
-                let place = manager.boundingRectForGlyphRange_inTextContainer(part, &container);
-                let baseline = bounds.origin.y + frame.origin.y + manager.locationForGlyphAtIndex(glyph).y;
+    for (range, is_current) in found {
+        let glyphs = unsafe {
+            manager.glyphRangeForCharacterRange_actualCharacterRange(range.clone().into(), null_mut())
+        };
+        let mut glyph = glyphs.location;
+        while glyph < glyphs.end() {
+            let mut line = NSRange::new(0, 0);
+            let frame = unsafe { manager.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, &mut line) };
+            let part = NSRange::new(glyph, glyphs.end().min(line.end()).max(glyph + 1) - glyph);
+            let place = manager.boundingRectForGlyphRange_inTextContainer(part, &container);
+            let baseline = bounds.origin.y + frame.origin.y + manager.locationForGlyphAtIndex(glyph).y;
+            if place.size.width >= 1.0 {
                 let x = bounds.origin.x + place.origin.x;
-                draw_match(text, found.location, x, place.size.width, baseline, false);
-                glyph = part.end();
+                draw_match(text, range.start, x, place.size.width, baseline, *is_current);
             }
+            glyph = part.end();
         }
     }
 }

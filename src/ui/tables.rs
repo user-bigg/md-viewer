@@ -45,6 +45,22 @@ pub struct DrawnCell {
     pub text: Retained<NSAttributedString>,
     pub bounds: CGRect,
     pub caret: usize,
+    pieces: Vec<(Range<usize>, Range<usize>)>,
+}
+
+impl DrawnCell {
+    pub fn drawn_range(&self, source: &Range<usize>) -> Option<Range<usize>> {
+        let mut parts = self.pieces.iter().filter_map(|(from, to)| {
+            let (start, end) = (source.start.max(from.start), source.end.min(from.end));
+            let is_same = from.len() == to.len();
+            (start < end).then(|| match is_same {
+                true => to.start + start - from.start..to.start + end - from.start,
+                false => to.clone(),
+            })
+        });
+        let first = parts.next()?;
+        Some(first.start..parts.next_back().map_or(first.end, |last| last.end))
+    }
 }
 
 struct Grid {
@@ -247,7 +263,25 @@ impl Tables {
     }
 }
 
-fn is_right_to_left(unit: &u16) -> bool {
+fn places(start: usize, pieces: &Pieces) -> Vec<(Range<usize>, Range<usize>)> {
+    let (mut source, mut drawn) = (start, 0);
+    let place = |(style, text): &(Style, String)| {
+        let length = text.encode_utf16().count();
+        let shown = style
+            .special
+            .map_or(length, |ch| special_text(ch).encode_utf16().count());
+        let place = (source..source + length, drawn..drawn + shown);
+        (source, drawn) = (place.0.end, place.1.end);
+        place
+    };
+    pieces.iter().map(place).collect()
+}
+
+fn special_text(ch: char) -> String {
+    format!("⚠\u{FE0E}{}", specials::label(ch))
+}
+
+pub fn is_right_to_left(unit: &u16) -> bool {
     matches!(unit, 0x590..=0x8FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC)
 }
 
@@ -272,6 +306,7 @@ fn draw_row(styler: &Styler, row: &Row, cells: &[MeasuredCell], widths: &[f64]) 
                 CGSize::new(widths[column], cell_height),
             ),
             caret: range.end,
+            pieces: places(range.start, pieces),
         });
         x += widths[column] + theme::TABLE_GAP;
     }
@@ -330,7 +365,7 @@ fn attributed(styler: &Styler, pieces: &Pieces, for_drawing: bool) -> Retained<N
     let result = NSMutableAttributedString::new();
     for (style, text) in pieces {
         let (style, text) = match style.special {
-            Some(ch) if for_drawing => (Style::default(), format!("⚠\u{FE0E}{}", specials::label(ch))),
+            Some(ch) if for_drawing => (Style::default(), special_text(ch)),
             Some(ch) => (*style, PLACEHOLDER.repeat(ch.len_utf16())),
             None => (*style, text.clone()),
         };

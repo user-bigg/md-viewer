@@ -11,7 +11,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{NSScrollView, NSTextFinder, NSTextFinderAction, NSTextFinderClient, NSTextInputClient};
-use objc2_foundation::{NSArray, NSDictionary, NSRange, NSString, NSUInteger, NSValue, ns_string};
+use objc2_foundation::{NSArray, NSCopying, NSDictionary, NSRange, NSString, NSUInteger, NSValue, ns_string};
 
 use super::editor::Editor;
 
@@ -19,6 +19,7 @@ pub struct Ivars {
     editor: Weak<Editor>,
     finder: Retained<NSTextFinder>,
     matches: RefCell<Vec<NSRange>>,
+    text: RefCell<Option<Retained<NSString>>>,
     current: Cell<Option<NSRange>>,
     is_replacing: Cell<bool>,
     is_refresh_planned: Cell<bool>,
@@ -51,7 +52,9 @@ define_class!(
 
         #[unsafe(method_id(string))]
         fn string(&self) -> Retained<NSString> {
-            self.editor().map(|editor| editor.string()).unwrap_or_default()
+            let mut text = self.ivars().text.borrow_mut();
+            let copy = || self.editor().map(|editor| editor.string().copy()).unwrap_or_default();
+            text.get_or_insert_with(copy).clone()
         }
 
         #[unsafe(method(firstSelectedRange))]
@@ -72,6 +75,12 @@ define_class!(
             if let Some(editor) = self.editor() {
                 editor.setSelectedRanges(ranges);
             }
+        }
+
+        #[unsafe(method_id(visibleCharacterRanges))]
+        fn visible_ranges(&self) -> Retained<NSArray<NSValue>> {
+            let shown = self.editor().and_then(|editor| editor.shown_range());
+            NSArray::from_retained_slice(&shown.map(NSValue::new).into_iter().collect::<Vec<_>>())
         }
 
         #[unsafe(method(scrollRangeToVisible:))]
@@ -161,6 +170,7 @@ impl Finder {
             editor: Weak::new(editor),
             finder: finder.clone(),
             matches: RefCell::default(),
+            text: RefCell::default(),
             current: Cell::new(None),
             is_replacing: Cell::new(false),
             is_refresh_planned: Cell::new(false),
@@ -194,6 +204,7 @@ impl Finder {
         if !ivars.is_replacing.get() {
             ivars.finder.noteClientStringWillChange();
         }
+        ivars.text.take();
         ivars.matches.borrow_mut().clear();
         ivars.current.set(None);
     }

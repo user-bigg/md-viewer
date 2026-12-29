@@ -758,6 +758,42 @@ fn check_table_commands(window: &NSWindow, editor: &Editor) {
         insert(editor, text);
         editor.source()
     };
+    assert_eq!(replace("two", "\\"), source.replace("two", "\\"));
+    let words = "| a big cell | b |\n|---|---|\n";
+    edit(window, editor, words);
+    editor.setSelectedRange(NSRange::new(2, 1));
+    insert(editor, "\\");
+    assert_eq!(
+        editor.source(),
+        words.replace("a big", "\\ big"),
+        "only the selected text goes"
+    );
+    assert_eq!(
+        replace("| three | ! |", "x"),
+        source.replace("| three | ! |", "| x |  |")
+    );
+    edit(window, editor, source);
+    editor.setSelectedRange(NSRange::new(start("one"), "one | two".len()));
+    let nowhere = NSRange::new(NSNotFound as usize, 0);
+    unsafe {
+        let text = NSString::from_str("´");
+        editor.setMarkedText_selectedRange_replacementRange(&text, NSRange::new(1, 0), nowhere);
+    }
+    assert_eq!(editor.source(), source.replace("one | two", "´ | "));
+    editor.unmarkText();
+    let mixed = format!("text\n\n{source}\nafter\n");
+    edit(window, editor, &mixed);
+    let from = mixed.find("three").unwrap();
+    editor.setSelectedRange(NSRange::new(from, mixed.find("ter").unwrap() - from));
+    insert(editor, "x");
+    assert_eq!(
+        editor.source(),
+        mixed.replace("three | !", "x | ").replace("after", "ter")
+    );
+    editor.undoManager().unwrap().undo();
+    editor.undoManager().unwrap().undo();
+    assert_eq!(editor.source(), mixed);
+
     assert_eq!(replace("one | two", "x"), source.replace("one | two", "x | "));
     assert_eq!(
         replace("three", "|"),

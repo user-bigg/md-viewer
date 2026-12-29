@@ -83,6 +83,7 @@ impl Browser {
             if let Some(browser) = weak.upgrade() {
                 let path = browser.listing.borrow().root.join(file);
                 if !browser.files.open_existing(&path) {
+                    browser.sidebar.forget_selection();
                     browser.refresh();
                 }
                 browser.show_files();

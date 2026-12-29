@@ -399,7 +399,7 @@ impl Files {
                     if text.is_some_and(|text| !self.write(index, &text)) {
                         return false;
                     }
-                    if !is_current && let Some(kept) = &mut self.documents.borrow_mut()[index].kept {
+                    if let Some(kept) = &mut self.documents.borrow_mut()[index].kept {
                         kept.text = None;
                     }
                 }

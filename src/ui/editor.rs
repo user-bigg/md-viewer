@@ -243,9 +243,9 @@ define_class!(
 
         #[unsafe(method(cut:))]
         fn cut(&self, sender: Option<&AnyObject>) {
-            if self.selects_cells() {
+            if self.selects_cells(false) {
                 unsafe { self.copy(sender) };
-                self.clear_selected_cells();
+                self.clear_selected_cells(false);
             } else {
                 let _: () = unsafe { msg_send![super(self), cut: sender] };
             }
@@ -303,14 +303,9 @@ define_class!(
             let before = self.selectedRange();
             let is_typed = range == before || range.location == NSNotFound as usize;
             if is_typed {
-                self.clear_selected_cells();
+                self.clear_selected_cells(true);
             }
             self.settle_in_cell();
-            let range = if is_typed && !self.hasMarkedText() {
-                self.selectedRange()
-            } else {
-                range
-            };
             let key = text
                 .downcast_ref::<NSString>()
                 .filter(|text| text.length() == 1)
@@ -320,8 +315,24 @@ define_class!(
                     _ => None,
                 });
             if !key.is_some_and(|key| self.press(key)) {
+                let range = if is_typed && !self.hasMarkedText() {
+                    self.selectedRange()
+                } else {
+                    range
+                };
                 let _: () = unsafe { msg_send![super(self), insertText: text, replacementRange: range] };
             }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked_text(&self, text: &AnyObject, selected: NSRange, range: NSRange) {
+            if !self.hasMarkedText() && (range.location == NSNotFound as usize || range == self.selectedRange()) {
+                self.clear_selected_cells(true);
+                self.settle_in_cell();
+            }
+            let _: () = unsafe {
+                msg_send![super(self), setMarkedText: text, selectedRange: selected, replacementRange: range]
+            };
         }
 
         #[unsafe(method(doCommandBySelector:))]
@@ -333,7 +344,7 @@ define_class!(
                 return;
             }
             let key = match name.as_ref() {
-                name if name.starts_with("delete") && self.selects_cells() => Some(Key::Backspace),
+                name if name.starts_with("delete") && self.selects_cells(false) => Some(Key::Backspace),
                 "deleteToBeginningOfLine:" | "deleteToBeginningOfParagraph:" => Some(Key::ClearBefore),
                 "deleteToEndOfLine:" | "deleteToEndOfParagraph:" => Some(Key::ClearAfter),
                 "deleteWordBackward:" if self.is_at_cell_edge(Direction::Back) => Some(Key::Backspace),
@@ -802,28 +813,55 @@ impl Editor {
         true
     }
 
-    fn selects_cells(&self) -> bool {
+    fn selects_cells(&self, keeps_rows: bool) -> bool {
         self.restyle_changes();
         let selection = self.selectedRange();
         let rows = self.with_block(selection.location, |block, start| {
-            table_keys::selected_rows(&block.lines, &(start..start + selection.length))
+            table_keys::selected_rows(&block.lines, &(start..start + selection.length), keeps_rows)
         });
-        selection.length > 0 && self.isEditable() && !self.hasMarkedText() && rows.is_some()
+        let is_free = selection.length > 0 && self.isEditable() && !self.hasMarkedText();
+        is_free && (rows.is_some() || self.edit_across_tables().is_some())
     }
 
-    fn clear_selected_cells(&self) -> bool {
-        self.selects_cells()
-            && self.edit_selection(|block, text, selection, _| {
-                table_keys::clear_cells(&block.lines, text, selection)
+    fn edit_across_tables(&self) -> Option<Edit> {
+        let selection = self.selectedRange();
+        let state = self.ivars().state.try_borrow().ok()?;
+        let ends = [selection.location, selection.end()];
+        let touches_table = |&place: &usize| {
+            block_at(&state.blocks, place).is_some_and(|index| {
+                let block = &state.blocks[index];
+                table::row_at(&block.lines, place - block.start).is_some()
             })
+        };
+        if !ends.iter().any(touches_table) {
+            return None;
+        }
+        let text: Vec<u16> = self
+            .text(NSRange::new(0, selection.end()))
+            .encode_utf16()
+            .collect();
+        table_keys::clear_across(&state.blocks, &text, selection.location..selection.end())
+    }
+
+    fn clear_selected_cells(&self, keeps_rows: bool) -> bool {
+        if !self.selects_cells(keeps_rows) {
+            return false;
+        }
+        if let Some(edit) = self.edit_across_tables() {
+            self.apply_edit(edit);
+            return true;
+        }
+        self.edit_selection(|block, text, selection, _| {
+            table_keys::clear_cells(&block.lines, text, selection, keeps_rows)
+        })
     }
 
     fn drop_selection_in_cell(&self, is_kept: bool) {
-        if self.selects_cells() {
-            if is_kept {
-                self.setSelectedRange(NSRange::new(self.selectedRange().end(), 0));
+        if self.selects_cells(true) {
+            if is_kept && self.edit_across_tables().is_none() {
+                self.setSelectedRange(NSRange::new(self.selectedRange().end() - 1, 0));
             } else {
-                self.clear_selected_cells();
+                self.clear_selected_cells(true);
             }
             return;
         }
@@ -843,23 +881,31 @@ impl Editor {
     }
 
     fn press(&self, key: Key) -> bool {
+        let mut is_replacing = false;
         if matches!(
             key,
             Key::Backspace | Key::Delete | Key::ClearBefore | Key::ClearAfter
         ) {
-            if self.clear_selected_cells() {
+            if self.clear_selected_cells(false) {
                 return true;
             }
         } else {
-            self.drop_selection_in_cell(!matches!(key, Key::Pipe | Key::Backslash));
+            let is_kept = !matches!(key, Key::Pipe | Key::Backslash);
+            is_replacing = !is_kept && self.selectedRange().length > 0;
+            self.drop_selection_in_cell(is_kept);
         }
-        self.settle_in_cell();
+        if !is_replacing {
+            self.settle_in_cell();
+        }
         self.edit_block(|block, text, caret, newline| keys::edit(block, text, caret, key, newline))
     }
 
     pub fn paste_into_table(&self, pasted: &str) -> bool {
-        self.drop_selection_in_cell(false);
-        self.settle_in_cell();
+        if self.selectedRange().length > 0 {
+            self.drop_selection_in_cell(false);
+        } else {
+            self.settle_in_cell();
+        }
         self.edit_block(|block, text, caret, newline| keys::paste(block, text, caret, pasted, newline))
     }
 
@@ -948,14 +994,19 @@ impl Editor {
             let text: Vec<u16> = self.text(range).encode_utf16().collect();
             let caret = selection.location - block.start;
             let selected = caret..caret + selection.length;
-            change(block, &text, selected, state.newline).map(|edit| {
-                let range = NSRange::new(block.start + edit.range.start, edit.range.len());
-                (range, edit.text, block.start + edit.caret)
+            change(block, &text, selected, state.newline).map(|edit| Edit {
+                range: block.start + edit.range.start..block.start + edit.range.end,
+                text: edit.text,
+                caret: block.start + edit.caret,
             })
         };
-        let Some((range, text, caret)) = edit else {
-            return false;
-        };
+        edit.map(|edit| self.apply_edit(edit)).is_some()
+    }
+
+    fn apply_edit(&self, edit: Edit) {
+        let Edit { range, text, caret } = edit;
+        let range = NSRange::from(range);
+        let selection = self.selectedRange();
         if selection.length > 0 {
             self.setSelectedRange(NSRange::new(selection.location, 0));
         }
@@ -966,7 +1017,6 @@ impl Editor {
         }
         self.setSelectedRange(NSRange::new(caret, 0));
         self.scrollRangeToVisible(NSRange::new(caret, 0));
-        true
     }
 
     fn update_pointer(&self, event: &NSEvent) -> bool {
@@ -1257,6 +1307,22 @@ impl Editor {
             offset: top - frame.origin.y,
             image_height: is_image.then_some(frame.size.height),
         })
+    }
+
+    pub fn shown_range(&self) -> Option<NSRange> {
+        let start = usize::try_from(self.anchor()?.location).ok()?;
+        let manager = self.textLayoutManager()?;
+        let bounds = self.enclosingScrollView()?.contentView().bounds();
+        let bottom = bounds.origin.y + bounds.size.height - self.textContainerOrigin().y;
+        let last = manager.textLayoutFragmentForPosition(NSPoint::new(theme::GUTTER, bottom.max(0.0)));
+        let end = last.map_or(self.string().length() as NSInteger, |last| {
+            let document = manager.documentRange().location();
+            manager.offsetFromLocation_toLocation(&document, &last.rangeInElement().endLocation())
+        });
+        Some(NSRange::new(
+            start,
+            usize::try_from(end).ok()?.saturating_sub(start),
+        ))
     }
 
     fn restore(&self, anchor: &Anchor) {

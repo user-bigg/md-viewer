@@ -297,6 +297,10 @@ impl Sidebar {
         ivars.is_updating.set(was_updating);
     }
 
+    pub fn forget_selection(&self) {
+        self.ivars().current.take();
+    }
+
     fn expanded(&self) -> HashSet<String> {
         let outline = &self.ivars().outline;
         (0..outline.numberOfRows())

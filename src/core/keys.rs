@@ -351,7 +351,11 @@ fn utf16_len(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{lines::newline_of, markdown::parse, table_keys::clear_cells};
+    use crate::core::{
+        lines::newline_of,
+        markdown::parse,
+        table_keys::{clear_across, clear_cells},
+    };
 
     fn press(source: &str, key: Key) -> String {
         let newline = newline_of(source);
@@ -620,7 +624,7 @@ mod tests {
             let source = marked.replace(['[', ']'], "");
             let units: Vec<u16> = source.encode_utf16().collect();
             let lines = &parse(&source)[0].lines;
-            let edit = clear_cells(lines, &units, start..end)?;
+            let edit = clear_cells(lines, &units, start..end, false)?;
             let mut result = units;
             result.splice(edit.range, edit.text.encode_utf16());
             result.insert(edit.caret, u16::from(b'^'));
@@ -632,6 +636,11 @@ mod tests {
             "| a | [b |\n|---|---|\n| c | d] |\n",
             "| a | ^ |\n|---|---|\n|  |  |\n",
         );
+        check(
+            "[| a | b |\n]|---|---|\n| c | d |\n",
+            "| ^ |  |\n|---|---|\n| c | d |\n",
+        );
+        check("[| a ]| b |\n|---|---|\n", "| ^ | b |\n|---|---|\n");
         for whole in [
             "| a[a] | b |\n|---|---|\n",
             "| a | b |\n|---|---|\n[| c | d |\n]| e | f |\n",
@@ -639,6 +648,45 @@ mod tests {
             "[| a | b |\n|---|---|\n| c | d |]\n",
         ] {
             assert_eq!(cleared(whole), None, "{whole:?} is deleted as usual");
+        }
+    }
+
+    #[test]
+    fn a_selection_that_leaves_a_table_keeps_it_whole() {
+        let cleared = |marked: &str| {
+            let place = |mark| marked[..marked.find(mark).unwrap()].encode_utf16().count();
+            let (start, end) = (place('['), place(']') - 1);
+            let source = marked.replace(['[', ']'], "");
+            let units: Vec<u16> = source.encode_utf16().collect();
+            let edit = clear_across(&parse(&source), &units, start..end)?;
+            let mut result = units;
+            result.splice(edit.range, edit.text.encode_utf16());
+            result.insert(edit.caret, u16::from(b'^'));
+            Some(String::from_utf16(&result).unwrap())
+        };
+        let table = "| a | b |\n|---|---|\n";
+        for (marked, after) in [
+            (
+                format!("{table}| c | д[д |\n\nte]xt\n"),
+                format!("{table}| c | д^ |\n\nxt\n"),
+            ),
+            (
+                "te[xt\n\n| a | b] |\n|---|---|\n| c | d |\n".to_owned(),
+                "te^\n\n|  |  |\n|---|---|\n| c | d |\n".to_owned(),
+            ),
+            (
+                format!("{table}| c | [d |\n\ntext\n\n| e] | f |\n|---|---|\n"),
+                format!("{table}| c | ^ |\n\n\n\n|  | f |\n|---|---|\n"),
+            ),
+            (
+                format!("{table}| c | [d |\n\ntext\n\n]| e | f |\n|---|---|\n"),
+                format!("{table}| c | ^ |\n\n\n\n| e | f |\n|---|---|\n"),
+            ),
+        ] {
+            assert_eq!(cleared(&marked).as_ref(), Some(&after), "{marked:?}");
+        }
+        for ordinary in ["a[b\n\nc]d", "[| a | b |\n|---|---|\n| c | d |\n\nte]xt\n"] {
+            assert_eq!(cleared(ordinary), None, "{ordinary:?}");
         }
     }
 
