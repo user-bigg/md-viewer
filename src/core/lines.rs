@@ -91,11 +91,15 @@ pub struct Line {
     pub hashes: usize,
     pub fingerprint: u64,
     pub specials: Vec<(Range<usize>, char)>,
-    pub row: Option<Row>,
+    pub row: Option<Box<Row>>,
 }
 
 pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<Line> {
-    let mut lines: Vec<Line> = Vec::new();
+    let count = source
+        .bytes()
+        .filter(|byte| matches!(byte, b'\n' | b'\r'))
+        .count();
+    let mut lines: Vec<Line> = Vec::with_capacity(count + 1);
     let mut regions = regions.iter().peekable();
     let mut upcoming = containers.iter().peekable();
     let mut active: Vec<&Container> = Vec::new();
@@ -180,7 +184,7 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
                     cell.raw = cell.raw.start + start..cell.raw.end + start;
                     cell.content = cell.content.start + start..cell.content.end + start;
                 }
-                row
+                Box::new(row)
             }),
         });
         start = end;

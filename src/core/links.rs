@@ -24,6 +24,9 @@ pub fn local_document(target: &str) -> Option<&str> {
 
 pub fn find_bare(source: &str, range: Range<usize>) -> Option<Range<usize>> {
     let text = &source[range.clone()];
+    if !text.contains(':') {
+        return None;
+    }
     let start = ["https://", "http://"]
         .iter()
         .filter_map(|scheme| text.find(scheme))

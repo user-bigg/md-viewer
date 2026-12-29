@@ -8,7 +8,7 @@ use objc2_app_kit::{
     NSTextStorage, NSTextTab, NSUnderlineColorAttributeName, NSUnderlineStyleAttributeName,
     NSWritingDirection,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSMutableDictionary, NSNumber, NSRange, NSString};
 
 use super::{
     colors,
@@ -36,8 +36,13 @@ pub struct Styler {
     column: f64,
     images: Images,
     styles: RefCell<HashMap<Style, Retained<Attributes>>>,
-    looks: HashMap<Look, Retained<Attributes>>,
+    looks: HashMap<Look, LookAttributes>,
     tables: Tables,
+}
+
+struct LookAttributes {
+    paragraph: Retained<Attributes>,
+    runs: HashMap<Style, Retained<Attributes>>,
 }
 
 impl Styler {
@@ -78,11 +83,7 @@ impl Styler {
     }
 
     pub fn attributes(&self, style: Style) -> Retained<Attributes> {
-        let mut styles = self.styles.borrow_mut();
-        styles
-            .entry(style)
-            .or_insert_with(|| style_attributes(style))
-            .clone()
+        cached(&self.styles, style)
     }
 
     pub fn finish(&mut self) {
@@ -94,12 +95,17 @@ impl Styler {
 
     pub fn apply(&mut self, storage: &NSTextStorage, line: &StyledLine) {
         let start = line.start;
-        for (range, style) in &line.runs {
-            let range = NSRange::new(start + range.start, range.len());
-            unsafe { storage.setAttributes_range(Some(&self.attributes(*style)), range) };
+        self.prepare(&line.look);
+        let styles = &self.styles;
+        if let Some(LookAttributes { paragraph, runs }) = self.looks.get_mut(&line.look) {
+            for (range, style) in &line.runs {
+                let attributes = runs
+                    .entry(*style)
+                    .or_insert_with(|| merged(&cached(styles, *style), paragraph));
+                let range = NSRange::new(start + range.start, range.len());
+                unsafe { storage.setAttributes_range(Some(attributes), range) };
+            }
         }
-        let range = NSRange::new(start, line.len);
-        unsafe { storage.addAttributes_range(self.look(&line.look), range) };
         for (index, width) in &line.kerns {
             let range = NSRange::new(start + index, 1);
             let width = NSNumber::new_f64(*width);
@@ -111,7 +117,7 @@ impl Styler {
         }
     }
 
-    fn look(&mut self, look: &Look) -> &Attributes {
+    fn prepare(&mut self, look: &Look) {
         if !self.looks.contains_key(look) {
             let image = match &look.kind {
                 LineKind::Image(source) => self.images.get(source),
@@ -131,9 +137,12 @@ impl Styler {
                 image,
                 row,
             };
-            self.looks.insert(look.clone(), look_attributes(details));
+            let attributes = LookAttributes {
+                paragraph: look_attributes(details),
+                runs: HashMap::new(),
+            };
+            self.looks.insert(look.clone(), attributes);
         }
-        &self.looks[look]
     }
 
     pub fn typing_attributes() -> Retained<Attributes> {
@@ -156,6 +165,20 @@ impl Styler {
         let values: [&AnyObject; 3] = [font.as_ref(), color.as_ref(), paragraph.as_ref()];
         NSDictionary::from_slices(&keys, &values)
     }
+}
+
+fn cached(styles: &RefCell<HashMap<Style, Retained<Attributes>>>, style: Style) -> Retained<Attributes> {
+    let mut styles = styles.borrow_mut();
+    styles
+        .entry(style)
+        .or_insert_with(|| style_attributes(style))
+        .clone()
+}
+
+fn merged(style: &Attributes, paragraph: &Attributes) -> Retained<Attributes> {
+    let all = NSMutableDictionary::dictionaryWithDictionary(style);
+    all.addEntriesFromDictionary(paragraph);
+    Retained::into_super(all)
 }
 
 pub fn font_metrics(face: Face) -> (f64, f64) {

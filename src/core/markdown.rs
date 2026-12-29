@@ -266,8 +266,8 @@ fn line_start(source: &str, byte: usize) -> usize {
 
 fn tile(source: &str, starts: &[usize], spans: Vec<Span>, lines: Vec<Line>) -> Vec<Block> {
     let offsets = Utf16Offsets::new(source);
-    let mut spans = spans.into_iter().peekable();
-    let mut lines = lines.into_iter().peekable();
+    let mut spans = spans.into_iter();
+    let mut lines = lines.into_iter();
     let mut blocks = Vec::with_capacity(starts.len());
     for (index, &start) in starts.iter().enumerate() {
         let end = starts.get(index + 1).copied().unwrap_or(source.len());
@@ -275,25 +275,31 @@ fn tile(source: &str, starts: &[usize], spans: Vec<Span>, lines: Vec<Line>) -> V
         let convert = |range: Range<usize>| offsets.at(range.start) - base..offsets.at(range.end) - base;
         let mut hasher = DefaultHasher::new();
         source[start..end].hash(&mut hasher);
-        let mut block = Block {
-            start: base,
-            len: offsets.at(end) - base,
-            fingerprint: hasher.finish(),
-            spans: Vec::new(),
-            lines: Vec::new(),
-        };
-        while let Some(span) = spans.next_if(|span| span.range.start < end) {
-            block.spans.push(Span {
-                kind: span.kind,
-                range: convert(span.range),
-                content: convert(span.content),
-                target: span.target,
-            });
-        }
-        while let Some(mut line) = lines.next_if(|line| line.range.start < end) {
+        let len = offsets.at(end) - base;
+        let count = spans
+            .as_slice()
+            .iter()
+            .take_while(|span| span.range.start < end)
+            .count();
+        let block_spans = spans.by_ref().take(count).map(|span| Span {
+            range: convert(span.range),
+            content: convert(span.content),
+            ..span
+        });
+        let block_spans = block_spans.collect();
+        let mut region = (0..0, 0..0);
+        let count = lines
+            .as_slice()
+            .iter()
+            .take_while(|line| line.range.start < end)
+            .count();
+        let block_lines = lines.by_ref().take(count).map(|mut line| {
             line.range = convert(line.range);
             line.prefix = convert(line.prefix);
-            line.reveal = convert(line.reveal);
+            if line.reveal != region.0 {
+                region = (line.reveal.clone(), convert(line.reveal));
+            }
+            line.reveal = region.1.clone();
             if let Some(marker) = &mut line.marker {
                 marker.start = offsets.at(marker.start) - base;
             }
@@ -301,9 +307,15 @@ fn tile(source: &str, starts: &[usize], spans: Vec<Span>, lines: Vec<Line>) -> V
                 cell.raw = convert(cell.raw.clone());
                 cell.content = convert(cell.content.clone());
             }
-            block.lines.push(line);
-        }
-        blocks.push(block);
+            line
+        });
+        blocks.push(Block {
+            start: base,
+            len,
+            fingerprint: hasher.finish(),
+            spans: block_spans,
+            lines: block_lines.collect(),
+        });
     }
     blocks
 }

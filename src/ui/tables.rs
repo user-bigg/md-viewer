@@ -84,7 +84,7 @@ impl Tables {
             let end = table::bounds(&block.lines, start).end.max(start + 1);
             let rows: Vec<&Row> = block.lines[start..end]
                 .iter()
-                .filter_map(|line| line.row.as_ref())
+                .filter_map(|line| line.row.as_deref())
                 .collect();
             let available = styler.column() - theme::indent(&lines[start].look.nesting) - 1.0;
             let grid = self.measure(styler, &rows, &lines[start..end], caret);
