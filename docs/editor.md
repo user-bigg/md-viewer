@@ -74,7 +74,7 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 - The find bar is the system one, but the editor owns its `NSTextFinder` instead of the one inside `NSTextView`. Only this way can the dimming of the page be turned off and the list of matches be read. The fragment draws the highlight.
 - A match can sit in hidden text: a link address, a marker or a drawn table cell. The current match is treated like the caret, so its source shows. The bar scrolls to a match before selecting it, so do not compare it with the selection.
 - The system searches on another thread. Give it an immutable copy of the text, or an edit during the search crashes the app.
-- The search starts from the selection. When the selection is off screen, the first visible line is given instead, so the page does not jump to the start.
+- The search starts from the selection. When the selection is off screen, a new search starts from the first visible line, so the page does not jump to the start. While the bar is open, the system continues from the previous match.
 - `⌘G` must not move the focus out of the find field, or the next letter replaces the match in the document.
 - The system gives matches only to an active app. Automated tests cannot see them; check highlighting in the running app.
 

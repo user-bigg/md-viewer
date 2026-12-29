@@ -97,6 +97,7 @@ fn main() {
     check_image_while_resizing(&window, &editor);
     check_zoom(&window, &editor);
     check_find(mtm, &editor);
+    check_shown_range(&editor);
     check_system_habits(&editor);
 
     assert!(editor.textLayoutManager().is_some(), "fell back to TextKit 1");
@@ -315,6 +316,19 @@ fn check_zoom(window: &NSWindow, editor: &Editor) {
         }
     }
     window.orderOut(None);
+}
+
+fn check_shown_range(editor: &Editor) {
+    editor.load(&"много слов подряд ".repeat(2_000), Path::new(""));
+    let clip = editor.enclosingScrollView().unwrap().contentView();
+    clip.scrollToPoint(NSPoint::new(0.0, 4_800.0));
+    let shown = editor.shown_range().unwrap();
+    assert!(
+        shown.location > 1_000,
+        "a search inside a long paragraph starts on the screen, not at {}",
+        shown.location
+    );
+    clip.scrollToPoint(NSPoint::ZERO);
 }
 
 fn check_system_habits(editor: &Editor) {
@@ -775,6 +789,21 @@ fn check_table_commands(window: &NSWindow, editor: &Editor) {
         editor.source()
     };
     assert_eq!(replace("two", "\\"), source.replace("two", "\\"));
+    let compact = "|a|b|\n|---|---|\n|c|d|\n";
+    let over_compact = |change: &dyn Fn()| {
+        edit(window, editor, compact);
+        editor.setSelectedRange(NSRange::new(compact.find("c|d").unwrap(), 3));
+        change();
+        editor.source()
+    };
+    let delete = || unsafe { editor.deleteBackward(None) };
+    assert_eq!(over_compact(&delete), compact.replace("c|d", "|"));
+    assert_eq!(
+        over_compact(&|| insert(editor, "x")),
+        compact.replace("c|d", "x|")
+    );
+    let paste = || assert!(editor.paste_into_table("x"));
+    assert_eq!(over_compact(&paste), compact.replace("c|d", "x|"));
     let words = "| a big cell | b |\n|---|---|\n";
     edit(window, editor, words);
     editor.setSelectedRange(NSRange::new(2, 1));

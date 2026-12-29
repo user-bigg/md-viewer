@@ -682,9 +682,15 @@ mod tests {
                 format!("{table}| c | [d |\n\ntext\n\n]| e | f |\n|---|---|\n"),
                 format!("{table}| c | ^ |\n\n\n\n| e | f |\n|---|---|\n"),
             ),
+            (
+                format!("{table}| c | [d |\n- o]ne\n"),
+                format!("{table}| c | ^ |\n\nne\n"),
+            ),
+            (format!("te[xt\n\n]{table}"), format!("te^\n\n{table}")),
         ] {
             assert_eq!(cleared(&marked).as_ref(), Some(&after), "{marked:?}");
         }
+        assert_eq!(cleared(&format!("[text\n\n]{table}")), None);
         for ordinary in ["a[b\n\nc]d", "[| a | b |\n|---|---|\n| c | d |\n\nte]xt\n"] {
             assert_eq!(cleared(ordinary), None, "{ordinary:?}");
         }

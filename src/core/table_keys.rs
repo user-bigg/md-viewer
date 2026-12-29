@@ -83,8 +83,11 @@ pub fn clear_across(blocks: &[Block], text: &[u16], selection: Range<usize>) -> 
         Some((whole, block, rows))
     };
     let head = table_at(selection.start).filter(|(whole, ..)| whole.start < selection.start);
-    let tail =
-        table_at(selection.end).filter(|(whole, ..)| (whole.start + 1..whole.end).contains(&selection.end));
+    let ends_line = |unit: &u16| matches!(char::from_u32(u32::from(*unit)), Some('\n' | '\r' | '\u{2029}'));
+    let joins_lines = selection.start > 0 && !ends_line(&text[selection.start - 1]);
+    let tail = table_at(selection.end).filter(|(whole, ..)| {
+        (whole.start + 1..whole.end).contains(&selection.end) || joins_lines && whole.start == selection.end
+    });
     if head.is_none() && tail.is_none()
         || head.as_ref().map(|head| &head.0) == tail.as_ref().map(|tail| &tail.0)
     {
@@ -108,7 +111,6 @@ pub fn clear_across(blocks: &[Block], text: &[u16], selection: Range<usize>) -> 
         let blanks = text[outside.clone()].iter().take_while(|unit| is_blank(unit));
         outside.start += blanks.count();
     }
-    let ends_line = |unit: &u16| matches!(char::from_u32(u32::from(*unit)), Some('\n' | '\r' | '\u{2029}'));
     if tail.is_some() || text[..selection.end].last().is_some_and(ends_line) {
         outside.end = tail
             .as_ref()
@@ -121,9 +123,24 @@ pub fn clear_across(blocks: &[Block], text: &[u16], selection: Range<usize>) -> 
         outside.end -= blanks.count();
     }
     let mut removed: Vec<Range<usize>> = cells(&head);
-    removed.extend(Some(outside).filter(|range| !range.is_empty()));
+    removed.extend(Some(outside.clone()).filter(|range| !range.is_empty()));
     removed.extend(cells(&tail));
-    Some(remove(text, &removed, selection.start))
+    let mut edit = remove(text, &removed, selection.start);
+    if let (Some((whole, ..)), None) = (&head, &tail)
+        && !outside.is_empty()
+        && outside.end == selection.end
+    {
+        let gap = String::from_utf16_lossy(&text[whole.end..outside.start]);
+        let newline = if gap.starts_with("\r\n") {
+            "\r\n"
+        } else {
+            &gap[..gap.chars().next().map_or(0, char::len_utf8)]
+        };
+        if gap.matches(newline).count() < 2 {
+            edit.text.push_str(newline);
+        }
+    }
+    Some(edit)
 }
 
 fn filled(rows: &[Line], selection: &Range<usize>) -> Vec<Range<usize>> {

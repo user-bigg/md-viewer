@@ -868,6 +868,7 @@ impl Editor {
                 self.setSelectedRange(NSRange::new(self.selectedRange().end() - 1, 0));
             } else {
                 self.clear_selected_cells(true);
+                self.settle_in_cell();
             }
             return;
         }
@@ -1018,7 +1019,8 @@ impl Editor {
         }
         if range.length > 0 || !text.is_empty() {
             self.breakUndoCoalescing();
-            unsafe { self.insertText_replacementRange(&NSString::from_str(&text), range) };
+            let text = NSString::from_str(&text);
+            let _: () = unsafe { msg_send![super(self), insertText: &*text, replacementRange: range] };
             self.breakUndoCoalescing();
         }
         self.setSelectedRange(NSRange::new(caret, 0));
@@ -1325,12 +1327,17 @@ impl Editor {
             let range = line.rangeInElement();
             let start = manager.offsetFromLocation_toLocation(&document, &range.location());
             let end = manager.offsetFromLocation_toLocation(&document, &range.endLocation());
-            let is_cut = line.layoutFragmentFrame().origin.y < y;
-            Some((start as usize, end as usize, is_cut))
+            let above = y - line.layoutFragmentFrame().origin.y;
+            let lines = line.downcast::<Fragment>().ok().and_then(|line| line.lines());
+            let whole = lines.and_then(|lines| {
+                let mut lines = lines.iter();
+                let line = lines.find(|line| line.typographicBounds().origin.y >= above - 0.5)?;
+                Some(start as usize + line.characterRange().location)
+            });
+            Some((whole.unwrap_or(end as usize), end as usize))
         };
-        let (start, next, is_cut) = line_at(top)?;
-        let end = line_at(top + bounds.size.height).map_or(self.string().length(), |(_, end, _)| end);
-        let start = if is_cut && next < end { next } else { start };
+        let (start, _) = line_at(top)?;
+        let end = line_at(top + bounds.size.height).map_or(self.string().length(), |(_, end)| end);
         Some(NSRange::new(start, end.saturating_sub(start)))
     }
 
