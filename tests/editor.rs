@@ -1,15 +1,24 @@
-use std::{path::Path, ptr::NonNull, time::Instant};
+use std::{cell::RefCell, ops::Range, path::Path, ptr::NonNull, time::Instant};
 
+use block2::RcBlock;
 use md_viewer::ui::editor::Editor;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::Sel, sel};
+use objc2::{
+    AnyThread, MainThreadMarker, MainThreadOnly, msg_send,
+    rc::Retained,
+    runtime::{Bool, Sel},
+    sel,
+};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSFont, NSFontAttributeName, NSMenuItem, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard,
-    NSPasteboardNameFind, NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextField,
-    NSTextFinderAction, NSTextInputClient, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSView,
-    NSWindow, NSWindowStyleMask,
+    NSPasteboardNameFind, NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextContainer,
+    NSTextField, NSTextFinderAction, NSTextInputClient, NSTextLayoutManagerSegmentOptions,
+    NSTextLayoutManagerSegmentType, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTrackingArea,
+    NSView, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
+use objc2_foundation::{
+    NSDate, NSNotFound, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
+};
 
 fn main() {
     let mtm = MainThreadMarker::new().unwrap();
@@ -91,6 +100,9 @@ fn main() {
     check_unusual_text(&window, &editor);
     check_long_code(&window, &editor);
     check_tables(&window, &editor);
+    check_selection(&window, &editor);
+    check_clicks(&window, &editor);
+    check_hints(&window, &editor);
     check_random_edits(&window, &editor);
     check_links(&window, &editor);
     check_resizing(&window, &editor);
@@ -871,6 +883,284 @@ fn live_row(editor: &Editor, location: usize) -> (usize, f64) {
     )
 }
 
+fn segments(editor: &Editor, range: Range<usize>, kind: NSTextLayoutManagerSegmentType) -> Vec<(f64, f64)> {
+    let manager = editor.textLayoutManager().unwrap();
+    let document = manager.documentRange().location();
+    manager.ensureLayoutForRange(&manager.documentRange());
+    let place = |offset: usize| {
+        manager
+            .locationFromLocation_withOffset(&document, offset as isize)
+            .unwrap()
+    };
+    let range = NSTextRange::initWithLocation_endLocation(
+        NSTextRange::alloc(),
+        &place(range.start),
+        Some(&place(range.end)),
+    )
+    .unwrap();
+    let found = RefCell::new(Vec::new());
+    let collect = RcBlock::new(
+        |_: *mut NSTextRange, frame: NSRect, _: f64, _: NonNull<NSTextContainer>| {
+            if frame.size.width > 0.0 {
+                let left = frame.origin.x - 80.0;
+                found.borrow_mut().push((left, left + frame.size.width));
+            }
+            Bool::YES
+        },
+    );
+    let options = NSTextLayoutManagerSegmentOptions::RangeNotRequired;
+    manager.enumerateTextSegmentsInRange_type_options_usingBlock(&range, kind, options, &collect);
+    drop(collect);
+    found.into_inner()
+}
+
+fn check_selection(window: &NSWindow, editor: &Editor) {
+    let selection = NSTextLayoutManagerSegmentType::Selection;
+    let code = "text\n\n```\nfirst\n\nlast\n```\n\n> quote\n";
+    edit(window, editor, code);
+    window.makeFirstResponder(None);
+    let start = code.find("first").unwrap();
+    let inside = segments(editor, start..code.find("last").unwrap() + 4, selection);
+    assert_eq!(inside.len(), 3);
+    for (left, right) in &inside {
+        assert!(
+            (left - 16.0).abs() < 0.5,
+            "code is selected from its text: {left}"
+        );
+        assert!(*right <= 624.5, "the selection stays inside the card: {right}");
+    }
+    for (left, right) in segments(editor, 0..code.len(), selection) {
+        assert!(
+            left >= -0.5 && right <= 640.5,
+            "outside the column: {left}..{right}"
+        );
+    }
+
+    let source = "x\n\nab\u{200b}\n\nend\n";
+    edit(window, editor, source);
+    window.makeFirstResponder(None);
+    let mut parts = segments(editor, 0..source.len() - 2, selection);
+    parts.retain(|(_, right)| *right > 30.0);
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let covered = |x: f64| {
+        parts
+            .iter()
+            .filter(|(left, right)| *left <= x && x <= *right)
+            .count()
+    };
+    assert!(
+        (1..90).all(|x| covered(f64::from(x)) == covered(1.0)),
+        "a hole at a badge: {parts:?}"
+    );
+
+    let badge = "ab\u{200b}cd\n";
+    edit(window, editor, badge);
+    let glyphs = |range| segments(editor, range, NSTextLayoutManagerSegmentType::Standard)[0];
+    let (after_badge, _) = glyphs(3..4);
+    let (letter, _) = glyphs(4..5);
+    let (before, _) = glyphs(2..3);
+    assert!(
+        after_badge - before > 60.0,
+        "a selection after a badge starts after it"
+    );
+    assert!(
+        (5.0..12.0).contains(&(letter - after_badge)),
+        "and covers one letter"
+    );
+}
+
+fn check_clicks(window: &NSWindow, editor: &Editor) {
+    let left = editor.textContainerOrigin().x + 80.0;
+    let table = "| Shortcut | Action | Name |\n|---|:---:|---:|\n| `a` | b | c |\n| x |  | Long name |\n";
+    let content = |row: &str, part: &str| {
+        let start = table.find(row).unwrap() + row.find(part).unwrap();
+        start..=start + part.len()
+    };
+    let columns = [
+        (2, "`a`"),
+        (66, "`a`"),
+        (100, "b"),
+        (150, "b"),
+        (185, "c"),
+        (260, "c"),
+        (500, "c"),
+    ];
+    for (x, part) in columns {
+        edit(window, editor, table);
+        click(
+            window,
+            editor,
+            NSPoint::new(left + f64::from(x), 48.0 + 36.0 + 1.0 + 16.0),
+            1,
+        );
+        let caret = editor.selectedRange();
+        assert_eq!(caret.length, 0);
+        assert!(
+            content("| `a` | b | c |", part).contains(&caret.location),
+            "a click at {x} goes to {part}, not to {}",
+            caret.location
+        );
+        insert(editor, "z");
+        let changed = editor
+            .source()
+            .lines()
+            .nth(2)
+            .unwrap()
+            .split('|')
+            .nth(1 + ["`a`", "b", "c"].iter().position(|cell| *cell == part).unwrap())
+            .unwrap()
+            .to_owned();
+        assert!(
+            changed.contains('z'),
+            "typing after a click at {x} changes {part}: {changed}"
+        );
+    }
+
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    let words = "word ".repeat(40);
+    let narrow =
+        "| Left | Mid | Right |\n|---|:---:|---:|\n| a | b | c |\n| long text | long text | long text |\n";
+    let wide = format!("| Left | Mid | Right |\n|---|---|---|\n| {words} | {words} | {words} |\n");
+    for table in [narrow, &wide] {
+        edit(window, editor, table);
+        let row = 48.0 + 14.0;
+        let from = if table == narrow { 60.0 } else { 100.0 };
+        let [up, drag, down] = [
+            (NSEventType::LeftMouseUp, 4.0),
+            (NSEventType::LeftMouseDragged, 4.0),
+            (NSEventType::LeftMouseDown, from),
+        ]
+        .map(|(kind, x)| mouse(window, editor, kind, NSPoint::new(left + x, row), 1));
+        app.postEvent_atStart(&up, true);
+        app.postEvent_atStart(&drag, true);
+        editor.mouseDown(&down);
+        app.discardEventsMatchingMask_beforeEvent(NSEventMask::LeftMouseUp, None);
+        let selected = editor.selectedRange();
+        let cell = table.find("Left").unwrap();
+        assert!(selected.length > 0, "a drag selects text");
+        assert!(
+            selected.location >= cell && selected.end() <= cell + 4,
+            "a drag inside a cell stays in it: {selected:?}"
+        );
+    }
+
+    let tabs = "Head one | Head two | Head three\n---|:---:|---:\na\t|\tb\t|\tc\nd | e | f\n";
+    edit(window, editor, tabs);
+    window.makeFirstResponder(None);
+    let place = |part: &str| {
+        let start = tabs.find(part).unwrap();
+        segments(editor, start..start + 1, NSTextLayoutManagerSegmentType::Standard)[0]
+    };
+    let ((_, tabbed), (_, spaced)) = (place("c\n"), place("f\n"));
+    assert!(
+        (tabbed - spaced).abs() < 1.0,
+        "tabs keep the columns: {tabbed}, {spaced}"
+    );
+
+    let quoted = "- \u{200b}a\n";
+    edit(window, editor, quoted);
+    select(editor, 3);
+    unsafe { NSTextInputClient::doCommandBySelector(&**editor, sel!(deleteWordBackward:)) };
+    assert_eq!(editor.source(), "- a\n", "the list marker stays");
+
+    let source = "ab\u{200b}cd n\u{200d}m\n";
+    edit(window, editor, source);
+    let row = 48.0 + 12.0;
+    let (letter, end) = segments(editor, 3..4, NSTextLayoutManagerSegmentType::Standard)[0];
+    click(window, editor, NSPoint::new(left + letter + 1.0, row), 1);
+    assert_eq!(
+        editor.selectedRange().location,
+        3,
+        "before the letter after a badge"
+    );
+    click(window, editor, NSPoint::new(left + end - 1.0, row), 1);
+    assert_eq!(editor.selectedRange().location, 4, "after that letter");
+    select(editor, 3);
+    unsafe { editor.deleteBackward(None) };
+    assert_eq!(editor.source(), source.replace('\u{200b}', ""));
+    for text in [
+        source.to_owned(),
+        format!("| a |\n|---|\n| {} |\n", source.trim_end()),
+    ] {
+        edit(window, editor, &text);
+        select(editor, text[..text.find('m').unwrap()].encode_utf16().count());
+        unsafe { editor.deleteBackward(None) };
+        assert_eq!(
+            editor.source(),
+            text.replace('\u{200d}', ""),
+            "only the badge goes"
+        );
+        editor.undoManager().unwrap().undo();
+        assert_eq!(editor.source(), text);
+    }
+}
+
+fn check_hints(window: &NSWindow, editor: &Editor) {
+    let left = editor.textContainerOrigin().x + 80.0;
+    let row = 48.0 + 12.0;
+    edit(window, editor, "ab\u{200b}cd \u{7}\n");
+    let (badge, _) = segments(editor, 2..3, NSTextLayoutManagerSegmentType::Standard)[0];
+    let hint = |x: f64, y: f64| editor.hint_at(NSPoint::new(left + x, y));
+    assert!(
+        hint(badge + 20.0, row)
+            .unwrap()
+            .starts_with("Zero-width space, U+200B")
+    );
+    assert_eq!(hint(badge - 4.0, row), None);
+    assert_eq!(hint(badge + 90.0, row), None);
+    let bell = (100..200).filter_map(|x| hint(f64::from(x), row)).next_back();
+    assert!(bell.unwrap().starts_with("Bell, U+0007"));
+    let areas = || {
+        let areas = editor.trackingAreas();
+        let is_badge = |area: &Retained<NSTrackingArea>| area.rect().size.height == 20.0;
+        areas.iter().filter(is_badge).count()
+    };
+    let hover = |x: f64, y: f64| {
+        let place = NSPoint::new(left + x, y);
+        editor.mouseMoved(&mouse(window, editor, NSEventType::MouseMoved, place, 0));
+    };
+    assert_eq!(areas(), 0);
+    hover(4.0, row);
+    assert_eq!(areas(), 2, "both badges of the line have a hint");
+    insert(editor, "x");
+    assert_eq!(areas(), 0, "an edit drops the old places");
+    hover(4.0, row);
+    assert_eq!(areas(), 2);
+
+    let size = window.contentView().unwrap().frame().size;
+    window.setContentSize(NSSize::new(size.width + 200.0, size.height));
+    let moved = editor.textContainerOrigin().x + 80.0;
+    let place = NSPoint::new(moved + 4.0, row);
+    editor.mouseMoved(&mouse(window, editor, NSEventType::MouseMoved, place, 0));
+    let hinted = editor.trackingAreas();
+    let mut hinted = hinted
+        .iter()
+        .map(|area| area.rect())
+        .filter(|rect| rect.size.height == 20.0);
+    assert!(hinted.all(|rect| editor.hint_at(NSPoint::new(rect.origin.x + 4.0, row)).is_some()));
+    window.setContentSize(size);
+
+    let wide = format!("| a | b |\n|---|---|\n| x\u{200b}y | {} |\n", "word ".repeat(60));
+    edit(window, editor, &wide);
+    window.makeFirstResponder(None);
+    let in_row = |x: u32| hint(f64::from(x), 48.0 + 36.0 + 1.0 + 16.0);
+    assert_eq!(in_row(2), None, "plain text of a drawn cell has no hint");
+    assert!((8..80).any(|x| in_row(x).is_some_and(|hint| hint.starts_with("Zero-width space"))));
+    assert!((200..600).all(|x| in_row(x).is_none()));
+
+    let end = "| a | b |\n|---|---|\n| x\u{200b}y | word |";
+    edit(window, editor, end);
+    hover(40.0, 48.0 + 36.0 + 1.0 + 16.0);
+    let marked = NSString::from_str("´");
+    let part = NSRange::new(0, 20);
+    unsafe { editor.setMarkedText_selectedRange_replacementRange(&marked, NSRange::new(1, 0), part) };
+    assert!(
+        (0..200).all(|x| in_row(x).is_none()),
+        "no hints while text is composed"
+    );
+    editor.unmarkText();
+}
+
 fn check_links(window: &NSWindow, editor: &Editor) {
     editor.load(
         "[site](https://a.b/c) https://d.e, [file](file:///etc/hosts)\n",
@@ -1115,7 +1405,7 @@ fn mouse_with(
         kind,
         editor.convertPoint_toView(point, None),
         flags,
-        0.0,
+        NSProcessInfo::processInfo().systemUptime(),
         window.windowNumber(),
         None,
         0,

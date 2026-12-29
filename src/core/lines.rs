@@ -5,6 +5,7 @@ use std::{
 };
 
 use super::{
+    highlight::{Lexer, Tokens},
     specials,
     table::{self, Alignment, Row, RowKind},
 };
@@ -16,7 +17,7 @@ pub struct Region {
 
 pub enum RegionKind {
     Heading(u8),
-    Code { fenced: bool },
+    Code { fenced: bool, language: Option<usize> },
     Table,
     Rule,
     Image(String),
@@ -91,6 +92,7 @@ pub struct Line {
     pub hashes: usize,
     pub fingerprint: u64,
     pub specials: Vec<(Range<usize>, char)>,
+    pub tokens: Tokens,
     pub row: Option<Box<Row>>,
 }
 
@@ -106,6 +108,7 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
     let mut previous: Vec<usize> = Vec::new();
     let mut columns = HashMap::new();
     let mut alignments: Vec<Alignment> = Vec::new();
+    let mut lexer: Option<Lexer> = None;
     let mut start = 0;
     for full in terminated_lines(source) {
         let end = start + full.len();
@@ -122,7 +125,7 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
         let first = region.is_some_and(|region| region.range.start >= start);
         let last = region.is_some_and(|region| region.range.end <= end);
         let kind = match region.map(|region| &region.kind) {
-            Some(RegionKind::Code { fenced: true }) if first || last && is_fence(rest) => LineKind::Fence,
+            Some(RegionKind::Code { fenced: true, .. }) if first || last && is_fence(rest) => LineKind::Fence,
             Some(RegionKind::Code { .. }) => LineKind::Code,
             _ if blanks(rest) == rest.len() && marker.is_none() => LineKind::Blank,
             Some(RegionKind::Heading(_)) if last && !first => LineKind::Underline,
@@ -154,6 +157,16 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
             }
             table::row(text, prefix, row_kind, alignments.clone())
         });
+        if first {
+            lexer = match region.map(|region| &region.kind) {
+                Some(RegionKind::Code { language, .. }) => language.map(Lexer::new),
+                _ => None,
+            };
+        }
+        let tokens = match (&mut lexer, &kind) {
+            (Some(lexer), LineKind::Code) => lexer.line(rest),
+            _ => Vec::new(),
+        };
         let mut hasher = DefaultHasher::new();
         full.hash(&mut hasher);
         let gap = gap(lines.last(), &kind, marker.is_some(), first);
@@ -179,6 +192,7 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
             hashes,
             fingerprint: hasher.finish(),
             specials: specials::find(full),
+            tokens,
             row: row.map(|mut row| {
                 for cell in &mut row.cells {
                     cell.raw = cell.raw.start + start..cell.raw.end + start;
@@ -238,7 +252,7 @@ fn prefix(
         column: 0,
     };
     let code = match region.map(|region| &region.kind) {
-        Some(RegionKind::Code { fenced }) => Some(if *fenced { 0 } else { 4 }),
+        Some(RegionKind::Code { fenced, .. }) => Some(if *fenced { 0 } else { 4 }),
         _ => None,
     };
     let mut marker = None;

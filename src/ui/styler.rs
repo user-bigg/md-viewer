@@ -194,6 +194,7 @@ fn style_attributes(style: Style) -> Retained<Attributes> {
     let color = match style.visibility {
         Visibility::Hidden => NSColor::clearColor(),
         Visibility::Pale => NSColor::tertiaryLabelColor(),
+        Visibility::Normal if let Some(token) = style.token => colors::token(token),
         Visibility::Normal if style.link => colors::link(),
         Visibility::Normal if matches!(style.face, Face::Heading(5..)) => NSColor::secondaryLabelColor(),
         Visibility::Normal => NSColor::labelColor(),

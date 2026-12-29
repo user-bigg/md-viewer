@@ -5,6 +5,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor};
 use objc2_foundation::NSArray;
 
+use crate::core::highlight::Token;
+
 const DARK_LINK: [f64; 3] = [0.55, 0.77, 1.0];
 
 const MATCH: [f64; 3] = [1.0, 0.8, 0.0];
@@ -17,6 +19,25 @@ pub fn link() -> Retained<NSColor> {
 pub fn found(is_current: bool) -> Retained<NSColor> {
     let (light, dark) = if is_current { (0.7, 0.65) } else { (0.3, 0.3) };
     dynamic(color(MATCH, light), color(DARK_MATCH, dark))
+}
+
+pub fn token(token: Token) -> Retained<NSColor> {
+    let (light, dark) = match token {
+        Token::Comment => (0x59636E, 0x9198A1),
+        Token::String => (0x0A3069, 0xA5D6FF),
+        Token::Number => (0x0550AE, 0x79C0FF),
+        Token::Keyword => (0xCF222E, 0xFF7B72),
+        Token::Type => (0x953800, 0xFFA657),
+        Token::Function => (0x6639BA, 0xD2A8FF),
+        Token::Key | Token::Added => (0x116329, 0x7EE787),
+        Token::Removed => (0xA40E26, 0xFF7B72),
+    };
+    dynamic(hex(light), hex(dark))
+}
+
+fn hex(value: u32) -> Retained<NSColor> {
+    let part = |shift: u32| f64::from(value >> shift & 0xFF) / 255.0;
+    color([part(16), part(8), part(0)], 1.0)
 }
 
 fn color([red, green, blue]: [f64; 3], alpha: f64) -> Retained<NSColor> {

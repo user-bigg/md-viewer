@@ -8,6 +8,7 @@ pub mod files;
 mod finder;
 mod fragment;
 mod images;
+mod layout;
 mod menu;
 pub mod palette;
 mod scroll;

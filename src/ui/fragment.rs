@@ -3,12 +3,13 @@ use std::{
     ops::Range,
     ptr::{NonNull, null_mut},
     rc::Rc,
+    slice,
 };
 
 use block2::RcBlock;
 
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, Message, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool, NSObject},
 };
@@ -30,7 +31,8 @@ use super::{
     colors,
     editor::Editor,
     images::Picture,
-    tables::{DrawnRow, is_right_to_left},
+    layout::{edge, has_right_to_left},
+    tables::DrawnRow,
     theme,
 };
 use crate::core::{
@@ -252,7 +254,7 @@ impl Fragment {
             _ => {}
         }
         self.draw_inline_code(point, theme::text_middle(&look.kind));
-        self.draw_specials(point, theme::text_middle(&look.kind));
+        self.draw_specials(point);
     }
 
     fn for_each_run(
@@ -289,8 +291,8 @@ impl Fragment {
         let mut found = None;
         self.for_each_run(link_key(), |target, line, range| {
             let bounds = line.typographicBounds();
-            let from = bounds.origin.x + line.locationForCharacterAtIndex(range.start as isize).x;
-            let to = bounds.origin.x + line.locationForCharacterAtIndex(range.end as isize).x;
+            let from = bounds.origin.x + edge(line, range.start);
+            let to = bounds.origin.x + edge(line, range.end);
             let is_hit = (from..to).contains(&point.x)
                 && (bounds.origin.y..bounds.origin.y + bounds.size.height).contains(&point.y);
             if is_hit && let Some(target) = target.downcast_ref::<NSString>() {
@@ -303,8 +305,8 @@ impl Fragment {
     fn draw_inline_code(&self, point: CGPoint, middle: f64) {
         NSColor::quaternarySystemFillColor().setFill();
         self.for_each_run(inline_code_key(), |_, line, range| {
-            let from = line.locationForCharacterAtIndex(range.start as isize).x;
-            let to = line.locationForCharacterAtIndex(range.end as isize).x;
+            let from = edge(line, range.start);
+            let to = edge(line, range.end);
             let padding = theme::INLINE_CODE_PADDING;
             let height = theme::INLINE_CODE_HEIGHT;
             let x = point.x + line.typographicBounds().origin.x + from - padding;
@@ -369,11 +371,7 @@ impl Fragment {
         if matches.is_empty() {
             return;
         }
-        let has_right_to_left = text
-            .string()
-            .to_string()
-            .encode_utf16()
-            .any(|unit| is_right_to_left(&unit));
+        let has_right_to_left = has_right_to_left(&text.string());
         for (range, is_current) in matches {
             for line in &lines {
                 let whole = line.characterRange();
@@ -381,8 +379,8 @@ impl Fragment {
                 if first >= last {
                     continue;
                 }
-                let from = line.locationForCharacterAtIndex(first as isize).x;
-                let width = line.locationForCharacterAtIndex(last as isize).x - from;
+                let from = edge(&line, first);
+                let width = edge(&line, last) - from;
                 let origin = line.typographicBounds().origin.x;
                 let parts = match has_right_to_left {
                     true => self.segments(first..last).unwrap_or_default(),
@@ -402,35 +400,56 @@ impl Fragment {
         }
     }
 
-    fn draw_specials(&self, point: CGPoint, middle: f64) {
+    pub fn badges(&self) -> Vec<Badge> {
+        let middle = self.decoration().map_or(0.0, |decoration| {
+            theme::text_middle(&decoration.details().look.kind)
+        });
+        let mut badges = Vec::new();
         self.for_each_run(special_key(), |label, line, range| {
             let Some(label) = label.downcast_ref::<NSString>() else {
                 return;
             };
-            let attributes = special_attributes();
-            let size = unsafe { label.sizeWithAttributes(Some(&attributes)) };
-            let is_pair = label.length() > BASIC_LABEL_LEN;
-            let units = if is_pair { 2 } else { 1 };
-            let start = line.locationForCharacterAtIndex(range.start as isize).x;
-            for index in 0..range.len() / units {
-                let from = start + special_width(label) * index as f64;
-                let height = theme::SPECIAL_HEIGHT;
-                let x = point.x + line.typographicBounds().origin.x + from + theme::SPECIAL_MARGIN;
-                let y = baseline(line, point) - middle - height / 2.0;
-                NSColor::systemYellowColor()
-                    .colorWithAlphaComponent(theme::SPECIAL_TINT)
-                    .setFill();
-                let width = special_width(label) - theme::SPECIAL_MARGIN * 2.0;
-                rounded(rect(x, y, width, height), theme::INLINE_CODE_RADIUS).fill();
-                let icon = theme::SPECIAL_ICON;
-                let left = x + theme::SPECIAL_PADDING;
-                draw_warning(rect(left, y + (height - icon) / 2.0, icon, icon));
-                let left = left + icon + theme::SPECIAL_GAP;
-                let text = CGPoint::new(left, y + (height - size.height) / 2.0);
-                unsafe { label.drawAtPoint_withAttributes(text, Some(&attributes)) };
+            let units = if label.length() > BASIC_LABEL_LEN { 2 } else { 1 };
+            let left = line.typographicBounds().origin.x + edge(line, range.start) + theme::SPECIAL_MARGIN;
+            let height = theme::SPECIAL_HEIGHT;
+            let y = baseline(line, CGPoint::ZERO) - middle - height / 2.0;
+            let width = special_width(label);
+            for (index, start) in range.step_by(units).enumerate() {
+                let x = left + width * index as f64;
+                badges.push(Badge {
+                    bounds: rect(x, y, width - theme::SPECIAL_MARGIN * 2.0, height),
+                    range: start..start + units,
+                    label: label.retain(),
+                });
             }
         });
+        badges
     }
+
+    fn draw_specials(&self, point: CGPoint) {
+        for Badge { bounds, label, .. } in self.badges() {
+            let attributes = special_attributes();
+            let size = unsafe { label.sizeWithAttributes(Some(&attributes)) };
+            let (x, y) = (point.x + bounds.origin.x, point.y + bounds.origin.y);
+            let (width, height) = (bounds.size.width, bounds.size.height);
+            NSColor::systemYellowColor()
+                .colorWithAlphaComponent(theme::SPECIAL_TINT)
+                .setFill();
+            rounded(rect(x, y, width, height), theme::INLINE_CODE_RADIUS).fill();
+            let icon = theme::SPECIAL_ICON;
+            let left = x + theme::SPECIAL_PADDING;
+            draw_warning(rect(left, y + (height - icon) / 2.0, icon, icon));
+            let left = left + icon + theme::SPECIAL_GAP;
+            let text = CGPoint::new(left, y + (height - size.height) / 2.0);
+            unsafe { label.drawAtPoint_withAttributes(text, Some(&attributes)) };
+        }
+    }
+}
+
+pub struct Badge {
+    pub bounds: CGRect,
+    pub range: Range<usize>,
+    label: Retained<NSString>,
 }
 
 const BASIC_LABEL_LEN: usize = 6;
@@ -444,11 +463,22 @@ pub fn with_visible_specials(storage: &NSTextStorage, range: NSRange) -> Option<
         storage.attribute_atIndex_effectiveRange(decoration_key(), range.location, std::ptr::null_mut())
     };
     let decoration = decoration?.downcast::<Decoration>().ok()?;
-    if !decoration.details().look.has_specials {
+    let look = &decoration.details().look;
+    let source = storage.attributedSubstringFromRange(range);
+    let tab = ns_string!("\t");
+    let has_tabs = look.table.is_some() && source.string().containsString(tab);
+    if !look.has_specials && !has_tabs {
         return None;
     }
-    let text =
-        NSMutableAttributedString::from_attributed_nsstring(&storage.attributedSubstringFromRange(range));
+    let text = NSMutableAttributedString::from_attributed_nsstring(&source);
+    if has_tabs {
+        for index in (0..text.length()).filter(|&index| source.string().characterAtIndex(index) == 0x09) {
+            text.replaceCharactersInRange_withString(
+                NSRange::new(index, 1),
+                &NSString::from_str(PLACEHOLDER),
+            );
+        }
+    }
     let mut position = 0;
     while position < text.length() {
         let mut run = NSRange::new(0, 0);
@@ -524,8 +554,26 @@ fn draw_match(text: &NSAttributedString, index: usize, x: f64, width: f64, basel
 }
 
 fn draw_matches_in_cell(text: &NSAttributedString, bounds: CGRect, found: &[(Range<usize>, bool)]) {
-    if found.is_empty() {
-        return;
+    for (range, is_current) in found {
+        for part in parts_in_cell(text, bounds, slice::from_ref(range)) {
+            if part.frame.size.width >= 1.0 {
+                let (x, width) = (part.frame.origin.x, part.frame.size.width);
+                draw_match(text, range.start, x, width, part.baseline, *is_current);
+            }
+        }
+    }
+}
+
+pub struct CellPart {
+    pub index: usize,
+    pub frame: CGRect,
+    baseline: f64,
+}
+
+pub fn parts_in_cell(text: &NSAttributedString, bounds: CGRect, ranges: &[Range<usize>]) -> Vec<CellPart> {
+    let mut parts = Vec::new();
+    if ranges.is_empty() {
+        return parts;
     }
     let storage = NSTextStorage::new();
     storage.setAttributedString(text);
@@ -535,7 +583,7 @@ fn draw_matches_in_cell(text: &NSAttributedString, bounds: CGRect, found: &[(Ran
     container.setLineFragmentPadding(0.0);
     manager.addTextContainer(&container);
     storage.addLayoutManager(&manager);
-    for (range, is_current) in found {
+    for (index, range) in ranges.iter().enumerate() {
         let glyphs = unsafe {
             manager.glyphRangeForCharacterRange_actualCharacterRange(range.clone().into(), null_mut())
         };
@@ -544,15 +592,19 @@ fn draw_matches_in_cell(text: &NSAttributedString, bounds: CGRect, found: &[(Ran
             let mut line = NSRange::new(0, 0);
             let frame = unsafe { manager.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, &mut line) };
             let part = NSRange::new(glyph, glyphs.end().min(line.end()).max(glyph + 1) - glyph);
-            let place = manager.boundingRectForGlyphRange_inTextContainer(part, &container);
+            let mut place = manager.boundingRectForGlyphRange_inTextContainer(part, &container);
             let baseline = bounds.origin.y + frame.origin.y + manager.locationForGlyphAtIndex(glyph).y;
-            if place.size.width >= 1.0 {
-                let x = bounds.origin.x + place.origin.x;
-                draw_match(text, range.start, x, place.size.width, baseline, *is_current);
-            }
+            place.origin.x += bounds.origin.x;
+            place.origin.y += bounds.origin.y;
+            parts.push(CellPart {
+                index,
+                frame: place,
+                baseline,
+            });
             glyph = part.end();
         }
     }
+    parts
 }
 
 fn baseline(line: &NSTextLineFragment, point: CGPoint) -> f64 {

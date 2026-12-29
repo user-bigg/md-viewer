@@ -8,6 +8,13 @@ Styling must never change characters. That would put formatting into the undo hi
 
 If near-zero fonts cause visual glitches, the alternative is to substitute displayed paragraphs through the `NSTextContentStorage` delegate.
 
+## Code colors
+
+- `core::highlight` is a small lexer with one table per language in `core::languages`. Ready-made libraries need a regex engine or a C grammar per language, which is larger than the whole app. The price is precision: the lexer knows words, strings and comments, not the grammar. When in doubt, leave the text plain: a missing color is better than a wrong one.
+- The lexer reads code line by line and carries its state over, so an opened comment or string reaches the following lines. It runs with the parser on every edit and must stay linear: never search to the end of the line for every character.
+- Lines over 5,000 bytes stay plain. They are generated code, and thousands of attributes slow down layout.
+- To add a language, add a table. Its names must be unique; a test checks it.
+
 ## Drawing
 
 - Bullets, checkboxes, quote bars, cards and images are drawn by a custom `NSTextLayoutFragment`. Each source line carries its description in a text attribute, so drawing needs no lookup into the parsed document.
@@ -23,6 +30,11 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - Do not change text attributes on hover. It resets the mouse pointer, which then flickers.
 - The empty line at the end of a file takes its height from the typing attributes, not from the text.
 - Reading mode is a non-editable text view. A first responder check is not enough: the scroll view passes focus to the editor when the window opens.
+
+## Selection and positions
+
+- `Layout` subclasses `NSTextLayoutManager` because the system asks it for every selection rectangle and caret position. The system stretches a selection over the whole text container, far outside the page; the subclass cuts each rectangle to the text of its line. This keeps the system colors, focus states and dragging.
+- Badges and table columns are kerning after a character. Some macOS versions put the caret in the middle of the kerning, not after it, so the caret, clicks and highlights miss by half a badge. `Layout` measures the behavior of the running system once and corrects positions. Get positions from `layout::edge`, never from `locationForCharacterAtIndex`. Lines with right-to-left text are left to the system.
 
 ## Restyling
 
@@ -67,6 +79,7 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 - A paragraph cannot wrap in several columns, so the layout fragment draws the cells of a table that does not fit. Only the cell with the caret is live text: the paragraph indents squeeze it into its column, where it wraps by itself. A click first makes the cell live, then goes to AppKit as usual.
 - The caret can end up after the last hidden pipe, for example after a paste or `⌘→`. Move it into the cell before any key or typed text, or the edit breaks the row.
 - Column widths depend on every row. After an edit, rows whose spacing changed are restyled, not only the edited one. Widths of cell texts are cached.
+- A tab ignores kerning and moves the columns, so rows show tabs as no-break spaces.
 - Spaces around the text of a cell are hidden, except next to the caret. Otherwise a typed space would throw the caret into the next column.
 
 ## Find
@@ -81,6 +94,10 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 ## Hidden characters
 
 AppKit gives control and zero-width characters no width, even with kerning. The `NSTextContentStorage` delegate replaces them with no-break spaces of the same length for display only. The stored text stays as it is.
+
+Some of them, such as U+200D, form one character with the letter before them, and the system would delete both. Backspace removes only the badge, because the reader sees two things. Forward delete still removes both: the caret cannot stand between them, and after a partial deletion the next press would remove the character before.
+
+Hints for badges are system tooltips. Their areas are added when the pointer enters the line, before it reaches a badge, and are dropped at every restyling, because badges move.
 
 ## Images
 

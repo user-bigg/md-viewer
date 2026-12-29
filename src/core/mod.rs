@@ -1,5 +1,7 @@
 pub mod files;
+pub mod highlight;
 pub mod keys;
+pub mod languages;
 pub mod lines;
 pub mod links;
 pub mod markdown;

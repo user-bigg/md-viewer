@@ -9,8 +9,9 @@ The window is the document. No toolbar, tabs or mode switches. Everything else a
 - Every heading shows a single pale `#`, whatever its level; the text size tells the level. The other `#` characters appear only while the caret is in the heading, so the level stays editable.
 - The `#` hangs in the left margin, so heading text lines up with the body and never shifts.
 - Selecting text never reveals or hides markers: text must not move under the pointer. Copying gives the Markdown source.
+- The selection covers the text column, not the margins. In code it stays inside the card, in a table inside the grid.
 - Code blocks show their full source while the caret is inside.
-- Tables are edited in place: cells are ordinary text, and the pipes stay hidden. The source never shows, whether the table is narrow or wide, and the grid does not move when the caret enters.
+- Tables are edited in place: cells are ordinary text, and the pipes stay hidden. The source never shows, whether the table is narrow or wide, and the grid does not move when the caret enters. A click on the empty part of a cell puts the caret into that cell, not into the closest text.
 - Clicking a checkbox toggles it. With `⌘` held, a link shows the hand pointer, and a click opens it in the default browser. A plain click only places the caret. Bare `https://` addresses are links too.
 - A file opens for reading: at the top, without a caret, and arrow keys scroll. Clicking the text places the caret and starts editing. Clicking a checkbox does not.
 
@@ -56,15 +57,16 @@ The line at the top edge stays in place while the window changes size, and retur
 
 - The caret is as tall as the letters, from ascender to descender, and sits on the baseline: 19 pt in body text. It never takes the line height, so it stays the same next to wrapped lines, list items and blank lines. It changes only with the font: taller in headings, shorter in code.
 - Code blocks sit on a soft card with 8 pt corners and 16 pt padding. The fences live inside that padding, so revealing them does not move the code.
+- Code with a known language after the fence is colored: words of the language, strings, numbers, types, calls, keys and comments. Punctuation and names stay plain, so the colors show structure. Unknown languages and blocks without a language stay plain: guessing would often be wrong. The palette is that of GitHub, because readers of Markdown know it and it is readable on both backgrounds.
 - Inline code has a rounded background with 3 pt side padding.
 - The mouse pointer is an arrow over checkboxes and images, because a click there does not place the caret. Over text it is the text cursor.
 - Quotes have a thin 2 pt gray bar that runs without breaks through the whole quote. It starts level with the letters, not with the line box. A nested quote adds its own bar.
 - Tables have no frame: a line under the header and thin lines between rows. Columns are as wide as their text, 28 pt apart, and the first one lines up with the body. If the table does not fit, text wraps inside its cells.
-- Hidden characters show as a small badge with a yellow warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
+- Hidden characters show as a small badge with a yellow warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. Resting the pointer on a badge explains what the character is, what harm it can do and how to remove it. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
 - Links have a thin line under the text, at 40 % of the link color, with gaps around descenders. The line marks a link without relying on color alone and stays quieter than the text. It is always there: nothing changes on hover except the pointer.
 - Only `http`, `https` and `mailto` links open. A document must not start apps or open local files with a click.
 - Images fit the column, up to 420 pt high. One click on an image does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. A missing or remote image shows its description; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Images on network volumes and files not downloaded from iCloud count as remote.
-- Colors come from the system and follow its appearance. Two exceptions: links on dark are lighter and softer, because the system blue is too saturated there, and found text has its own colors. The accent is only for links and checked boxes.
+- Colors come from the system and follow its appearance. Three exceptions: code has its own palette, links on dark are lighter and softer, because the system blue is too saturated there, and found text has its own colors. The accent is only for links and checked boxes.
 - Found text has a translucent yellow background with rounded corners, as tall as the letters. The current match is stronger than the rest. On dark it is violet: a translucent yellow turns brown or olive there. The page is never dimmed. An edit clears the highlight until the next search.
 - No animations: the sidebar and the palette appear at once.
 
@@ -106,4 +108,4 @@ Keep this list short. A new shortcut needs a strong reason.
 
 ## Out of scope
 
-Tabs, export, Mermaid, math, plugins, a settings window, syntax highlighting in code blocks.
+Tabs, export, Mermaid, math, plugins, a settings window.

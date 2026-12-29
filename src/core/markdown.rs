@@ -7,6 +7,7 @@ use std::{
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
 
 use super::{
+    highlight,
     lines::{self, Container, ContainerKind, Line, Region, RegionKind},
     links,
     offsets::Utf16Offsets,
@@ -143,6 +144,10 @@ impl Collector {
         let region = match tag {
             Tag::CodeBlock(kind) => Some(RegionKind::Code {
                 fenced: matches!(kind, CodeBlockKind::Fenced(_)),
+                language: match kind {
+                    CodeBlockKind::Fenced(info) => highlight::language(info),
+                    CodeBlockKind::Indented => None,
+                },
             }),
             Tag::Heading { level, .. } => Some(RegionKind::Heading(*level as u8)),
             Tag::Table(_) => Some(RegionKind::Table),

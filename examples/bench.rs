@@ -77,6 +77,11 @@ fn main() {
             format!("```\n{}```\n", "let value = привет(1, 2, 3);\n".repeat(5_000)),
             10,
         ),
+        (
+            "rust5000",
+            format!("```rust\n{}```\n", "let value = привет(1, 2, 3);\n".repeat(5_000)),
+            14,
+        ),
         ("example", include_str!("../docs/example.md").to_owned(), 30),
         (
             "plain5k",

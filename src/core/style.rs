@@ -1,6 +1,7 @@
 use std::{ops::Range, rc::Rc};
 
 use super::{
+    highlight::{Token, Tokens},
     lines::{Gap, Line, LineKind, MarkerKind, Nesting},
     links,
     markdown::{Block, Span, SpanKind},
@@ -34,6 +35,7 @@ pub struct Style {
     pub inline_code: bool,
     pub code_edge: bool,
     pub special: Option<char>,
+    pub token: Option<Token>,
     pub visibility: Visibility,
 }
 
@@ -101,6 +103,7 @@ pub struct StyledLine {
     pub runs: Vec<(Range<usize>, Style)>,
     pub links: Vec<(Range<usize>, Rc<str>)>,
     pub kerns: Vec<(usize, f64)>,
+    pub column_ends: Vec<f64>,
 }
 
 impl StyledLine {
@@ -149,8 +152,11 @@ pub fn style(
         for (range, _) in &line.specials {
             edges.extend([line.range.start + range.start, line.range.start + range.end]);
         }
+        for (range, _) in &line.tokens {
+            edges.extend([line.prefix.end + range.start, line.prefix.end + range.end]);
+        }
     }
-    edges.sort_unstable();
+    edges.sort();
     edges.dedup();
 
     let mut styled = Vec::with_capacity(block.lines.len());
@@ -173,6 +179,7 @@ pub fn style(
             runs: Vec::new(),
             links: Vec::new(),
             kerns: Vec::new(),
+            column_ends: Vec::new(),
         });
     }
 
@@ -208,6 +215,10 @@ pub fn style(
                 };
             }
         }
+        style.token = segment
+            .start
+            .checked_sub(line.prefix.end)
+            .and_then(|offset| token_at(&line.tokens, offset));
         if segment.end <= line.prefix.end {
             style = prefix_style(line, &segment, caret);
         }
@@ -285,6 +296,12 @@ fn look(line: &Line, caret: Option<usize>, can_show_image: &dyn Fn(&str) -> bool
         first: line.first,
         last: line.last,
     }
+}
+
+fn token_at(tokens: &Tokens, offset: usize) -> Option<Token> {
+    let next = tokens.partition_point(|(range, _)| range.start <= offset);
+    let (range, token) = &tokens[next.checked_sub(1)?];
+    range.contains(&offset).then_some(*token)
 }
 
 fn leading_blanks(line: &Line) -> usize {
@@ -424,6 +441,28 @@ mod tests {
         assert_eq!(visible("```rust\na\n```", None), "a\n");
         assert_eq!(visible("```rust\na\n```", Some(9)), "```rust\na\n```");
         assert_eq!(visible("    a\n      b", None), "a\n  b");
+    }
+
+    #[test]
+    fn colors_code_inside_containers() {
+        let source = "> - x\n>\n>   ```js\n>   let я = `a\n>   b`\n>   ```\n\n```\nlet a\n```";
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let mut colored = Vec::new();
+        for block in parse(source) {
+            for line in style(&block, None, false, &|_| true) {
+                for (range, style) in line.runs {
+                    let start = block.start + line.start;
+                    let text = String::from_utf16(&units[start + range.start..start + range.end]).unwrap();
+                    colored.extend(style.token.map(|token| (text, token)));
+                }
+            }
+        }
+        let expected = [
+            ("let", Token::Keyword),
+            ("`a", Token::String),
+            ("b`", Token::String),
+        ];
+        assert_eq!(colored, expected.map(|(text, token)| (text.to_owned(), token)));
     }
 
     #[test]

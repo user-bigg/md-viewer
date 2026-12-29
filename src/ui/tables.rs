@@ -49,6 +49,11 @@ pub struct DrawnCell {
 }
 
 impl DrawnCell {
+    pub fn source_range(&self) -> Range<usize> {
+        let start = self.pieces.first().map_or(0, |(source, _)| source.start);
+        start..self.pieces.last().map_or(start, |(source, _)| source.end)
+    }
+
     pub fn drawn_range(&self, source: &Range<usize>) -> Option<Range<usize>> {
         let mut parts = self.pieces.iter().filter_map(|(from, to)| {
             let (start, end) = (source.start.max(from.start), source.end.min(from.end));
@@ -72,6 +77,15 @@ impl Grid {
     fn total(&self) -> f64 {
         total(&self.widths)
     }
+}
+
+fn column_ends(widths: &[f64]) -> Vec<f64> {
+    let mut end = -theme::TABLE_GAP;
+    let ends = widths.iter().map(|width| {
+        end += theme::TABLE_GAP + width;
+        end
+    });
+    ends.collect()
 }
 
 fn total(widths: &[f64]) -> f64 {
@@ -165,6 +179,7 @@ impl Tables {
     ) {
         let widths = self.shrink(styler, grid, available);
         let width = total(&widths);
+        let ends_of_columns = column_ends(&widths);
         for ((row, line), cells) in rows.iter().zip(lines).zip(&grid.cells) {
             let hidden = Style {
                 visibility: Visibility::Hidden,
@@ -188,6 +203,7 @@ impl Tables {
             let Some(look) = &mut line.look.table else {
                 continue;
             };
+            line.column_ends.clone_from(&ends_of_columns);
             look.mode = TableMode::Drawn;
             look.width = width as u32;
             look.key = key;
@@ -231,15 +247,23 @@ impl Tables {
         let mut smallest = vec![theme::TABLE_MIN_COLUMN; count];
         for row in &grid.cells {
             for (column, (_, pieces, _)) in row.iter().enumerate() {
-                for (style, text) in pieces
-                    .iter()
-                    .filter(|(style, _)| style.visibility == Visibility::Normal)
-                {
-                    for word in text.split_whitespace() {
-                        let width = self.width(styler, &vec![(*style, word.to_owned())]);
-                        smallest[column] = smallest[column].max(width.ceil() + 1.0);
+                let mut word = 0.0;
+                for (style, text) in pieces {
+                    if let Some(ch) = style.special {
+                        let label = vec![(Style::default(), special_text(ch))];
+                        let badge = vec![(*style, text.clone())];
+                        word += self.width(styler, &label).max(self.width(styler, &badge));
+                    } else if style.visibility == Visibility::Normal {
+                        for (index, part) in text.split(char::is_whitespace).enumerate() {
+                            if index > 0 {
+                                smallest[column] = smallest[column].max(f64::ceil(word) + 1.0);
+                                word = 0.0;
+                            }
+                            word += self.width(styler, &vec![(*style, part.to_owned())]);
+                        }
                     }
                 }
+                smallest[column] = smallest[column].max(f64::ceil(word) + 1.0);
             }
         }
         let fair = room / count.max(1) as f64;
@@ -317,10 +341,12 @@ fn draw_row(styler: &Styler, row: &Row, cells: &[MeasuredCell], widths: &[f64]) 
 }
 
 fn place(grid: &Grid, rows: &[&Row], lines: &mut [StyledLine]) {
+    let ends = column_ends(&grid.widths);
     for ((row, line), cells) in rows.iter().zip(lines).zip(&grid.cells) {
         let Some(look) = &mut line.look.table else {
             continue;
         };
+        line.column_ends.clone_from(&ends);
         look.width = grid.total() as u32;
         let mut column_start = 0.0;
         let mut position = 0.0;
@@ -367,7 +393,7 @@ fn attributed(styler: &Styler, pieces: &Pieces, for_drawing: bool) -> Retained<N
         let (style, text) = match style.special {
             Some(ch) if for_drawing => (Style::default(), special_text(ch)),
             Some(ch) => (*style, PLACEHOLDER.repeat(ch.len_utf16())),
-            None => (*style, text.clone()),
+            None => (*style, text.replace('\t', PLACEHOLDER)),
         };
         let attributes = styler.attributes(style);
         let piece = unsafe {
