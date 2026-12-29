@@ -218,10 +218,19 @@ impl Fragment {
             .and_then(|_| self.matches())
             .unwrap_or_default();
         let cells = details.row.iter().flat_map(|row| row.cells.iter().enumerate());
+        let selected = details.row.as_ref().and_then(|_| self.selection());
         for (_, cell) in cells.filter(|(column, _)| live.is_none_or(|live| live.column != *column)) {
             let mut bounds = cell.bounds;
             bounds.origin.x += left;
             bounds.origin.y += top - above + theme::TABLE_DRAWN_SHIFT;
+            if let Some((range, is_active)) = &selected
+                && let Some(range) = cell.drawn_range(range)
+            {
+                colors::selection(*is_active).setFill();
+                for part in parts_in_cell(&cell.text, bounds, slice::from_ref(&range)) {
+                    NSBezierPath::fillRect(part.frame);
+                }
+            }
             let drawn = found
                 .iter()
                 .filter_map(|(range, is_current)| Some((cell.drawn_range(range)?, *is_current)));
@@ -316,13 +325,36 @@ impl Fragment {
         });
     }
 
-    fn matches(&self) -> Option<Vec<(Range<usize>, bool)>> {
+    fn editor_and_start(&self) -> Option<(Retained<Editor>, usize)> {
         let manager = self.textLayoutManager()?;
         let view = manager.textContainer()?.textView(MainThreadMarker::new()?)?;
         let editor = view.downcast::<Editor>().ok()?;
         let document = manager.documentRange().location();
         let start = manager.offsetFromLocation_toLocation(&document, &self.rangeInElement().location());
-        let start = usize::try_from(start).ok()?;
+        Some((editor, usize::try_from(start).ok()?))
+    }
+
+    fn selection(&self) -> Option<(Range<usize>, bool)> {
+        let (editor, start) = self.editor_and_start()?;
+        let selection = editor.selectedRange();
+        let range = selection.location.saturating_sub(start)..selection.end().saturating_sub(start);
+        (selection.length > 0 && !range.is_empty()).then(|| (range, editor.is_active()))
+    }
+
+    pub fn drawn_top(&self) -> f64 {
+        let first = self.lines().and_then(|lines| lines.firstObject());
+        let look = self
+            .decoration()
+            .and_then(|decoration| decoration.details().look.table);
+        let above = match look.and_then(|table| table.live) {
+            Some(_) => theme::TABLE_ABOVE,
+            None => 0.0,
+        };
+        first.map_or(0.0, |line| line.typographicBounds().origin.y) - above + theme::TABLE_DRAWN_SHIFT
+    }
+
+    fn matches(&self) -> Option<Vec<(Range<usize>, bool)>> {
+        let (editor, start) = self.editor_and_start()?;
         let length = self.text()?.length();
         let mut matches = editor.finder()?.matches_in(start..start + length);
         for (range, _) in &mut matches {
@@ -414,11 +446,10 @@ impl Fragment {
             let height = theme::SPECIAL_HEIGHT;
             let y = baseline(line, CGPoint::ZERO) - middle - height / 2.0;
             let width = special_width(label);
-            for (index, start) in range.step_by(units).enumerate() {
+            for index in 0..range.len() / units {
                 let x = left + width * index as f64;
                 badges.push(Badge {
                     bounds: rect(x, y, width - theme::SPECIAL_MARGIN * 2.0, height),
-                    range: start..start + units,
                     label: label.retain(),
                 });
             }
@@ -448,7 +479,6 @@ impl Fragment {
 
 pub struct Badge {
     pub bounds: CGRect,
-    pub range: Range<usize>,
     label: Retained<NSString>,
 }
 
@@ -564,8 +594,58 @@ fn draw_matches_in_cell(text: &NSAttributedString, bounds: CGRect, found: &[(Ran
     }
 }
 
+struct CellLayout {
+    _storage: Retained<NSTextStorage>,
+    manager: Retained<NSLayoutManager>,
+    container: Retained<NSTextContainer>,
+}
+
+impl CellLayout {
+    fn new(text: &NSAttributedString, width: f64) -> Self {
+        let storage = NSTextStorage::new();
+        storage.setAttributedString(text);
+        let manager = NSLayoutManager::new();
+        let size = CGSize::new(width, f64::MAX);
+        let container = NSTextContainer::initWithSize(NSTextContainer::alloc(), size);
+        container.setLineFragmentPadding(0.0);
+        manager.addTextContainer(&container);
+        storage.addLayoutManager(&manager);
+        Self {
+            _storage: storage,
+            manager,
+            container,
+        }
+    }
+}
+
+pub fn index_in_cell(text: &NSAttributedString, bounds: CGRect, point: CGPoint) -> usize {
+    if text.length() == 0 {
+        return 0;
+    }
+    let layout = CellLayout::new(text, bounds.size.width);
+    let point = CGPoint::new(point.x - bounds.origin.x, point.y - bounds.origin.y);
+    let mut share = 0.0;
+    let index = unsafe {
+        layout
+            .manager
+            .characterIndexForPoint_inTextContainer_fractionOfDistanceBetweenInsertionPoints(
+                point,
+                &layout.container,
+                &mut share,
+            )
+    };
+    if index >= text.length() {
+        return text.length();
+    }
+    let letter = text.string().rangeOfComposedCharacterSequenceAtIndex(index);
+    if share > 0.5 {
+        letter.end()
+    } else {
+        letter.location
+    }
+}
+
 pub struct CellPart {
-    pub index: usize,
     pub frame: CGRect,
     baseline: f64,
 }
@@ -575,15 +655,9 @@ pub fn parts_in_cell(text: &NSAttributedString, bounds: CGRect, ranges: &[Range<
     if ranges.is_empty() {
         return parts;
     }
-    let storage = NSTextStorage::new();
-    storage.setAttributedString(text);
-    let manager = NSLayoutManager::new();
-    let size = CGSize::new(bounds.size.width, f64::MAX);
-    let container = NSTextContainer::initWithSize(NSTextContainer::alloc(), size);
-    container.setLineFragmentPadding(0.0);
-    manager.addTextContainer(&container);
-    storage.addLayoutManager(&manager);
-    for (index, range) in ranges.iter().enumerate() {
+    let layout = CellLayout::new(text, bounds.size.width);
+    let (manager, container) = (&layout.manager, &layout.container);
+    for range in ranges {
         let glyphs = unsafe {
             manager.glyphRangeForCharacterRange_actualCharacterRange(range.clone().into(), null_mut())
         };
@@ -592,12 +666,11 @@ pub fn parts_in_cell(text: &NSAttributedString, bounds: CGRect, ranges: &[Range<
             let mut line = NSRange::new(0, 0);
             let frame = unsafe { manager.lineFragmentRectForGlyphAtIndex_effectiveRange(glyph, &mut line) };
             let part = NSRange::new(glyph, glyphs.end().min(line.end()).max(glyph + 1) - glyph);
-            let mut place = manager.boundingRectForGlyphRange_inTextContainer(part, &container);
+            let mut place = manager.boundingRectForGlyphRange_inTextContainer(part, container);
             let baseline = bounds.origin.y + frame.origin.y + manager.locationForGlyphAtIndex(glyph).y;
             place.origin.x += bounds.origin.x;
             place.origin.y += bounds.origin.y;
             parts.push(CellPart {
-                index,
                 frame: place,
                 baseline,
             });

@@ -21,7 +21,7 @@ use super::{
     theme,
 };
 use crate::core::{
-    lines::LineKind,
+    lines::{LineKind, Nesting},
     markdown::Block,
     style::{self, Face, Look, Style, StyledLine, TableMode, Visibility},
     table::RowKind,
@@ -74,6 +74,14 @@ impl Styler {
         let mut lines = style::style(block, caret, edited, &|source| self.images.get(source).is_some());
         if block.lines.iter().any(|line| line.row.is_some()) {
             self.tables.arrange(self, block, &mut lines, caret);
+        }
+        for (line, source) in lines.iter_mut().zip(&block.lines) {
+            if let Some(marks) = quote_marks(&line.look) {
+                let start = source.prefix_text.len() - line.look.hanging.len();
+                let kerns = marks.kerns.into_iter();
+                line.kerns
+                    .extend(kerns.map(|(index, width)| (start + index, width)));
+            }
         }
         lines
     }
@@ -255,7 +263,12 @@ fn look_attributes(details: Details) -> Retained<Attributes> {
     paragraph.setMinimumLineHeight(height);
     paragraph.setMaximumLineHeight(height);
     paragraph.setHeadIndent(left);
-    paragraph.setFirstLineHeadIndent((left - text_width(&look.hanging, look)).max(0.0));
+    let hanging = left - text_width(&look.hanging, look);
+    let marks = quote_marks(look);
+    let first = marks
+        .as_ref()
+        .map_or(hanging, |marks| theme::GUTTER + marks.start);
+    paragraph.setFirstLineHeadIndent(first.max(0.0));
     paragraph.setTailIndent(-theme::GUTTER - card);
     set_tabs(&paragraph, look, left);
     let mut space_before = theme::gap(look.gap);
@@ -271,7 +284,10 @@ fn look_attributes(details: Details) -> Retained<Attributes> {
         paragraph.setMinimumLineHeight(height);
         paragraph.setMaximumLineHeight(height);
         paragraph.setBaseWritingDirection(NSWritingDirection::LeftToRight);
-        paragraph.setFirstLineHeadIndent(left + f64::from(table.indent) / 4.0);
+        let first = marks.map_or(left + f64::from(table.indent) / 4.0, |marks| {
+            theme::GUTTER + marks.start
+        });
+        paragraph.setFirstLineHeadIndent(first);
         if let Some(cell) = table.live {
             space_after += f64::from(cell.row_lines - cell.lines) * theme::TABLE_LINE;
             paragraph.setFirstLineHeadIndent(left + f64::from(cell.left));
@@ -354,6 +370,50 @@ fn font(style: Style) -> Retained<NSFont> {
     let traits = descriptor.symbolicTraits() | NSFontDescriptorSymbolicTraits::TraitItalic;
     NSFont::fontWithDescriptor_size(&descriptor.fontDescriptorWithSymbolicTraits(traits), size)
         .unwrap_or(font)
+}
+
+struct QuoteMarks {
+    start: f64,
+    kerns: Vec<(usize, f64)>,
+}
+
+fn quote_marks(look: &Look) -> Option<QuoteMarks> {
+    let text = &look.hanging;
+    let mut marks = text.match_indices('>').map(|(index, _)| index).peekable();
+    let first = *marks.peek()?;
+    let is_card = matches!(look.kind, LineKind::Code | LineKind::Fence);
+    let inset = match look.table {
+        Some(table) if table.live.is_some() => return None,
+        Some(table) => f64::from(table.indent) / 4.0,
+        None if is_card => theme::CARD_PADDING,
+        None => 0.0,
+    };
+    let quotes = look.nesting.iter().enumerate();
+    let mut bars = quotes
+        .filter(|(_, nesting)| **nesting == Nesting::Quote)
+        .map(|(index, _)| theme::indent(&look.nesting[..index]) + theme::QUOTE_MARK_OFFSET);
+    let mut position = bars.next()?;
+    let mut start = position - text_width(&text[..first], look);
+    let mut kerns = Vec::new();
+    while let Some(mark) = marks.next() {
+        let (end, target) = match marks.peek() {
+            Some(&next) => (next, bars.next()?),
+            None => {
+                let rest = text[mark + 1..].trim_start_matches(' ');
+                let target = theme::indent(&look.nesting) + inset - text_width(rest, look);
+                (text.len() - rest.len(), target)
+            }
+        };
+        let spare = target - position - text_width(&text[mark..end], look);
+        let is_last = marks.peek().is_none();
+        if is_last && spare < 0.0 {
+            start += spare;
+        } else {
+            kerns.push((end - 1, spare));
+        }
+        position = target;
+    }
+    Some(QuoteMarks { start, kerns })
 }
 
 fn text_width(text: &str, look: &Look) -> f64 {

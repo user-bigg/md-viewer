@@ -49,9 +49,23 @@ pub struct DrawnCell {
 }
 
 impl DrawnCell {
-    pub fn source_range(&self) -> Range<usize> {
-        let start = self.pieces.first().map_or(0, |(source, _)| source.start);
-        start..self.pieces.last().map_or(start, |(source, _)| source.end)
+    pub fn badges(&self) -> Vec<Range<usize>> {
+        let badges = self.pieces.iter().filter(|(from, to)| from.len() != to.len());
+        badges.map(|(_, to)| to.clone()).collect()
+    }
+
+    pub fn source_at(&self, drawn: usize) -> usize {
+        let piece = self.pieces.iter().find(|(_, to)| drawn <= to.end);
+        piece.map_or(self.caret, |(from, to)| {
+            let inside = drawn.saturating_sub(to.start);
+            if from.len() == to.len() {
+                from.start + inside
+            } else if inside * 2 < to.len() {
+                from.start
+            } else {
+                from.end
+            }
+        })
     }
 
     pub fn drawn_range(&self, source: &Range<usize>) -> Option<Range<usize>> {

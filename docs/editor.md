@@ -35,6 +35,8 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 
 - `Layout` subclasses `NSTextLayoutManager` because the system asks it for every selection rectangle and caret position. The system stretches a selection over the whole text container, far outside the page; the subclass cuts each rectangle to the text of its line. This keeps the system colors, focus states and dragging.
 - Badges and table columns are kerning after a character. Some macOS versions put the caret in the middle of the kerning, not after it, so the caret, clicks and highlights miss by half a badge. `Layout` measures the behavior of the running system once and corrects positions. Get positions from `layout::edge`, never from `locationForCharacterAtIndex`. Lines with right-to-left text are left to the system.
+- Hidden list and quote markers have no width, so the system would put a click left of the text before the whole marker. `Layout` reports their caret positions far outside the page instead: clicks and drags then choose the start of the text, and arrow keys still step through every character. Do not drop these positions, or `←` could not enter a marker. This holds only for the mouse and plain `↑` and `↓`: a keyboard selection that starts inside a marker must keep its start, or deleting it corrupts the list. The system caches caret positions, so switching between the two flushes its cache.
+- The system gives the space above a line to that line, and turns a click below the last line of a paragraph into its end. `Navigation` moves the point to the nearest line first, for clicks and drags alike. Table rows keep their padding, because it belongs to the cell.
 
 ## Restyling
 
@@ -77,6 +79,7 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 
 - A row is one line of text. Hidden pipes get a kerning that pushes the next cell to its column, so selection, undo and typing work as in any text.
 - A paragraph cannot wrap in several columns, so the layout fragment draws the cells of a table that does not fit. Only the cell with the caret is live text: the paragraph indents squeeze it into its column, where it wraps by itself. A click first makes the cell live, then goes to AppKit as usual.
+- In drawn cells the system knows neither letters nor lines, so the editor follows the mouse itself and the fragment draws the selection.
 - The caret can end up after the last hidden pipe, for example after a paste or `⌘→`. Move it into the cell before any key or typed text, or the edit breaks the row.
 - Column widths depend on every row. After an edit, rows whose spacing changed are restyled, not only the edited one. Widths of cell texts are cached.
 - A tab ignores kerning and moves the columns, so rows show tabs as no-break spaces.
@@ -97,7 +100,7 @@ AppKit gives control and zero-width characters no width, even with kerning. The 
 
 Some of them, such as U+200D, form one character with the letter before them, and the system would delete both. Backspace removes only the badge, because the reader sees two things. Forward delete still removes both: the caret cannot stand between them, and after a partial deletion the next press would remove the character before.
 
-Hints for badges are system tooltips. Their areas are added when the pointer enters the line, before it reaches a badge, and are dropped at every restyling, because badges move.
+Hints for badges are system tooltips. Their areas must exist before the pointer arrives: the system does not notice a pointer that is already inside a new area. So all badges on screen get them shortly after every restyling, scroll and resize.
 
 ## Images
 

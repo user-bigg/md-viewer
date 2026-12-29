@@ -6,21 +6,23 @@ use std::{
     ptr::{NonNull, null_mut},
 };
 
+use block2::RcBlock;
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel},
+    runtime::{AnyClass, AnyObject, Bool, NSObjectProtocol, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType,
-    NSPasteboard, NSPasteboardTypeString, NSScrollView, NSSelectionAffinity, NSTextContainer,
+    NSApplication, NSAutoresizingMaskOptions, NSColor, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSEventType, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSSelectionAffinity, NSTextContainer,
     NSTextContentManagerDelegate, NSTextContentStorage, NSTextContentStorageDelegate, NSTextDelegate,
     NSTextElement, NSTextFinderAction, NSTextInputClient, NSTextInsertionIndicator, NSTextLayoutFragment,
-    NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextRange,
-    NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
-    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSTextViewportLayoutController, NSToolTipTag,
-    NSView, NSWorkspace,
+    NSTextLayoutFragmentEnumerationOptions, NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation,
+    NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate,
+    NSTextStorageEditActions, NSTextStorageObserving, NSTextView, NSTextViewDelegate,
+    NSTextViewportLayoutController, NSToolTipTag, NSView, NSWindowDidBecomeKeyNotification,
+    NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_foundation::{
     NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString,
@@ -33,6 +35,7 @@ use super::{
     layout::{Layout, edge, has_right_to_left},
     scroll::Scroll,
     styler::{self, Styler},
+    tables::DrawnCell,
     theme,
 };
 use crate::core::{
@@ -41,7 +44,6 @@ use crate::core::{
     lines::{self, LineKind, MarkerKind},
     links,
     markdown::{self, Block},
-    specials,
     style::{Face, StyledLine, TableLook},
     table::{self, Direction, RowKind},
     table_keys,
@@ -64,7 +66,9 @@ pub struct Ivars {
     finder: OnceCell<Retained<Finder>>,
     content: OnceCell<Retained<NSTextContentStorage>>,
     hints: RefCell<Vec<NSToolTipTag>>,
-    hinted_line: Cell<Option<(usize, NSRect, NSPoint)>>,
+    hinted: RefCell<Vec<NSRect>>,
+    selects_drawn: Cell<bool>,
+    is_dragging: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -99,7 +103,7 @@ struct Anchor {
 
 struct Hit {
     decoration: Retained<Decoration>,
-    frame: NSRect,
+    drawn_top: f64,
     location: usize,
     point: NSPoint,
 }
@@ -123,6 +127,9 @@ impl Hit {
     }
 }
 
+const BADGE_HINT: &str = "Invisible character";
+const HINT_DELAY: f64 = 0.1;
+const SCROLL_PERIOD: f64 = 0.05;
 const BOM: &str = "\u{feff}";
 const HIDDEN_CARET: f64 = -1000.0;
 const RESTORE_ATTEMPTS: usize = 6;
@@ -184,6 +191,18 @@ define_class!(
             self.restyle_changes();
         }
 
+        #[unsafe(method(prepareHints))]
+        fn prepare_hints_now(&self) {
+            self.prepare_hints();
+        }
+
+        #[unsafe(method(activityChanged:))]
+        fn activity_changed(&self, _notification: &NSNotification) {
+            if self.ivars().selects_drawn.get() {
+                self.redraw();
+            }
+        }
+
         #[unsafe(method(undoFinished:))]
         fn undo_finished(&self, _notification: &NSNotification) {
             self.restyle_changes();
@@ -202,34 +221,16 @@ define_class!(
             if accepted {
                 self.ivars().focused.set(false);
                 self.move_caret(None);
+                if self.ivars().selects_drawn.get() {
+                    self.redraw();
+                }
             }
             accepted
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            let point = self.convertPoint_fromView(event.locationInWindow(), None);
-            if event.modifierFlags().contains(NSEventModifierFlags::Command)
-                && let Some((_, target)) = self.link_at(point)
-            {
-                self.open_target(&target);
-                return;
-            }
-            let plain = !event.modifierFlags().intersects(NSEventModifierFlags::Shift);
-            if plain {
-                self.wake_drawn_cell(point);
-            }
-            if plain && (self.toggle_task_at(point) || self.click_image(point, event.clickCount())) {
-                return;
-            }
-            self.setEditable(true);
-            let cell = self.cell_at(point).filter(|_| plain);
-            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
-            self.follow_selection();
-            if let Some(cell) = cell {
-                self.stay_in_cell(&cell, event.clickCount());
-            }
-            self.leave_table_syntax(Direction::Nearest);
+            self.with_closed_prefixes(|| self.press_mouse(event));
         }
 
         #[unsafe(method(insertNewline:))]
@@ -276,6 +277,9 @@ define_class!(
         #[unsafe(method(readSelectionFromPasteboard:type:))]
         fn read_pasteboard(&self, pasteboard: &NSPasteboard, kind: &NSString) -> bool {
             let text = pasteboard.stringForType(unsafe { NSPasteboardTypeString });
+            if text.as_deref().is_some_and(|text| !starts_row(text)) {
+                self.start_paragraph_below_table();
+            }
             text.is_some_and(|text| self.paste_into_table(&text.to_string()))
                 || unsafe { msg_send![super(self), readSelectionFromPasteboard: pasteboard, type: kind] }
         }
@@ -316,6 +320,9 @@ define_class!(
             let is_typed = range == before || range.location == NSNotFound as usize;
             if is_typed {
                 self.clear_selected_cells(true);
+                if !text.downcast_ref::<NSString>().is_some_and(starts_row) {
+                    self.start_paragraph_below_table();
+                }
             }
             self.settle_in_cell();
             let key = text
@@ -340,6 +347,7 @@ define_class!(
         fn set_marked_text(&self, text: &AnyObject, selected: NSRange, range: NSRange) {
             if !self.hasMarkedText() && (range.location == NSNotFound as usize || range == self.selectedRange()) {
                 self.clear_selected_cells(true);
+                self.start_paragraph_below_table();
                 self.settle_in_cell();
             }
             let _: () = unsafe {
@@ -363,6 +371,10 @@ define_class!(
                 "deleteWordForward:" if self.is_at_cell_edge(Direction::Forward) => Some(Key::Delete),
                 _ => None,
             };
+            if name == "deleteWordBackward:" && self.is_below_table() {
+                let _: () = unsafe { msg_send![self, deleteBackward: None::<&AnyObject>] };
+                return;
+            }
             let is_done = key.is_some_and(|key| self.press(key))
                 || name == "deleteWordBackward:" && self.delete_badge()
                 || self.delete_word_in_cell(&name);
@@ -370,7 +382,13 @@ define_class!(
                 return;
             }
             let before = self.drawn_place();
-            let _: () = unsafe { msg_send![super(self), doCommandBySelector: command] };
+            let run = || {
+                let _: () = unsafe { msg_send![super(self), doCommandBySelector: command] };
+            };
+            match name.as_ref() {
+                "moveUp:" | "moveDown:" => self.with_closed_prefixes(run),
+                _ => run(),
+            }
             if !name.starts_with("move") || name.contains("ModifySelection") {
                 return;
             }
@@ -422,10 +440,10 @@ define_class!(
             &self,
             _view: &NSView,
             _tag: NSToolTipTag,
-            point: NSPoint,
+            _point: NSPoint,
             _data: *mut c_void,
         ) -> Retained<NSString> {
-            NSString::from_str(&self.hint_at(point).unwrap_or_default())
+            NSString::from_str(BADGE_HINT)
         }
 
         #[unsafe(method(updateInsertionPointStateAndRestartTimer:))]
@@ -510,6 +528,10 @@ define_class!(
             } else {
                 self.follow_selection();
             }
+            let selects_drawn = self.selects_table();
+            if self.ivars().selects_drawn.replace(selects_drawn) || selects_drawn {
+                self.redraw();
+            }
         }
     }
 );
@@ -565,6 +587,11 @@ impl Editor {
         } {
             unsafe {
                 center.addObserver_selector_name_object(&editor, sel!(undoFinished:), Some(name), None);
+            }
+        }
+        for name in unsafe { [NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification] } {
+            unsafe {
+                center.addObserver_selector_name_object(&editor, sel!(activityChanged:), Some(name), None);
             }
         }
         editor
@@ -954,7 +981,7 @@ impl Editor {
     fn settle_in_cell(&self) {
         self.restyle_changes();
         let selection = self.selectedRange();
-        if !self.is_editing() || selection.length > 0 || self.hasMarkedText() {
+        if !self.is_editing() || selection.length > 0 || self.hasMarkedText() || self.is_below_table() {
             return;
         }
         let place = self.with_block(selection.location, |block, caret| {
@@ -1071,9 +1098,6 @@ impl Editor {
         };
         let point = self.convertPoint_fromView(location, None);
         let is_inside = contains(self.visibleRect(), point);
-        if is_inside {
-            self.prepare_hints(point);
-        }
         let is_command = event.modifierFlags().contains(NSEventModifierFlags::Command);
         let link = self.link_at(point).filter(|_| is_command && is_inside);
         let hit = self.hit(point).filter(|_| is_inside);
@@ -1109,132 +1133,251 @@ impl Editor {
         Some((NSRange::new(start + range.start, range.len()), target))
     }
 
-    pub fn hint_at(&self, point: NSPoint) -> Option<String> {
-        if self.hasMarkedText() || self.ivars().stale.get() {
-            return None;
+    pub fn prepare_hints_later(&self) {
+        let none = None::<&AnyObject>;
+        unsafe {
+            let class: &AnyClass = Self::class();
+            let _: () = msg_send![
+                class,
+                cancelPreviousPerformRequestsWithTarget: self,
+                selector: sel!(prepareHints),
+                object: none
+            ];
+            let _: () = msg_send![self, performSelector: sel!(prepareHints), withObject: none, afterDelay: HINT_DELAY];
         }
-        let (_, range) = self
-            .badges_near(point)
-            .into_iter()
-            .find(|(bounds, _)| contains(*bounds, point))?;
-        let mut hints: Vec<String> = Vec::new();
-        for (_, ch) in specials::find(&self.text(range)) {
-            let hint = specials::explain(ch);
-            if !hints.contains(&hint) {
-                hints.push(hint);
-            }
-        }
-        (!hints.is_empty()).then(|| hints.join("\n\n"))
     }
 
-    fn prepare_hints(&self, point: NSPoint) {
-        let hit = self.hit(point);
-        let origin = self.textContainerOrigin();
-        let line = hit
-            .filter(|hit| hit.decoration.details().look.has_specials && !self.ivars().stale.get())
-            .map(|hit| (hit.location, hit.frame, origin));
-        if self.ivars().hinted_line.get() == line {
+    fn prepare_hints(&self) {
+        let badges = self.shown_badges();
+        if *self.ivars().hinted.borrow() == badges {
             return;
         }
-        self.forget_hints();
-        self.ivars().hinted_line.set(line);
-        if line.is_none() {
-            return;
-        }
-        let add = |(bounds, _)| unsafe { self.addToolTipRect_owner_userData(bounds, self, null_mut()) };
-        let tags = self.badges_near(point).into_iter().map(add).collect();
-        self.ivars().hints.replace(tags);
-    }
-
-    fn forget_hints(&self) {
-        self.ivars().hinted_line.set(None);
         for tag in self.ivars().hints.take() {
             self.removeToolTip(tag);
         }
+        let add = |bounds: &NSRect| unsafe { self.addToolTipRect_owner_userData(*bounds, self, null_mut()) };
+        let tags = badges.iter().map(add).collect();
+        self.ivars().hints.replace(tags);
+        self.ivars().hinted.replace(badges);
     }
 
-    fn badges_near(&self, point: NSPoint) -> Vec<(NSRect, NSRange)> {
+    fn shown_badges(&self) -> Vec<NSRect> {
+        let badges = RefCell::new(Vec::new());
+        let Some(manager) = self.textLayoutManager() else {
+            return Vec::new();
+        };
+        let Some(shown) = manager.textViewportLayoutController().viewportRange() else {
+            return Vec::new();
+        };
+        let bottom = {
+            let visible = self.visibleRect();
+            visible.origin.y + visible.size.height - self.textContainerOrigin().y
+        };
+        let collect = RcBlock::new(|fragment: NonNull<NSTextLayoutFragment>| {
+            let fragment = unsafe { fragment.as_ref() };
+            if fragment.layoutFragmentFrame().origin.y > bottom {
+                return Bool::NO;
+            }
+            if let Some(line) = fragment.downcast_ref::<Fragment>() {
+                badges.borrow_mut().extend(self.badges_in(line));
+            }
+            Bool::YES
+        });
+        let options = NSTextLayoutFragmentEnumerationOptions::empty();
+        manager.enumerateTextLayoutFragmentsFromLocation_options_usingBlock(
+            Some(&shown.location()),
+            options,
+            &collect,
+        );
+        drop(collect);
+        badges.into_inner()
+    }
+
+    fn badges_in(&self, line: &Fragment) -> Vec<NSRect> {
+        let Some(decoration) = line.decoration().filter(|line| line.details().look.has_specials) else {
+            return Vec::new();
+        };
         let origin = self.textContainerOrigin();
-        let place = NSPoint::new(point.x - origin.x, point.y - origin.y);
-        let fragment = self
-            .textLayoutManager()
-            .and_then(|manager| manager.textLayoutFragmentForPosition(place));
-        let (Some(fragment), Some(hit)) = (fragment, self.hit(point)) else {
-            return Vec::new();
-        };
-        let frame = fragment.layoutFragmentFrame();
-        let Ok(line) = fragment.downcast::<Fragment>() else {
-            return Vec::new();
-        };
+        let frame = line.layoutFragmentFrame();
         let moved = |bounds: NSRect, x: f64| {
             let y = origin.y + frame.origin.y + bounds.origin.y;
             NSRect::new(NSPoint::new(origin.x + x + bounds.origin.x, y), bounds.size)
         };
-        let badges = line.badges().into_iter().map(|badge| {
-            let range = NSRange::new(hit.location + badge.range.start, badge.range.len());
-            (moved(badge.bounds, frame.origin.x), range)
-        });
-        let mut badges: Vec<_> = badges.collect();
-        let details = hit.decoration.details();
+        let badges = line.badges().into_iter();
+        let mut badges: Vec<_> = badges.map(|badge| moved(badge.bounds, frame.origin.x)).collect();
+        let details = decoration.details();
         let live = details.look.table.and_then(|table| table.live);
         let left = theme::GUTTER + theme::indent(&details.look.nesting);
-        let first = line.lines().and_then(|lines| lines.firstObject());
-        let above = if live.is_some() { theme::TABLE_ABOVE } else { 0.0 };
-        let top = first.map_or(0.0, |line| line.typographicBounds().origin.y) - above;
+        let top = line.drawn_top();
         for (column, cell) in details.row.iter().flat_map(|row| row.cells.iter().enumerate()) {
             if live.is_some_and(|live| live.column == column) {
                 continue;
             }
-            let source = cell.source_range();
-            let start = hit.location + source.start;
-            if start + source.len() > self.string().length() {
-                continue;
-            }
-            let specials = specials::find(&self.text(NSRange::new(start, source.len())));
-            let ranges: Vec<_> = specials
-                .into_iter()
-                .map(|(range, _)| source.start + range.start..source.start + range.end)
-                .collect();
-            let drawn: Vec<_> = ranges
-                .iter()
-                .filter_map(|range| cell.drawn_range(range))
-                .collect();
-            for part in fragment::parts_in_cell(&cell.text, cell.bounds, &drawn) {
-                let mut bounds = part.frame;
-                bounds.origin.y += top + theme::TABLE_DRAWN_SHIFT;
-                let range = &ranges[part.index];
-                badges.push((
-                    moved(bounds, left),
-                    NSRange::new(hit.location + range.start, range.len()),
-                ));
+            for mut part in fragment::parts_in_cell(&cell.text, cell.bounds, &cell.badges()) {
+                part.frame.origin.y += top;
+                badges.push(moved(part.frame, left));
             }
         }
         badges
     }
 
+    pub fn is_active(&self) -> bool {
+        self.ivars().focused.get() && self.window().is_some_and(|window| window.isKeyWindow())
+    }
+
+    fn selects_table(&self) -> bool {
+        let selection = self.selectedRange();
+        let Ok(state) = self.ivars().state.try_borrow() else {
+            return selection.length > 0;
+        };
+        let first = block_at(&state.blocks, selection.location).unwrap_or(0);
+        let mut blocks = state.blocks[first.min(state.blocks.len())..]
+            .iter()
+            .take_while(|block| block.start < selection.end());
+        selection.length > 0 && blocks.any(|block| block.lines.iter().any(|line| line.row.is_some()))
+    }
+
+    fn drawn_offset(&self, point: NSPoint) -> Option<usize> {
+        let hit = self.hit(point)?;
+        let details = hit.decoration.details();
+        let row = details.row.as_ref()?;
+        let x = hit.point.x - theme::GUTTER - theme::indent(&details.look.nesting);
+        let is_near =
+            |cell: &DrawnCell| x < cell.bounds.origin.x + cell.bounds.size.width + theme::TABLE_GAP / 2.0;
+        let column = row.cells.iter().position(is_near).unwrap_or(row.cells.len() - 1);
+        let live = details.look.table.and_then(|table| table.live);
+        if live.is_some_and(|live| live.column == column) {
+            return None;
+        }
+        let cell = &row.cells[column];
+        let place = NSPoint::new(x, hit.point.y - hit.drawn_top);
+        let index = fragment::index_in_cell(&cell.text, cell.bounds, place);
+        Some(hit.location + cell.source_at(index))
+    }
+
+    fn inside_live_cell(&self, point: NSPoint) -> Option<NSPoint> {
+        let hit = self.hit(point)?;
+        let details = hit.decoration.details();
+        let live = details.look.table?.live?;
+        let bounds = details.row.as_ref()?.cells[live.column].bounds;
+        let origin = self.textContainerOrigin();
+        let left = origin.x + theme::GUTTER + theme::indent(&details.look.nesting) + bounds.origin.x;
+        let top = point.y - hit.point.y + hit.drawn_top + bounds.origin.y;
+        Some(NSPoint::new(
+            point.x.clamp(left, left + bounds.size.width),
+            point
+                .y
+                .clamp(top + LINE_EDGE, top + bounds.size.height - LINE_EDGE),
+        ))
+    }
+
+    fn offset_at(&self, point: NSPoint) -> usize {
+        self.drawn_offset(point).unwrap_or_else(|| {
+            let point = self.inside_live_cell(point).unwrap_or(point);
+            let offset = self.characterIndexForInsertionAtPoint(point);
+            match self.cell_at(point) {
+                Some(cell) => offset.clamp(cell.start, cell.end),
+                None => self.past_closed_prefix(offset),
+            }
+        })
+    }
+
+    fn past_closed_prefix(&self, offset: usize) -> usize {
+        let caret = self.ivars().state.try_borrow().ok().and_then(|state| state.caret);
+        let start = self.with_block(offset, |block, local| {
+            let mut lines = block.lines.iter();
+            let line = lines.find(|line| line.prefix.contains(&local))?;
+            let is_open = caret
+                .and_then(|caret| caret.checked_sub(block.start))
+                .is_some_and(|caret| line.prefix.contains(&caret));
+            (!is_open).then_some(block.start + line.prefix.end)
+        });
+        start.unwrap_or(offset)
+    }
+
+    fn drag_from_drawn_cell(&self, event: &NSEvent) -> bool {
+        let place = |event: &NSEvent| self.convertPoint_fromView(event.locationInWindow(), None);
+        let is_drawn = |hit: Hit| hit.decoration.details().row.is_some();
+        let Some(window) = self
+            .window()
+            .filter(|_| self.hit(place(event)).is_some_and(is_drawn))
+        else {
+            return false;
+        };
+        let start = self.offset_at(place(event));
+        self.setEditable(true);
+        window.makeFirstResponder(Some(self));
+        self.ivars().is_dragging.set(true);
+        let mask = NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp | NSEventMask::Periodic;
+        let mut last: Option<Retained<NSEvent>> = None;
+        NSEvent::startPeriodicEventsAfterDelay_withPeriod(SCROLL_PERIOD, SCROLL_PERIOD);
+        while let Some(next) = window.nextEventMatchingMask(mask) {
+            match next.r#type() {
+                NSEventType::LeftMouseUp => break,
+                NSEventType::LeftMouseDragged => last = Some(next),
+                _ if last.as_ref().is_none_or(|last| !self.autoscroll(last)) => continue,
+                _ => {}
+            }
+            if let Some(last) = &last {
+                self.select_between(start, self.offset_at(place(last)));
+            }
+        }
+        NSEvent::stopPeriodicEvents();
+        self.ivars().is_dragging.set(false);
+        if last.is_none() || self.selectedRange().length == 0 {
+            self.start_editing_at(start);
+        } else {
+            self.follow_selection();
+        }
+        true
+    }
+
+    fn end_in_drawn_cell(&self, start: usize) -> bool {
+        let place = self.released_mouse().filter(|_| self.selectedRange().length > 0);
+        let end = place.and_then(|place| self.drawn_offset(place));
+        if let Some(end) = end {
+            self.select_between(start, end);
+        }
+        end.is_some()
+    }
+
+    fn select_between(&self, start: usize, end: usize) {
+        let range = NSRange::from(start.min(end)..start.max(end));
+        if self.selectedRange() != range {
+            self.setSelectedRange(range);
+        }
+    }
+
+    fn is_below_table(&self) -> bool {
+        let caret = self.selectedRange();
+        let text = self.string();
+        let is_last = caret.length == 0 && caret.location == text.length() && caret.location > 0;
+        let ends_line = |unit: u16| matches!(unit, 0x0A | 0x0D | 0x2029);
+        is_last
+            && ends_line(text.characterAtIndex(caret.location - 1))
+            && self
+                .with_block(caret.location, |block, caret| table::row_at(&block.lines, caret))
+                .is_some()
+    }
+
+    fn start_paragraph_below_table(&self) {
+        self.restyle_changes();
+        if !self.isEditable() || self.hasMarkedText() || !self.is_below_table() {
+            return;
+        }
+        let end = self.selectedRange().location;
+        let text = self.ivars().state.borrow().newline.to_owned();
+        let caret = end + text.encode_utf16().count();
+        self.apply_edit(Edit {
+            range: end..end,
+            text,
+            caret,
+        });
+    }
+
     fn toggle_task_at(&self, point: NSPoint) -> bool {
         self.hit(point)
             .is_some_and(|hit| hit.is_checkbox() && self.toggle_task(hit.location))
-    }
-
-    fn wake_drawn_cell(&self, point: NSPoint) {
-        let Some(hit) = self.hit(point) else {
-            return;
-        };
-        let details = hit.decoration.details();
-        let Some(row) = &details.row else {
-            return;
-        };
-        let x = hit.point.x - theme::GUTTER - theme::indent(&details.look.nesting);
-        let column = row
-            .cells
-            .iter()
-            .position(|cell| x < cell.bounds.origin.x + cell.bounds.size.width + theme::TABLE_GAP / 2.0)
-            .unwrap_or(row.cells.len() - 1);
-        let live = details.look.table.and_then(|table| table.live);
-        if live.is_none_or(|live| live.column != column) {
-            self.start_editing_at(hit.location + row.cells[column].caret);
-        }
     }
 
     fn cell_at(&self, point: NSPoint) -> Option<Range<usize>> {
@@ -1257,7 +1400,7 @@ impl Editor {
         let selection = self.selectedRange();
         let (mut start, mut end) = (selection.location, selection.end());
         if selection.length > 0 && clicks == 1 {
-            let Some(last) = self.cell_under_released_mouse() else {
+            let Some(last) = self.released_mouse().and_then(|place| self.cell_at(place)) else {
                 return;
             };
             start = start.max(cell.start.min(last.start));
@@ -1274,10 +1417,10 @@ impl Editor {
         }
     }
 
-    fn cell_under_released_mouse(&self) -> Option<Range<usize>> {
+    fn released_mouse(&self) -> Option<NSPoint> {
         let event = NSApplication::sharedApplication(self.mtm()).currentEvent()?;
         let is_release = event.r#type() == NSEventType::LeftMouseUp;
-        is_release.then(|| self.cell_at(self.convertPoint_fromView(event.locationInWindow(), None)))?
+        is_release.then(|| self.convertPoint_fromView(event.locationInWindow(), None))
     }
 
     fn delete_badge(&self) -> bool {
@@ -1324,7 +1467,10 @@ impl Editor {
     }
 
     fn leave_table_syntax(&self, direction: Direction) {
-        let Some((_, start, caret)) = self.table_look().filter(|_| self.is_editing()) else {
+        let Some((_, start, caret)) = self
+            .table_look()
+            .filter(|_| self.is_editing() && !self.is_below_table())
+        else {
             return;
         };
         let place = {
@@ -1357,10 +1503,17 @@ impl Editor {
         let document = manager.documentRange().location();
         let location = manager.offsetFromLocation_toLocation(&document, &start);
         let frame = fragment.layoutFragmentFrame();
-        let decoration = fragment.downcast::<Fragment>().ok()?.decoration()?;
+        let line = fragment.downcast::<Fragment>().ok()?;
+        let decoration = line.decoration()?;
+        let lines = line.lines()?;
+        let extra = lines.iter().find(|line| line.characterRange().length == 0);
+        let bottom = extra.map_or(frame.size.height, |line| line.typographicBounds().origin.y);
+        if point.y >= frame.origin.y + bottom {
+            return None;
+        }
         Some(Hit {
             decoration,
-            frame,
+            drawn_top: line.drawn_top(),
             location: location as NSUInteger,
             point: NSPoint::new(point.x, point.y - frame.origin.y),
         })
@@ -1559,9 +1712,8 @@ impl Editor {
             let inside = anchor.offset - inset;
             let offset = match anchor.image_height {
                 Some(height) if inside > 0.0 => inset + inside * frame.size.height / height,
-                _ => anchor
-                    .offset
-                    .min(inset + (frame.size.height - LINE_EDGE).max(0.0)),
+                _ if inside < frame.size.height => anchor.offset,
+                _ => inset + (frame.size.height - LINE_EDGE).max(0.0),
             };
             let top = (frame.origin.y + offset).max(0.0);
             let bounds = clip.bounds();
@@ -1585,7 +1737,73 @@ impl Editor {
         self.fit_caret();
     }
 
+    fn press_mouse(&self, event: &NSEvent) {
+        self.finish_input();
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        if event.modifierFlags().contains(NSEventModifierFlags::Command)
+            && let Some((_, target)) = self.link_at(point)
+        {
+            self.open_target(&target);
+            return;
+        }
+        let plain = !event.modifierFlags().intersects(NSEventModifierFlags::Shift);
+        if !plain
+            && self.isEditable()
+            && let Some(end) = self.drawn_offset(point)
+        {
+            let selection = self.selectedRange();
+            let is_before = end < selection.location;
+            self.select_between(
+                if is_before {
+                    selection.end()
+                } else {
+                    selection.location
+                },
+                end,
+            );
+            return;
+        }
+        if plain
+            && event.clickCount() > 1
+            && let Some(place) = self.drawn_offset(point)
+        {
+            self.start_editing_at(place);
+        }
+        if plain && (self.toggle_task_at(point) || self.click_image(point, event.clickCount())) {
+            return;
+        }
+        self.setEditable(true);
+        if plain && event.clickCount() == 1 && self.drag_from_drawn_cell(event) {
+            return;
+        }
+        let cell = self.cell_at(point).filter(|_| plain);
+        let start = self.offset_at(point);
+        let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+        self.follow_selection();
+        if plain && event.clickCount() == 1 && self.end_in_drawn_cell(start) {
+            return;
+        }
+        if let Some(cell) = cell {
+            self.stay_in_cell(&cell, event.clickCount());
+        }
+        self.leave_table_syntax(Direction::Nearest);
+    }
+
+    fn with_closed_prefixes(&self, act: impl FnOnce()) {
+        let layout = self
+            .textLayoutManager()
+            .and_then(|layout| layout.downcast::<Layout>().ok());
+        let before = layout.as_ref().map(|layout| layout.close_prefixes(true));
+        act();
+        if let (Some(layout), Some(before)) = (layout, before) {
+            layout.close_prefixes(before);
+        }
+    }
+
     fn follow_selection(&self) {
+        if self.ivars().is_dragging.get() {
+            return;
+        }
         let selection = self.selectedRange();
         if self.is_editing() && selection.length == 0 {
             self.move_caret(Some(selection.location));
@@ -1807,6 +2025,7 @@ impl Editor {
             }
         }
         self.resize_column(self.column());
+        self.prepare_hints_later();
     }
 
     fn column(&self) -> f64 {
@@ -1843,7 +2062,7 @@ impl Editor {
             state.styler.apply(&storage, line);
         }
         storage.endEditing();
-        self.forget_hints();
+        self.prepare_hints_later();
         state.styler.finish();
     }
 }
@@ -1866,6 +2085,19 @@ impl State {
             .iter()
             .flat_map(|block| self.style(block))
             .collect()
+    }
+}
+
+fn starts_row(text: &NSString) -> bool {
+    if text.length() == 0 {
+        return true;
+    }
+    let units = (0..text.length()).map(|index| text.characterAtIndex(index));
+    let mut visible = units.skip_while(|unit| matches!(unit, 0x09 | 0x20));
+    match visible.next() {
+        Some(0x7C) => true,
+        Some(0x0A | 0x0D) => visible.all(|unit| matches!(unit, 0x0A | 0x0D)),
+        _ => false,
     }
 }
 

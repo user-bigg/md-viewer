@@ -42,6 +42,7 @@ pub const TAB_STOPS: u32 = 20;
 pub const LIST_INDENT: f64 = 24.0;
 pub const QUOTE_INDENT: f64 = 20.0;
 pub const QUOTE_BAR: f64 = 2.0;
+pub const QUOTE_MARK_OFFSET: f64 = 6.0;
 pub const QUOTE_BAR_INSET: f64 = 4.0;
 pub const BULLET_SIZE: f64 = 5.0;
 pub const BULLET_OFFSET: f64 = 16.0;

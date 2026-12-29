@@ -53,6 +53,7 @@ pub struct Look {
     pub last: bool,
     pub tabs_before: usize,
     pub tabs_after: usize,
+    pub closed_prefix: usize,
     pub has_specials: bool,
     pub table: Option<TableLook>,
 }
@@ -145,6 +146,7 @@ pub fn style(
             line.prefix.end,
         ]);
         edges.extend(line.marker.map(|marker| marker.start));
+        edges.push(line.range.start + number_end(line));
         for cell in line.row.iter().flat_map(|row| &row.cells) {
             let shown = cell.shown(caret);
             edges.extend([shown.start, shown.end]);
@@ -267,7 +269,7 @@ fn look(line: &Line, caret: Option<usize>, can_show_image: &dyn Fn(&str) -> bool
     let hanging = match (&line.marker, &kind) {
         _ if prefix_revealed => line.prefix_text[leading_blanks(line)..].replace('\t', " "),
         (Some(marker), _) if marker.kind == MarkerKind::Number => {
-            line.prefix_text[marker.lead..].replace('\t', " ")
+            line.prefix_text[marker.lead..number_end(line)].replace('\t', " ")
         }
         (None, LineKind::Heading(_)) if line.nesting.is_empty() && line.hashes > 0 => {
             format!("{} ", "#".repeat(if revealed { line.hashes } else { 1 }))
@@ -284,6 +286,10 @@ fn look(line: &Line, caret: Option<usize>, can_show_image: &dyn Fn(&str) -> bool
         kind,
         tabs_before: tabs(&line.prefix_text[..hidden]),
         tabs_after: tabs(&line.prefix_text[hidden..]),
+        closed_prefix: match caret {
+            Some(caret) if line.prefix.contains(&caret) => leading_blanks(line),
+            _ => line.prefix_text.len(),
+        },
         has_specials: !line.specials.is_empty(),
         table: None,
         nesting: line.nesting.clone(),
@@ -302,6 +308,12 @@ fn token_at(tokens: &Tokens, offset: usize) -> Option<Token> {
     let next = tokens.partition_point(|(range, _)| range.start <= offset);
     let (range, token) = &tokens[next.checked_sub(1)?];
     range.contains(&offset).then_some(*token)
+}
+
+fn number_end(line: &Line) -> usize {
+    let text = &line.prefix_text;
+    let after = line.marker.map_or(0, |marker| marker.lead);
+    text[after..].find('>').map_or(text.len(), |index| after + index)
 }
 
 fn leading_blanks(line: &Line) -> usize {
@@ -338,7 +350,8 @@ fn line_style(line: &Line, look: &Look) -> Style {
 fn prefix_style(line: &Line, segment: &Range<usize>, caret: Option<usize>) -> Style {
     let numbered = line
         .marker
-        .is_some_and(|marker| marker.kind == MarkerKind::Number && segment.start >= marker.start);
+        .is_some_and(|marker| marker.kind == MarkerKind::Number && segment.start >= marker.start)
+        && segment.start < line.range.start + number_end(line);
     let visibility = if in_prefix(line, caret) && segment.start >= line.range.start + leading_blanks(line) {
         Visibility::Pale
     } else if numbered {
@@ -487,6 +500,8 @@ mod tests {
     #[test]
     fn hides_quote_markers_on_every_line() {
         assert_eq!(visible("> a\n> b\n>> c", None), "a\nb\nc");
+        assert_eq!(visible("1. > a\n   > b", None), "1. a\nb");
+        assert_eq!(visible("1. > a", Some(3)), "1. > a");
         assert_eq!(looks("> a\n>\n> b")[1].nesting, [Nesting::Quote]);
     }
 

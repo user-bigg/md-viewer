@@ -35,6 +35,13 @@ pub fn token(token: Token) -> Retained<NSColor> {
     dynamic(hex(light), hex(dark))
 }
 
+pub fn selection(is_active: bool) -> Retained<NSColor> {
+    match is_active {
+        true => NSColor::selectedTextBackgroundColor(),
+        false => NSColor::unemphasizedSelectedTextBackgroundColor(),
+    }
+}
+
 fn hex(value: u32) -> Retained<NSColor> {
     let part = |shift: u32| f64::from(value >> shift & 0xFF) / 255.0;
     color([part(16), part(8), part(0)], 1.0)

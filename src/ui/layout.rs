@@ -1,21 +1,27 @@
-use std::{ptr::NonNull, sync::OnceLock};
+use std::{cell::Cell, ops::Range, ptr::NonNull, sync::OnceLock};
 
 use block2::{DynBlock, RcBlock};
 use objc2::{
-    AnyThread, define_class, msg_send,
+    AnyThread, DefinedClass, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool, ProtocolObject},
 };
 use objc2_app_kit::{
     NSFont, NSFontAttributeName, NSKernAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName,
     NSTextContainer, NSTextContentStorage, NSTextLayoutManager, NSTextLayoutManagerSegmentOptions,
-    NSTextLayoutManagerSegmentType, NSTextLineFragment, NSTextLocation, NSTextRange,
-    NSTextSelectionDataSource, NSTextStorageObserving,
+    NSTextLayoutManagerSegmentType, NSTextLineFragment, NSTextLocation, NSTextRange, NSTextSelection,
+    NSTextSelectionDataSource, NSTextSelectionGranularity, NSTextSelectionNavigation,
+    NSTextSelectionNavigationModifier, NSTextStorageObserving,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSRange, NSString};
+use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSNumber, NSRange, NSString};
 
-use super::{fragment::Fragment, tables::is_right_to_left};
+use crate::core::style::TableMode;
+
+use super::{
+    fragment::{Decoration, Fragment},
+    tables::is_right_to_left,
+};
 
 type Location = ProtocolObject<dyn NSTextLocation>;
 type SegmentBlock<'a> =
@@ -24,10 +30,12 @@ type CaretBlock<'a> = DynBlock<dyn Fn(f64, NonNull<Location>, Bool, NonNull<Bool
 
 const PROBE_KERN: f64 = 64.0;
 const NARROWEST_SELECTION: f64 = 1.0;
+const CLOSED_CARET: f64 = -100_000.0;
 
 define_class!(
     #[unsafe(super(NSTextLayoutManager))]
     #[name = "MDVLayout"]
+    #[ivars = Cell<bool>]
     pub struct Layout;
 
     impl Layout {
@@ -83,8 +91,29 @@ define_class!(
             };
         }
 
+        #[unsafe(method_id(textRangeForSelectionGranularity:enclosingLocation:))]
+        fn enclosing_range(
+            &self,
+            granularity: NSTextSelectionGranularity,
+            location: &Location,
+        ) -> Option<Retained<NSTextRange>> {
+            let opened = self
+                .closed_prefix(location)
+                .filter(|(start, len)| self.offsetFromLocation_toLocation(start, location) < *len)
+                .and_then(|(start, len)| self.locationFromLocation_withOffset(&start, len));
+            let location = opened.as_deref().unwrap_or(location);
+            unsafe {
+                msg_send![super(self), textRangeForSelectionGranularity: granularity, enclosingLocation: location]
+            }
+        }
+
         #[unsafe(method(enumerateCaretOffsetsInLineFragmentAtLocation:usingBlock:))]
         fn enumerate_carets(&self, location: &Location, block: &CaretBlock<'_>) {
+            let closed = self.closed_prefix(location);
+            let is_closed = |place: &Location, is_leading: bool| {
+                let caret = |start| self.offsetFromLocation_toLocation(start, place) + isize::from(!is_leading);
+                closed.as_ref().is_some_and(|(start, len)| caret(start) < *len)
+            };
             let line = self.line_at(location);
             let line = line.map(|(line, frame, start)| (line.attributedString().string(), line, frame, start));
             let line = line.filter(|(text, ..)| !has_right_to_left(text));
@@ -103,6 +132,10 @@ define_class!(
             };
             let fitted = RcBlock::new(
                 |offset: f64, place: NonNull<Location>, is_leading: Bool, stop: NonNull<Bool>| {
+                    if is_closed(unsafe { place.as_ref() }, is_leading.as_bool()) {
+                        block.call((CLOSED_CARET, place, is_leading, stop));
+                        return;
+                    }
                     let fitted = position(unsafe { place.as_ref() }, is_leading.as_bool());
                     block.call((fitted.unwrap_or(offset), place, is_leading, stop));
                 },
@@ -114,6 +147,43 @@ define_class!(
                     usingBlock: &*fitted
                 ]
             };
+        }
+    }
+);
+
+define_class!(
+    #[unsafe(super(NSTextSelectionNavigation))]
+    #[name = "MDVNavigation"]
+    struct Navigation;
+
+    impl Navigation {
+        #[unsafe(method_id(textSelectionsInteractingAtPoint:inContainerAtLocation:anchors:modifiers:selecting:bounds:))]
+        fn select(
+            &self,
+            point: CGPoint,
+            container: &Location,
+            anchors: &NSArray<NSTextSelection>,
+            modifiers: NSTextSelectionNavigationModifier,
+            is_selecting: bool,
+            bounds: CGRect,
+        ) -> Retained<NSArray<NSTextSelection>> {
+            let layout = self.textSelectionDataSource();
+            let row = layout.and_then(|layout| {
+                let layout: &AnyObject = (*layout).as_ref();
+                layout.downcast_ref::<Layout>()?.nearest_row(point)
+            });
+            let point = CGPoint::new(point.x, row.unwrap_or(point.y));
+            unsafe {
+                msg_send![
+                    super(self),
+                    textSelectionsInteractingAtPoint: point,
+                    inContainerAtLocation: container,
+                    anchors: anchors,
+                    modifiers: modifiers,
+                    selecting: is_selecting,
+                    bounds: bounds
+                ]
+            }
         }
     }
 );
@@ -134,7 +204,14 @@ impl Place {
 
 impl Layout {
     pub fn new() -> Retained<Self> {
-        unsafe { msg_send![super(Self::alloc().set_ivars(())), init] }
+        let this: Retained<Self> =
+            unsafe { msg_send![super(Self::alloc().set_ivars(Cell::new(false))), init] };
+        let navigation = Navigation::alloc().set_ivars(());
+        let source: &ProtocolObject<dyn NSTextSelectionDataSource> = ProtocolObject::from_ref(&**this);
+        let navigation: Retained<Navigation> =
+            unsafe { msg_send![super(navigation), initWithDataSource: source] };
+        this.setTextSelectionNavigation(&navigation);
+        this
     }
 
     fn line_at(
@@ -151,6 +228,66 @@ impl Layout {
             .filter(|line| line.characterRange().location <= index)
             .last()?;
         Some((line, frame, start))
+    }
+
+    pub fn close_prefixes(&self, is_closed: bool) -> bool {
+        let before = self.ivars().replace(is_closed);
+        if before != is_closed {
+            self.textSelectionNavigation().flushLayoutCache();
+        }
+        before
+    }
+
+    fn closed_prefix(&self, location: &Location) -> Option<(Retained<Location>, isize)> {
+        if !self.ivars().get() {
+            return None;
+        }
+        let fragment = self.textLayoutFragmentForLocation(location)?;
+        let start = fragment.rangeInElement().location();
+        let fragment = fragment.downcast::<Fragment>().ok()?;
+        let decoration = fragment.decoration()?;
+        let line = fragment.lines().and_then(|lines| lines.firstObject());
+        if line.is_some_and(|line| has_right_to_left(&line.attributedString().string())) {
+            return None;
+        }
+        let len = isize::try_from(decoration.details().look.closed_prefix).ok()?;
+        (len > 0).then_some((start, len))
+    }
+
+    fn nearest_row(&self, point: CGPoint) -> Option<f64> {
+        let rows_at = |y: f64| self.rows_at(CGPoint::new(point.x, y));
+        let (frame, mut rows) = rows_at(point.y)?;
+        if rows.iter().any(|row| row.contains(&point.y)) {
+            return None;
+        }
+        rows.extend(rows_at(frame.start - 1.0).and_then(|(_, above)| above.last().cloned()));
+        rows.extend(rows_at(frame.end + 1.0).and_then(|(_, below)| below.first().cloned()));
+        let distance = |row: &Range<f64>| (row.start - point.y).max(point.y - row.end);
+        let has_above = rows.iter().any(|row| row.end <= point.y);
+        let has_below = rows.iter().any(|row| row.start > point.y);
+        let row = rows
+            .into_iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+        (has_above && has_below).then_some((row.start + row.end) / 2.0)
+    }
+
+    fn rows_at(&self, point: CGPoint) -> Option<(Range<f64>, Vec<Range<f64>>)> {
+        let fragment = self.textLayoutFragmentForPosition(point)?;
+        let bounds = fragment.layoutFragmentFrame();
+        let frame = bounds.origin.y..bounds.origin.y + bounds.size.height;
+        let fragment = fragment.downcast::<Fragment>().ok()?;
+        let is_row = |decoration: Retained<Decoration>| decoration.details().look.table.is_some();
+        if fragment.decoration().is_some_and(is_row) {
+            return Some((frame.clone(), vec![frame]));
+        }
+        let lines = fragment.lines()?;
+        let rows = lines.iter().map(|line| {
+            let line = line.typographicBounds();
+            let top = frame.start + line.origin.y;
+            top..top + line.size.height
+        });
+        let rows = rows.collect();
+        Some((frame, rows))
     }
 
     fn place(&self, location: &Location) -> Option<Place> {
@@ -200,6 +337,10 @@ impl Layout {
         };
         let decoration = fragment.decoration();
         let table = decoration.and_then(|decoration| decoration.details().look.table);
+        let is_drawn = table.is_some_and(|table| table.mode == TableMode::Drawn && table.live.is_none());
+        if is_drawn {
+            return Some((0.0, 0.0));
+        }
         Some(match table {
             Some(table) if table.live.is_none() => (
                 style.headIndent(),

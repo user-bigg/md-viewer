@@ -13,8 +13,8 @@ use objc2_app_kit::{
     NSFont, NSFontAttributeName, NSMenuItem, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard,
     NSPasteboardNameFind, NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextContainer,
     NSTextField, NSTextFinderAction, NSTextInputClient, NSTextLayoutManagerSegmentOptions,
-    NSTextLayoutManagerSegmentType, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTrackingArea,
-    NSView, NSWindow, NSWindowStyleMask,
+    NSTextLayoutManagerSegmentType, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSView,
+    NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSDate, NSNotFound, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
@@ -103,6 +103,12 @@ fn main() {
     check_selection(&window, &editor);
     check_clicks(&window, &editor);
     check_hints(&window, &editor);
+    check_wide_table_drags(&window, &editor);
+    check_below_table(&window, &editor);
+    check_keyboard_selection(&window, &editor);
+    check_quote_marks(&window, &editor);
+    check_quoted_blocks(&window, &editor);
+    check_margin_clicks(&window, &editor);
     check_random_edits(&window, &editor);
     check_links(&window, &editor);
     check_resizing(&window, &editor);
@@ -1096,69 +1102,392 @@ fn check_clicks(window: &NSWindow, editor: &Editor) {
 }
 
 fn check_hints(window: &NSWindow, editor: &Editor) {
-    let left = editor.textContainerOrigin().x + 80.0;
-    let row = 48.0 + 12.0;
-    edit(window, editor, "ab\u{200b}cd \u{7}\n");
-    let (badge, _) = segments(editor, 2..3, NSTextLayoutManagerSegmentType::Standard)[0];
-    let hint = |x: f64, y: f64| editor.hint_at(NSPoint::new(left + x, y));
-    assert!(
-        hint(badge + 20.0, row)
-            .unwrap()
-            .starts_with("Zero-width space, U+200B")
-    );
-    assert_eq!(hint(badge - 4.0, row), None);
-    assert_eq!(hint(badge + 90.0, row), None);
-    let bell = (100..200).filter_map(|x| hint(f64::from(x), row)).next_back();
-    assert!(bell.unwrap().starts_with("Bell, U+0007"));
-    let areas = || {
+    let wait = || NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.15));
+    let areas = |height: f64| -> Vec<NSRect> {
+        wait();
         let areas = editor.trackingAreas();
-        let is_badge = |area: &Retained<NSTrackingArea>| area.rect().size.height == 20.0;
-        areas.iter().filter(is_badge).count()
+        let rects = areas.iter().map(|area| area.rect());
+        rects.filter(|rect| rect.size.height == height).collect()
     };
-    let hover = |x: f64, y: f64| {
-        let place = NSPoint::new(left + x, y);
-        editor.mouseMoved(&mouse(window, editor, NSEventType::MouseMoved, place, 0));
+    let left = || editor.textContainerOrigin().x + 80.0;
+    edit(window, editor, "ab\u{200b}cd \u{7}\n\nplain\n");
+    let badge = || segments(editor, 2..3, NSTextLayoutManagerSegmentType::Standard)[0];
+    let is_whole = |area: &NSRect, (start, end): (f64, f64)| {
+        (area.origin.x - left() - start).abs() < 2.0 && (area.size.width - end + start).abs() < 3.0
     };
-    assert_eq!(areas(), 0);
-    hover(4.0, row);
-    assert_eq!(areas(), 2, "both badges of the line have a hint");
-    insert(editor, "x");
-    assert_eq!(areas(), 0, "an edit drops the old places");
-    hover(4.0, row);
-    assert_eq!(areas(), 2);
-
+    let shown = areas(20.0);
+    assert_eq!(shown.len(), 2, "both badges have a hint before the pointer comes");
+    assert!(is_whole(&shown[0], badge()), "the hint covers the whole badge");
+    insert(editor, "xx");
     let size = window.contentView().unwrap().frame().size;
     window.setContentSize(NSSize::new(size.width + 200.0, size.height));
-    let moved = editor.textContainerOrigin().x + 80.0;
-    let place = NSPoint::new(moved + 4.0, row);
-    editor.mouseMoved(&mouse(window, editor, NSEventType::MouseMoved, place, 0));
-    let hinted = editor.trackingAreas();
-    let mut hinted = hinted
-        .iter()
-        .map(|area| area.rect())
-        .filter(|rect| rect.size.height == 20.0);
-    assert!(hinted.all(|rect| editor.hint_at(NSPoint::new(rect.origin.x + 4.0, row)).is_some()));
+    let start = badge().0;
+    let shown = areas(20.0);
+    assert_eq!(shown.len(), 2);
+    assert!(
+        shown[0].origin.x > left() + start,
+        "hints follow edits and resizing"
+    );
     window.setContentSize(size);
+    edit(window, editor, "plain\n");
+    assert!(areas(20.0).is_empty());
 
     let wide = format!("| a | b |\n|---|---|\n| x\u{200b}y | {} |\n", "word ".repeat(60));
     edit(window, editor, &wide);
     window.makeFirstResponder(None);
-    let in_row = |x: u32| hint(f64::from(x), 48.0 + 36.0 + 1.0 + 16.0);
-    assert_eq!(in_row(2), None, "plain text of a drawn cell has no hint");
-    assert!((8..80).any(|x| in_row(x).is_some_and(|hint| hint.starts_with("Zero-width space"))));
-    assert!((200..600).all(|x| in_row(x).is_none()));
+    let shown = areas(24.0);
+    assert_eq!(shown.len(), 1, "a drawn cell has a hint for its badge only");
+    assert!(shown[0].origin.x > left() + 5.0 && shown[0].size.width < 100.0);
+}
 
-    let end = "| a | b |\n|---|---|\n| x\u{200b}y | word |";
-    edit(window, editor, end);
-    hover(40.0, 48.0 + 36.0 + 1.0 + 16.0);
-    let marked = NSString::from_str("´");
-    let part = NSRange::new(0, 20);
-    unsafe { editor.setMarkedText_selectedRange_replacementRange(&marked, NSRange::new(1, 0), part) };
-    assert!(
-        (0..200).all(|x| in_row(x).is_none()),
-        "no hints while text is composed"
+fn drag(window: &NSWindow, editor: &Editor, from: NSPoint, to: NSPoint) -> NSRange {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    app.postEvent_atStart(&mouse(window, editor, NSEventType::LeftMouseUp, to, 1), true);
+    app.postEvent_atStart(&mouse(window, editor, NSEventType::LeftMouseDragged, to, 1), true);
+    editor.mouseDown(&mouse(window, editor, NSEventType::LeftMouseDown, from, 1));
+    app.discardEventsMatchingMask_beforeEvent(NSEventMask::LeftMouseUp, None);
+    editor.selectedRange()
+}
+
+fn check_wide_table_drags(window: &NSWindow, editor: &Editor) {
+    let words = "word ".repeat(40);
+    let words = words.trim();
+    let table =
+        format!("| Left | Middle | Right |\n|---|---|---|\n| one {words} | two {words} | three {words} |\n");
+    let source = format!("{table}\nafter\n");
+    let at = |part: &str| source.find(part).unwrap();
+    let left = editor.textContainerOrigin().x + 80.0;
+    let header = 48.0 + 14.0;
+    let body = 48.0 + 36.0 + 1.0 + 16.0;
+    edit(window, editor, &source);
+    let ends: Vec<f64> = (0..640)
+        .map(f64::from)
+        .filter(|x| {
+            click(window, editor, NSPoint::new(left + x, body), 1);
+            let caret = editor.selectedRange().location;
+            [at("two"), at("three")].contains(&caret)
+        })
+        .collect();
+    let second = ends[0].max(100.0) + 20.0;
+    let third = ends[ends.len() - 1];
+
+    let run = |from: (f64, f64), to: (f64, f64)| {
+        edit(window, editor, &source);
+        let place = |(x, y): (f64, f64)| NSPoint::new(left + x, y);
+        let found = drag(window, editor, place(from), place(to));
+        (found.location, found.end())
+    };
+    let forward = run((1.0, body), (second + 40.0, body));
+    assert_eq!(forward.0, at("one"), "the selection starts under the pointer");
+    let into_second = at("two") + 1..at("two") + 24;
+    assert!(into_second.contains(&forward.1), "and ends under it: {forward:?}");
+    let backward = run((second + 40.0, body), (1.0, body));
+    assert_eq!(backward, forward, "both directions select the same");
+    let rows = run((third, body), (1.0, header));
+    assert_eq!(rows.0, at("Left"));
+    assert!((at("three")..at("three") + 3).contains(&rows.1), "{rows:?}");
+    let lines = run((1.0, body), (1.0, body + 48.0));
+    assert!(lines.1 > lines.0 + 10, "wrapped lines of a cell: {lines:?}");
+    let (first_cell, end) = lines;
+    assert!(end < source[first_cell..].find('|').unwrap() + first_cell);
+
+    run((1.0, body), (second + 40.0, body));
+    unsafe { editor.deleteBackward(None) };
+    let row = editor.source().lines().nth(2).unwrap().to_owned();
+    assert_eq!(row.matches('|').count(), 4, "deleting keeps the grid");
+    editor.undoManager().unwrap().undo();
+    assert_eq!(editor.source(), source);
+
+    let styled = format!("| a | b |\n|---|---|\n| see **bold** {words} | {words} |\n");
+    let bold = styled.find("bold").unwrap();
+    let shown = |x: f64| NSPoint::new(left + x, body);
+    let place = (0..120).map(f64::from).find(|&x| {
+        edit(window, editor, &styled);
+        click(window, editor, shown(x), 1);
+        editor.selectedRange().location == bold + 1
+    });
+    let place = place.unwrap();
+    edit(window, editor, &styled);
+    let jitter = drag(window, editor, shown(place), shown(place + 0.5));
+    assert_eq!(
+        jitter,
+        NSRange::new(bold + 1, 0),
+        "a trembling hand selects nothing"
     );
-    editor.unmarkText();
+    edit(window, editor, &styled);
+    let part = drag(window, editor, shown(place), shown(place + 14.0));
+    assert_eq!(part.location, bold + 1);
+    assert!(
+        (1..=3).contains(&part.length),
+        "markers stay hidden while dragging: {part:?}"
+    );
+
+    edit(window, editor, &source);
+    let third_line = body + 48.0;
+    let inside = drag(
+        window,
+        editor,
+        NSPoint::new(left + 60.0, third_line),
+        NSPoint::new(left - 10.0, third_line),
+    );
+    assert!(
+        inside.location > at("one") + 8,
+        "a drag past the edge stays on its line: {inside:?}"
+    );
+}
+
+fn check_quote_marks(window: &NSWindow, editor: &Editor) {
+    for (source, bars) in [
+        (">>>>> text\n", vec![0.0, 20.0, 40.0, 60.0, 80.0]),
+        ("> > text\n", vec![0.0, 20.0]),
+        ("> text\n", vec![0.0]),
+        ("> - text\n", vec![0.0]),
+        ("- > text\n", vec![0.0]),
+    ] {
+        edit(window, editor, source);
+        let glyph = |at: usize| segments(editor, at..at + 1, NSTextLayoutManagerSegmentType::Standard)[0].0;
+        let text = source.find("text").unwrap();
+        select(editor, text + 2);
+        let hidden = glyph(text);
+        select(editor, 0);
+        assert!((glyph(text) - hidden).abs() < 0.5, "the text of {source:?} moves");
+        for ((mark, _), bar) in source.match_indices('>').zip(bars) {
+            let place = glyph(mark) - bar;
+            assert!(
+                (3.0..9.0).contains(&place),
+                "{source:?}: a mark is {place} from its bar"
+            );
+        }
+        let caret_at = |at: usize| {
+            select(editor, at);
+            let caret = NSRange::new(at, 0);
+            let rect = unsafe { editor.firstRectForCharacterRange_actualRange(caret, std::ptr::null_mut()) };
+            let place = editor.convertPoint_fromView(window.convertRectFromScreen(rect).origin, None);
+            place.x - editor.textContainerOrigin().x - 80.0
+        };
+        for (mark, _) in source.match_indices('>') {
+            let before = caret_at(mark);
+            assert!(
+                (before - glyph(mark)).abs() < 1.0,
+                "{source:?}: the caret before {mark}"
+            );
+            let after = caret_at(mark + 1) - glyph(mark);
+            assert!(
+                (8.0..=20.5).contains(&after),
+                "{source:?}: the caret after {mark} is at {after}"
+            );
+        }
+    }
+}
+
+fn check_quoted_blocks(window: &NSWindow, editor: &Editor) {
+    let cases = [
+        ("> ```\n> code\n> ```\n", 6, "code"),
+        (">> | a | b |\n>> |---|---|\n>> | c | d |\n", 26, "c"),
+        (">> | a | b |\n>> |---|---|\n>> | c | d |\n", 26, "d"),
+        ("> > - [x] a\n", 0, "a"),
+        (">>>  a\n", 0, "a"),
+        (">>> a\n>> b\n", 6, "b"),
+    ];
+    for (source, prefix, part) in cases {
+        edit(window, editor, source);
+        let at = source.find(part).unwrap();
+        let place = || segments(editor, at..at + 1, NSTextLayoutManagerSegmentType::Standard)[0].0;
+        select(editor, source.len());
+        let before = place();
+        select(editor, prefix);
+        assert!(
+            (place() - before).abs() < 1.0,
+            "{part} in {source:?} moves from {before} to {}",
+            place()
+        );
+    }
+}
+
+fn check_margin_clicks(window: &NSWindow, editor: &Editor) {
+    let left = editor.textContainerOrigin().x + 80.0;
+    let caret_after = |source: &str, x: f64, y: f64| {
+        window.makeFirstResponder(None);
+        editor.load(source, Path::new("docs"));
+        window.makeFirstResponder(Some(editor));
+        click(window, editor, NSPoint::new(x, y), 1);
+        let caret = editor.selectedRange();
+        assert_eq!(caret.length, 0);
+        caret.location
+    };
+    for (source, y) in [
+        ("> - one\n> - two\n", 90.0),
+        ("> - one\n> - two\n", 76.0),
+        ("- one\n  - two\n", 90.0),
+        ("- one\n\t- two\n", 90.0),
+        ("9. one\n10. two\n", 90.0),
+        ("> one\n> two\n", 84.0),
+        ("> one\n> > two\n", 84.0),
+        ("- one\n  two\n", 84.0),
+        ("    one\n    two\n", 92.0),
+        ("> one\n>\n", 78.0),
+        ("> one\n>", 78.0),
+    ] {
+        let start = source.find("two").unwrap_or(source.trim_end().len());
+        for x in [2.0, left - 60.0, left - 14.0, left - 1.0] {
+            assert_eq!(
+                caret_after(source, x, y),
+                start,
+                "{source:?}: a click at {x}, {y}"
+            );
+            window.makeFirstResponder(None);
+            let hidden = visible(editor);
+            window.makeFirstResponder(Some(editor));
+            assert_eq!(visible(editor), hidden, "{source:?}: markers stay hidden");
+        }
+    }
+
+    let source = "- one\n- two\n";
+    let second = source.find("two").unwrap();
+    assert_eq!(
+        caret_after(source, left, 74.0),
+        2,
+        "a gap belongs to the nearest line"
+    );
+    assert_eq!(caret_after(source, left, 77.0), second);
+    let code = "    code\n\ntext\n";
+    assert_eq!(caret_after(code, left + 16.0, 71.0), 4, "the padding below code");
+
+    caret_after(source, left, 90.0);
+    unsafe { editor.moveLeft(None) };
+    assert_eq!(editor.selectedRange().location, second - 1);
+    click(window, editor, NSPoint::new(2.0, 90.0), 1);
+    let caret = editor.selectedRange().location;
+    assert_eq!(caret, second - 2, "a click reaches a marker that shows");
+
+    caret_after(source, 2.0, 90.0);
+    click(window, editor, NSPoint::new(2.0, 90.0), 2);
+    let word = NSRange::new(second, 3);
+    assert_eq!(editor.selectedRange(), word, "a double click selects the word");
+    let margin = NSPoint::new(2.0, 90.0);
+    let end = NSPoint::new(left + 200.0, 90.0);
+    for (from, to) in [(margin, end), (end, margin)] {
+        caret_after(source, left, 60.0);
+        assert_eq!(
+            drag(window, editor, from, to),
+            word,
+            "a drag leaves the marker out"
+        );
+    }
+
+    caret_after(source, 2.0, 90.0);
+    unsafe { editor.deleteBackward(None) };
+    assert_eq!(editor.source(), "- one\ntwo\n");
+}
+
+fn check_keyboard_selection(window: &NSWindow, editor: &Editor) {
+    let run = |source: &str, at: &str, commands: &[Sel]| {
+        edit(window, editor, source);
+        select(
+            editor,
+            source[..source.find(at).unwrap() + 2].encode_utf16().count(),
+        );
+        for command in commands {
+            unsafe { NSTextInputClient::doCommandBySelector(&**editor, *command) };
+        }
+        editor.source()
+    };
+    let home = sel!(moveToBeginningOfLine:);
+    let down = sel!(moveDownAndModifySelection:);
+    let up = sel!(moveUpAndModifySelection:);
+    let delete = sel!(deleteBackward:);
+    let list = "- one\n- two\n- three";
+    assert_eq!(run(list, "two", &[home, down, delete]), "- one\n- three");
+    assert_eq!(run(list, "three", &[home, up, delete]), "- one\n- three");
+    let quote = "> one\n> two\n> three";
+    assert_eq!(run(quote, "two", &[home, down, delete]), "> one\n> three");
+    let numbers = "1. one\n2. two\n3. three";
+    assert_eq!(run(numbers, "two", &[home, down, delete]), "1. one\n3. three");
+    let nested = "- a\n  - four\n  - five";
+    run(nested, "four", &[home]);
+    let anchor = editor.selectedRange().location;
+    unsafe { NSTextInputClient::doCommandBySelector(&**editor, down) };
+    assert_eq!(
+        editor.selectedRange().location,
+        anchor,
+        "the start of a selection stays"
+    );
+    let hebrew = "- שלום עולם טוב\n- abc";
+    edit(window, editor, hebrew);
+    select(editor, 6);
+    unsafe { NSTextInputClient::doCommandBySelector(&**editor, down) };
+    assert_eq!(editor.selectedRange().location, 6);
+}
+
+fn check_below_table(window: &NSWindow, editor: &Editor) {
+    let table = "| a | b |\n|---|---|\n| c | d |\n";
+    let left = editor.textContainerOrigin().x + 80.0;
+    for source in [table.to_owned(), table.replace('\n', "\r\n")] {
+        for y in [170.0, 400.0] {
+            edit(window, editor, &source);
+            click(window, editor, NSPoint::new(left + 4.0, y), 1);
+            let end = editor.string().length();
+            assert_eq!(editor.selectedRange(), NSRange::new(end, 0), "a click at {y}");
+        }
+        let newline = if source.contains('\r') { "\r\n" } else { "\n" };
+        insert(editor, "x");
+        insert(editor, "y");
+        assert_eq!(
+            editor.source(),
+            format!("{source}{newline}xy"),
+            "text starts a paragraph"
+        );
+        while editor.undoManager().unwrap().canUndo() {
+            editor.undoManager().unwrap().undo();
+        }
+        assert_eq!(editor.source(), source);
+    }
+    edit(window, editor, table);
+    select(editor, table.len());
+    insert(editor, "|");
+    assert_eq!(editor.source(), format!("{table}|"), "a pipe continues the table");
+    edit(window, editor, table);
+    click(
+        window,
+        editor,
+        NSPoint::new(left + 4.0, 48.0 + 36.0 + 1.0 + 16.0),
+        1,
+    );
+    insert(editor, "x");
+    assert!(
+        editor.source().lines().nth(2).unwrap().contains('x'),
+        "a click on the row stays in it"
+    );
+    let paste = |text: &str| {
+        edit(window, editor, table);
+        select(editor, table.len());
+        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        pasteboard.clearContents();
+        let kind = unsafe { NSPasteboardTypeString };
+        pasteboard.setString_forType(&NSString::from_str(text), kind);
+        let _: bool = unsafe { msg_send![editor, readSelectionFromPasteboard: &*pasteboard, type: kind] };
+        let _: () = unsafe { msg_send![&*pasteboard, releaseGlobally] };
+        editor.source()
+    };
+    assert_eq!(paste("  | c | d |\n"), format!("{table}| c | d |\n"));
+    edit(window, editor, table);
+    select(editor, table.len());
+    insert(editor, " ");
+    insert(editor, "hi");
+    assert_eq!(
+        editor.source(),
+        format!("{table}\n hi"),
+        "a space starts a paragraph too"
+    );
+    assert_eq!(paste("plain"), format!("{table}\nplain"));
+    assert!(
+        paste("\nplain").contains("|\n\n"),
+        "a paragraph needs a blank line"
+    );
+    edit(window, editor, table);
+    select(editor, table.len());
+    unsafe { NSTextInputClient::doCommandBySelector(&**editor, sel!(deleteWordBackward:)) };
+    assert_eq!(editor.source(), table.trim_end(), "the last pipe stays");
 }
 
 fn check_links(window: &NSWindow, editor: &Editor) {
@@ -1317,6 +1646,18 @@ fn check_page_stays_still(window: &NSWindow, editor: &Editor) {
         before,
         "moving the caret must not move the page"
     );
+
+    editor.load(&"text **bold**\n\n".repeat(60), Path::new("docs"));
+    viewport.layoutViewport();
+    let paragraph = 36.0;
+    let top = 48.0 + paragraph * 5.0 + 23.0;
+    clip.scrollToPoint(NSPoint::new(0.0, top));
+    scroll.reflectScrolledClipView(&clip);
+    window.makeFirstResponder(Some(editor));
+    click(window, editor, NSPoint::new(170.0, 60.0 + paragraph * 12.0), 1);
+    assert!(visible(editor).contains("**"), "the click shows markers");
+    let moved = clip.bounds().origin.y - top;
+    assert_eq!(moved, 0.0, "a click leaves the page in place under a cut line");
 }
 
 fn check_image_clicks(window: &NSWindow, editor: &Editor) {

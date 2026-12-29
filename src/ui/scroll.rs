@@ -32,6 +32,14 @@ define_class!(
             self.keep_place(|| unsafe { msg_send![super(self), setFrameSize: size] });
         }
 
+        #[unsafe(method(reflectScrolledClipView:))]
+        fn reflect(&self, clip: &NSClipView) {
+            let _: () = unsafe { msg_send![super(self), reflectScrolledClipView: clip] };
+            if let Some(editor) = self.editor() {
+                editor.prepare_hints_later();
+            }
+        }
+
         #[unsafe(method(viewDidEndLiveResize))]
         fn view_did_end_live_resize(&self) {
             self.keep_place(|| unsafe { msg_send![super(self), viewDidEndLiveResize] });
@@ -47,11 +55,12 @@ impl Scroll {
         scroll
     }
 
+    fn editor(&self) -> Option<Retained<Editor>> {
+        self.documentView()?.downcast::<Editor>().ok()
+    }
+
     fn keep_place(&self, change: impl FnOnce()) {
-        let editor = self
-            .documentView()
-            .and_then(|view| view.downcast::<Editor>().ok());
-        match editor {
+        match self.editor() {
             Some(editor) => editor.resize(change),
             None => change(),
         }
