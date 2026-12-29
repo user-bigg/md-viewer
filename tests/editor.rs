@@ -4,9 +4,9 @@ use md_viewer::ui::editor::Editor;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::Sel, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFont, NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard,
-    NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextInputClient, NSTextRange,
-    NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
+    NSFont, NSFontAttributeName, NSMenuItem, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard,
+    NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextFinderAction, NSTextInputClient,
+    NSTextRange, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -89,12 +89,14 @@ fn main() {
     check_page_stays_still(&window, &editor);
     check_unusual_text(&window, &editor);
     check_long_list(&window, &editor);
+    check_long_code(&window, &editor);
     check_tables(&window, &editor);
     check_random_edits(&window, &editor);
     check_links(&window, &editor);
     check_resizing(&window, &editor);
     check_image_while_resizing(&window, &editor);
     check_zoom(&window, &editor);
+    check_find(mtm, &editor);
 
     let large = "## Heading\n\nSome **bold** and `code` текст.\n\n".repeat(20_000);
     let started = Instant::now();
@@ -261,9 +263,9 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
                 "the top line moved, round {round}, width {width}"
             );
             let container = unsafe { editor.textContainer() }.unwrap().size().width;
-            let covered = container + editor.textContainerOrigin().x * 2.0;
-            assert!(
-                (editor.frame().size.width - covered).abs() < 2.0 && container <= 800.0,
+            let expected = editor.frame().size.width.min(800.0);
+            assert_eq!(
+                container, expected,
                 "text must follow the window while it is dragged"
             );
             check_caret_place(editor);
@@ -335,17 +337,41 @@ fn check_zoom(window: &NSWindow, editor: &Editor) {
             }
         }
     }
-    window.setContentSize(NSSize::new(420.0, size.height));
-    editor.set_zoom(2.5);
-    let left = editor.textContainerOrigin().x + 80.0;
-    let right = left + unsafe { editor.textContainer() }.unwrap().size().width - 160.0;
-    assert!(
-        left >= 39.0 && right <= editor.frame().size.width - 39.0 && right - left > 80.0,
-        "margins give way to text in a narrow window: {left}..{right}"
-    );
-    editor.set_zoom(1.0);
-    window.setContentSize(size);
     window.orderOut(None);
+}
+
+fn check_find(mtm: MainThreadMarker, editor: &Editor) {
+    let source = "[a link](https://example.com)\n\n**bold**\n";
+    editor.load(source, Path::new(""));
+    let item = NSMenuItem::new(mtm);
+    let perform = |action: NSTextFinderAction| {
+        item.setTag(action.0);
+        unsafe { editor.performTextFinderAction(Some(&item)) };
+    };
+    perform(NSTextFinderAction::ShowFindInterface);
+    let address = source.find("example").unwrap();
+    editor.scrollRangeToVisible(NSRange::new(address, 7));
+    assert_eq!(visible(editor), "[a link](https://example.com)\n\nbold\n");
+    editor.scrollRangeToVisible(NSRange::new(source.find("bold").unwrap(), 4));
+    assert_eq!(visible(editor), "a link\n\n**bold**\n");
+    perform(NSTextFinderAction::HideFindInterface);
+}
+
+fn check_long_code(window: &NSWindow, editor: &Editor) {
+    let line = "let value = compute(12345);\n";
+    edit(window, editor, &format!("```\n{}```\n", line.repeat(5_000)));
+    select(editor, 4);
+    insert(editor, "x");
+    let started = Instant::now();
+    for _ in 0..3 {
+        insert(editor, "x");
+    }
+    let time = started.elapsed() / 3;
+    println!("key press in a code block of 5000 lines: {time:?}");
+    assert!(
+        time.as_millis() < 500,
+        "work must not grow as the square of the block"
+    );
 }
 
 fn check_image_while_resizing(window: &NSWindow, editor: &Editor) {

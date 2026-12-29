@@ -49,6 +49,7 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - To keep the page in place, lay out the line at the top edge, scroll to it, and only then lay out the viewport. In the other order, TextKit fills the screen around the old position and what is below the top line lands in the wrong place at every second step. Test this on a short document: a long one hides it.
 - Inside an image, the place at the top edge is kept as a share of its height, because the image changes size with the column.
 - Drawing reads the column width from the text container. Do not store it in attributes: restyling at every step makes resizing slow.
+- Do not narrow the margins with a negative container inset: in a narrow window TextKit 2 then draws nothing at all.
 - With a vertical container inset, TextKit 2 stops drawing before the bottom of the window. The editor extends the viewport bounds by a margin in both directions. The margin also covers fast scrolling.
 
 ## Offsets
@@ -70,7 +71,7 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 
 ## Find
 
-The system find bar only selects the match, and a match can sit in hidden text: a link address, a marker or a drawn table cell. While the bar is open, the found place is treated like the caret, so its source shows. `⌘G` must not move the focus out of the find field, or the next letter replaces the match in the document.
+The system find bar only selects the match, and a match can sit in hidden text: a link address, a marker or a drawn table cell. While the bar is open, the found place is treated like the caret, so its source shows. The bar scrolls to the match before selecting it, so do not compare it with the selection. `⌘G` must not move the focus out of the find field, or the next letter replaces the match in the document.
 
 ## Hidden characters
 

@@ -5,8 +5,6 @@ use crate::core::{
 
 pub const COLUMN_WIDTH: f64 = 640.0;
 pub const GUTTER: f64 = 80.0;
-pub const NARROW_GUTTER: f64 = 40.0;
-pub const NARROW_COLUMN: f64 = 400.0;
 pub const VERTICAL_INSET: f64 = 48.0;
 pub const REVEAL_MARGIN: f64 = 24.0;
 pub const OVERDRAW: f64 = 240.0;

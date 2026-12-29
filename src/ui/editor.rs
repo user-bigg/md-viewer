@@ -271,7 +271,7 @@ define_class!(
             let is_searching = self
                 .enclosingScrollView()
                 .is_some_and(|scroll| unsafe { msg_send![&*scroll, isFindBarVisible] });
-            if is_searching && range.length > 0 && range == self.selectedRange() {
+            if is_searching && range.length > 0 {
                 self.move_caret(Some(range.location));
             }
             let _: () = unsafe { msg_send![super(self), scrollRangeToVisible: range] };
@@ -1303,6 +1303,9 @@ impl Editor {
         let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
             return;
         };
+        if state.styler.column() == column.max(0.0) {
+            return;
+        }
         let has_table = |block: &&Block| block.lines.iter().any(|line| line.row.is_some());
         let tables = |state: &State| -> Vec<StyledLine> {
             let blocks = state.blocks.iter().filter(has_table);
@@ -1310,9 +1313,6 @@ impl Editor {
         };
         let before = tables(&state);
         let old = state.styler.set_column(column.max(0.0));
-        if old == column {
-            return;
-        }
         let has_image = |block: &&Block| {
             let mut lines = block.lines.iter();
             lines.any(|line| matches!(line.kind, LineKind::Image(_)))
@@ -1490,10 +1490,8 @@ impl Editor {
             }
         }
         let width = self.frame().size.width;
-        let side = (width - theme::COLUMN_WIDTH) / 2.0 - theme::GUTTER;
-        let missing = (theme::NARROW_COLUMN + theme::GUTTER * 2.0 - width) / 2.0;
-        let hidden = missing.clamp(0.0, theme::GUTTER - theme::NARROW_GUTTER);
-        let inset = NSSize::new((side.max(0.0) - hidden).floor(), theme::VERTICAL_INSET);
+        let side = ((width - theme::COLUMN_WIDTH) / 2.0 - theme::GUTTER).max(0.0);
+        let inset = NSSize::new(side.floor(), theme::VERTICAL_INSET);
         if self.textContainerInset() != inset {
             self.setTextContainerInset(inset);
         }
