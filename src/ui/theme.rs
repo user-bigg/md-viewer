@@ -8,6 +8,8 @@ pub const GUTTER: f64 = 80.0;
 pub const VERTICAL_INSET: f64 = 48.0;
 pub const REVEAL_MARGIN: f64 = 24.0;
 pub const OVERDRAW: f64 = 240.0;
+pub const ZOOMS: [f64; 9] = [0.75, 0.85, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0, 2.5];
+
 pub const SIDEBAR_WIDTH: f64 = 240.0;
 pub const SIDEBAR_NARROWEST: f64 = 160.0;
 pub const SIDEBAR_WIDEST: f64 = 420.0;

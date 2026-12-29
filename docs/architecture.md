@@ -31,6 +31,12 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 - `kqueue` watches the file and its folder. The folder is needed because most programs replace the file instead of writing into it.
 - Text must be UTF-8. Anything else is refused: a guessed encoding could damage the file on save.
 
+## App bundle
+
+- `bundle/build.sh` makes `target/MD Viewer.app`: the same `mdv` executable with an icon and a description. It is signed for this Mac only; giving it to others needs a developer certificate.
+- The app offers itself for Markdown files but does not claim to be the default. Which program opens them is the user's choice.
+- The minimum system is macOS 14: the caret relies on `NSTextInsertionIndicator`.
+
 ## Resource targets
 
 | Metric | Target |

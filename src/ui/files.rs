@@ -133,6 +133,10 @@ impl Files {
         self.editor.reveal(place);
     }
 
+    pub fn editor(&self) -> &Editor {
+        &self.editor
+    }
+
     pub fn has_document(&self) -> bool {
         self.current.get().is_some()
     }

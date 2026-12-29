@@ -9,12 +9,14 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
-    NSBackingStoreType, NSModalResponseOK, NSOpenPanel, NSView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSBackingStoreType, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSTextFinderAction, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
+use objc2_foundation::{
+    NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSUserDefaults, ns_string,
+};
 
-use super::{alerts::Alerts, browser::Browser, editor::Editor, files::Files, menu, palette::Mode};
+use super::{alerts::Alerts, browser::Browser, editor::Editor, files::Files, menu, palette::Mode, theme};
 
 const DISK_CHECK_DELAY: f64 = 0.1;
 
@@ -107,6 +109,38 @@ define_class!(
             self.browser().toggle_sidebar();
         }
 
+        #[unsafe(method(findInPage:))]
+        fn find_in_page(&self, _sender: Option<&AnyObject>) {
+            self.find(NSTextFinderAction::ShowFindInterface);
+        }
+
+        #[unsafe(method(findNext:))]
+        fn find_next(&self, _sender: Option<&AnyObject>) {
+            self.find(NSTextFinderAction::NextMatch);
+        }
+
+        #[unsafe(method(findPrevious:))]
+        fn find_previous(&self, _sender: Option<&AnyObject>) {
+            self.find(NSTextFinderAction::PreviousMatch);
+        }
+
+        #[unsafe(method(makeBigger:))]
+        fn make_bigger(&self, _sender: Option<&AnyObject>) {
+            let now = self.editor().zoom();
+            self.set_zoom(theme::ZOOMS.into_iter().find(|zoom| *zoom > now + 0.01));
+        }
+
+        #[unsafe(method(makeSmaller:))]
+        fn make_smaller(&self, _sender: Option<&AnyObject>) {
+            let now = self.editor().zoom();
+            self.set_zoom(theme::ZOOMS.into_iter().rev().find(|zoom| *zoom < now - 0.01));
+        }
+
+        #[unsafe(method(makeNormal:))]
+        fn make_normal(&self, _sender: Option<&AnyObject>) {
+            self.set_zoom(Some(1.0));
+        }
+
         #[unsafe(method(checkDisk))]
         fn check_disk(&self) {
             self.files().check_disk();
@@ -142,6 +176,27 @@ impl AppDelegate {
             .files
             .get()
             .expect("files are set before the app runs")
+    }
+
+    fn editor(&self) -> &Editor {
+        self.files().editor()
+    }
+
+    fn set_zoom(&self, zoom: Option<f64>) {
+        if let Some(zoom) = zoom {
+            self.editor().set_zoom(zoom);
+            NSUserDefaults::standardUserDefaults().setDouble_forKey(zoom, ns_string!("Zoom"));
+        }
+    }
+
+    fn find(&self, action: NSTextFinderAction) {
+        let editor = self.editor();
+        if let Some(window) = editor.window() {
+            window.makeFirstResponder(Some(editor));
+        }
+        let item = NSMenuItem::new(self.mtm());
+        item.setTag(action.0);
+        unsafe { editor.performTextFinderAction(Some(&item)) };
     }
 
     fn browser(&self) -> &Browser {
@@ -201,6 +256,10 @@ pub fn run(path: Option<&Path>) -> bool {
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     if path.is_some_and(|path| !files.open(path)) {
         return false;
+    }
+    let zoom = NSUserDefaults::standardUserDefaults().doubleForKey(ns_string!("Zoom"));
+    if theme::ZOOMS.contains(&zoom) {
+        files.editor().set_zoom(zoom);
     }
     window.center();
     window.makeKeyAndOrderFront(None);

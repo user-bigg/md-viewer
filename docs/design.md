@@ -48,6 +48,10 @@ Spacing shows structure: the distance inside an element is always smaller than t
 
 The line at the top edge stays in place while the window changes size, and returns exactly when the window gets its old width back. Text wraps to the new width at every step, so nothing changes when the mouse button is released. The window never shows blank areas. An image moves only when the text above it wraps differently.
 
+## Text size
+
+`⌘+` scales the whole page: text, images, spacing and the column, which then wraps to the window. Proportions stay the same at every size. The size is remembered between launches. The sidebar and the palette keep the system size.
+
 ## Elements
 
 - The caret is as tall as the letters, from ascender to descender, and sits on the baseline: 19 pt in body text. It never takes the line height, so it stays the same next to wrapped lines, list items and blank lines. It changes only with the font: taller in headings, shorter in code.
@@ -85,7 +89,7 @@ Keep this list short. A new shortcut needs a strong reason.
 | `⌘F` | find in document |
 | `⌘B` | toggle the sidebar |
 | `⌘S` | save |
-| `⌘+` / `⌘−` | text size |
+| `⌘+` / `⌘−` / `⌘0` | text size |
 
 `⌘B` belongs to the sidebar, so there is no shortcut for bold.
 

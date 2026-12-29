@@ -115,6 +115,7 @@ impl Hit {
 const BOM: &str = "\u{feff}";
 const HIDDEN_CARET: f64 = -1000.0;
 const RESTORE_ATTEMPTS: usize = 6;
+const LINE_EDGE: f64 = 2.0;
 
 define_class!(
     #[unsafe(super(NSTextView))]
@@ -440,6 +441,8 @@ impl Editor {
         editor.setAutomaticTextReplacementEnabled(false);
         editor.setAutomaticSpellingCorrectionEnabled(false);
         editor.setSmartInsertDeleteEnabled(false);
+        editor.setUsesFindBar(true);
+        editor.setIncrementalSearchingEnabled(true);
         if let Some(container) = unsafe { editor.textContainer() } {
             container.setLineFragmentPadding(0.0);
             container.setWidthTracksTextView(false);
@@ -473,6 +476,8 @@ impl Editor {
         let scroll = Scroll::new(mtm, frame);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
+        scroll.setMinMagnification(theme::ZOOMS[0]);
+        scroll.setMaxMagnification(theme::ZOOMS[theme::ZOOMS.len() - 1]);
         scroll.setDocumentView(Some(self));
         self.fit_width();
         scroll.into_super()
@@ -1100,7 +1105,9 @@ impl Editor {
             let inside = anchor.offset - inset;
             let offset = match anchor.image_height {
                 Some(height) if inside > 0.0 => inset + inside * frame.size.height / height,
-                _ => anchor.offset.min(inset + frame.size.height),
+                _ => anchor
+                    .offset
+                    .min(inset + (frame.size.height - LINE_EDGE).max(0.0)),
             };
             let top = (frame.origin.y + offset).max(0.0);
             let bounds = clip.bounds();
@@ -1301,7 +1308,31 @@ impl Editor {
         self.ivars().resize_anchor.get().or_else(|| self.anchor())
     }
 
+    pub fn zoom(&self) -> f64 {
+        self.enclosingScrollView()
+            .map_or(1.0, |scroll| scroll.magnification())
+    }
+
+    pub fn set_zoom(&self, zoom: f64) {
+        let Some(scroll) = self.enclosingScrollView() else {
+            return;
+        };
+        let anchor = self.anchor();
+        scroll.setMagnification(zoom);
+        self.fit_width();
+        if let Some(anchor) = anchor {
+            self.restore(&anchor);
+        }
+    }
+
     fn fit_width(&self) {
+        if let Some(scroll) = self.enclosingScrollView() {
+            let width = scroll.contentView().bounds().size.width;
+            let size = self.frame().size;
+            if (size.width - width).abs() > 0.01 {
+                self.setFrameSize(NSSize::new(width, size.height));
+            }
+        }
         let width = self.frame().size.width;
         let side = ((width - theme::COLUMN_WIDTH) / 2.0 - theme::GUTTER).max(0.0);
         let inset = NSSize::new(side.floor(), theme::VERTICAL_INSET);

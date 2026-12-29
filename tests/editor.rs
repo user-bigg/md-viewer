@@ -94,6 +94,7 @@ fn main() {
     check_links(&window, &editor);
     check_resizing(&window, &editor);
     check_image_while_resizing(&window, &editor);
+    check_zoom(&window, &editor);
 
     let large = "## Heading\n\nSome **bold** and `code` текст.\n\n".repeat(20_000);
     let started = Instant::now();
@@ -282,6 +283,58 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
         );
     }
     window.setContentSize(original);
+    window.orderOut(None);
+}
+
+fn check_zoom(window: &NSWindow, editor: &Editor) {
+    editor.load(&include_str!("../docs/example.md").repeat(3), Path::new("docs"));
+    window.orderFrontRegardless();
+    let draw = || NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
+    let clip = editor.enclosingScrollView().unwrap().contentView();
+    let manager = editor.textLayoutManager().unwrap();
+    let top_line = || {
+        let point = NSPoint::new(100.0, clip.bounds().origin.y - 48.0);
+        let line = manager.textLayoutFragmentForPosition(point).unwrap();
+        let start = line.rangeInElement().location();
+        manager.offsetFromLocation_toLocation(&manager.documentRange().location(), &start)
+    };
+    let size = window.contentView().unwrap().frame().size;
+    for steps in [4, 9, 14] {
+        clip.scrollToPoint(NSPoint::ZERO);
+        for _ in 0..steps {
+            clip.scrollToPoint(NSPoint::new(0.0, clip.bounds().origin.y + 150.0));
+            draw();
+        }
+        for zoom in [1.5, 2.5, 0.75, 1.15, 1.0] {
+            let line = top_line();
+            editor.set_zoom(zoom);
+            assert_eq!(top_line(), line, "zoom {zoom} keeps the top line");
+            draw();
+            assert_eq!(top_line(), line, "zoom {zoom} keeps the top line after drawing");
+            assert!(
+                (editor.frame().size.width - size.width / zoom).abs() < 1.0,
+                "text wraps at {zoom}"
+            );
+            for width in [size.width - 200.0, size.width] {
+                window.setContentSize(NSSize::new(width, size.height));
+                assert_eq!(
+                    top_line(),
+                    line,
+                    "width {width} at zoom {zoom} keeps the top line"
+                );
+                draw();
+                assert_eq!(
+                    top_line(),
+                    line,
+                    "width {width} at zoom {zoom} keeps it after drawing"
+                );
+                assert!(
+                    (editor.frame().size.width - width / zoom).abs() < 1.0,
+                    "wraps to {width} at {zoom}"
+                );
+            }
+        }
+    }
     window.orderOut(None);
 }
 

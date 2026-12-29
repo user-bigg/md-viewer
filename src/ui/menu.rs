@@ -31,6 +31,9 @@ pub fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
             ("Copy", sel!(copy:), "c"),
             ("Paste", sel!(paste:), "v"),
             ("Select All", sel!(selectAll:), "a"),
+            ("Find…", sel!(findInPage:), "f"),
+            ("Find Next", sel!(findNext:), "g"),
+            ("Find Previous", sel!(findPrevious:), "G"),
         ],
     );
     add_submenu(
@@ -41,6 +44,16 @@ pub fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
             ("Go to File…", sel!(goToFile:), "p"),
             ("Search in All Files…", sel!(searchFiles:), "F"),
             ("Files Sidebar", sel!(toggleFiles:), "b"),
+        ],
+    );
+    add_submenu(
+        &bar,
+        mtm,
+        "View",
+        &[
+            ("Bigger", sel!(makeBigger:), "+"),
+            ("Smaller", sel!(makeSmaller:), "-"),
+            ("Actual Size", sel!(makeNormal:), "0"),
         ],
     );
     bar
