@@ -38,7 +38,7 @@ const DISK_CHECK_DELAY: f64 = 0.1;
 struct Ivars {
     files: OnceCell<Rc<Files>>,
     browser: OnceCell<Rc<Browser>>,
-    preferences: OnceCell<Preferences>,
+    preferences: OnceCell<Rc<Preferences>>,
     is_closing: Cell<bool>,
     is_check_planned: Cell<bool>,
 }

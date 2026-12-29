@@ -37,7 +37,7 @@ struct Document {
     path: PathBuf,
     seen: u64,
     is_on_disk: bool,
-    draft: Option<u64>,
+    draft: Option<Draft>,
     kept: Option<Kept>,
 }
 
@@ -55,6 +55,12 @@ impl Document {
         self.is_on_disk = true;
         self.draft = None;
     }
+}
+
+#[derive(Clone, Copy)]
+struct Draft {
+    disk: u64,
+    keeps_copy: bool,
 }
 
 struct Kept {
@@ -134,14 +140,7 @@ impl Files {
     }
 
     fn mark_choices(&self) {
-        self.editor.set_single_choice(self.is_settings_open());
-    }
-
-    pub fn see_current(&self, text: &str) {
-        if let Some(index) = self.current.get() {
-            self.documents.borrow_mut()[index].see(fingerprint(text));
-            self.show_state();
-        }
+        self.editor.set_form(self.is_settings_open());
     }
 
     pub fn show_problem(&self, title: &str, reason: &str) {
@@ -225,11 +224,11 @@ impl Files {
         self.open_text(path, None)
     }
 
-    pub fn open_draft(&self, path: &Path, text: String) -> bool {
-        self.open_text(path, Some(text))
+    pub fn open_draft(&self, path: &Path, text: String, keeps_copy: bool) -> bool {
+        self.open_text(path, Some((text, keeps_copy)))
     }
 
-    fn open_text(&self, path: &Path, draft: Option<String>) -> bool {
+    fn open_text(&self, path: &Path, draft: Option<(String, bool)>) -> bool {
         let known = {
             let documents = self.documents.borrow();
             documents
@@ -240,13 +239,16 @@ impl Files {
             return true;
         }
         let kept = known.and_then(|index| self.documents.borrow_mut()[index].kept.take());
-        let disk = draft.is_some().then(|| disk_state(path));
+        let disk = draft.as_ref().map(|(_, keeps_copy)| Draft {
+            disk: disk_state(path),
+            keeps_copy: *keeps_copy,
+        });
         let (text, place, is_edited) = match kept {
             Some(Kept {
                 text: Some(text),
                 place,
             }) => (text, Some(place), true),
-            _ if draft.is_some() => (draft.unwrap_or_default(), None, false),
+            _ if draft.is_some() => (draft.unwrap_or_default().0, None, false),
             kept => match files::read(path) {
                 Ok(text) => (text, kept.map(|kept| kept.place), false),
                 Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
@@ -320,7 +322,7 @@ impl Files {
         self.documents.borrow()[index].differs(self.editor.text_mark())
     }
 
-    fn show_state(&self) {
+    pub fn show_state(&self) {
         let Some(index) = self.current.get() else {
             return;
         };
@@ -358,21 +360,23 @@ impl Files {
     fn write(&self, index: usize, text: &str) -> bool {
         let path = self.documents.borrow()[index].path.clone();
         let now = files::read(&path).ok().map(|text| fingerprint(&text));
-        let (is_known, has_draft) = {
+        let (is_known, draft) = {
             let document = &self.documents.borrow()[index];
-            let is_draft = document.draft.is_some_and(|disk| disk == disk_state(&path));
+            let is_draft = document
+                .draft
+                .is_some_and(|draft| draft.disk == disk_state(&path));
             (
                 is_draft || document.is_on_disk && document.draft.is_none() && now == Some(document.seen),
-                document.draft.is_some(),
+                document.draft,
             )
         };
         let is_changed_elsewhere = path.exists() && !is_known && now != Some(fingerprint(text));
         if is_changed_elsewhere && !self.asking(|ask| ask.whether_to_overwrite(&name_of(&path))) {
             return false;
         }
-        let result = match has_draft {
-            true => prepare_draft(&path).and_then(|()| files::write(&path, text)),
-            false => files::write(&path, text),
+        let result = match draft {
+            Some(draft) => prepare_draft(&path, draft.keeps_copy).and_then(|()| files::write(&path, text)),
+            None => files::write(&path, text),
         };
         if let Err(error) = result {
             self.error("Cannot save", &path, &error);
@@ -392,7 +396,7 @@ impl Files {
         };
         let (path, seen, is_on_disk) = {
             let document = &mut self.documents.borrow_mut()[index];
-            if let Some(disk) = document.draft {
+            if let Some(Draft { disk, .. }) = document.draft {
                 if disk == disk_state(&document.path) || files::read(&document.path).is_err() {
                     return;
                 }
@@ -511,11 +515,11 @@ fn disk_state(path: &Path) -> u64 {
     fs::read(path).map_or(0, |bytes| fingerprint(&String::from_utf8_lossy(&bytes)))
 }
 
-fn prepare_draft(path: &Path) -> io::Result<()> {
+fn prepare_draft(path: &Path, keeps_copy: bool) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    if !path.is_file() {
+    if !keeps_copy || !path.is_file() {
         return Ok(());
     }
     let bytes = fs::read(path)?;

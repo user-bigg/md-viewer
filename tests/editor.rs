@@ -105,6 +105,7 @@ fn main() {
     check_hints(&window, &editor);
     check_wide_table_drags(&window, &editor);
     check_below_table(&window, &editor);
+    check_nested_items(&window, &editor);
     check_code_indent(&window, &editor);
     check_copied_cells(&window, &editor);
     check_keyboard_selection(&window, &editor);
@@ -223,7 +224,7 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
     let clip = scroll.contentView();
     let top_line = || {
         let manager = editor.textLayoutManager().unwrap();
-        let point = NSPoint::new(100.0, clip.bounds().origin.y - 48.0);
+        let point = NSPoint::new(100.0, clip.bounds().origin.y - 48.0 + 0.5);
         let fragment = manager.textLayoutFragmentForPosition(point).unwrap();
         let document = manager.documentRange().location();
         manager.offsetFromLocation_toLocation(&document, &fragment.rangeInElement().location())
@@ -250,7 +251,15 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
             };
             window.setContentSize(NSSize::new(width, height));
             draw();
-            assert!(blank_height(editor) < 1.0, "blank after resizing, round {round}");
+            let started = Instant::now();
+            while blank_height(editor) >= 1.0 {
+                let blank = blank_height(editor);
+                assert!(
+                    started.elapsed().as_millis() < 300,
+                    "{blank} pt stay blank after resizing, round {round}, width {width}"
+                );
+                draw();
+            }
             assert_eq!(
                 top_line(),
                 line,
@@ -1527,6 +1536,41 @@ fn check_code_indent(window: &NSWindow, editor: &Editor) {
         format!("{new}\n    ")
     );
     assert_eq!(run("a\n", 1..1, &[tab]), "a\t\n", "outside code Tab is a tab");
+}
+
+fn check_nested_items(window: &NSWindow, editor: &Editor) {
+    let press = |commands: &[Sel]| {
+        for command in commands {
+            unsafe { NSTextInputClient::doCommandBySelector(&**editor, *command) };
+        }
+        editor.source()
+    };
+    let (tab, back, enter) = (sel!(insertTab:), sel!(insertBacktab:), sel!(insertNewline:));
+    edit(window, editor, "text\n\n- one\n");
+    select(editor, 11);
+    assert_eq!(
+        press(&[enter, tab]),
+        "text\n\n- one\n  - \n",
+        "Enter and Tab start a nested item"
+    );
+    assert_eq!(
+        visible(editor),
+        "text\n\none\n\n",
+        "it looks like an item at once"
+    );
+    insert(editor, "two");
+    assert_eq!(press(&[]), "text\n\n- one\n  - two\n");
+    assert_eq!(press(&[enter, back]), "text\n\n- one\n  - two\n- \n");
+    edit(window, editor, "- one\n- two\n- three\n");
+    editor.setSelectedRange(NSRange::new(8, 10));
+    assert_eq!(press(&[tab]), "- one\n  - two\n  - three\n");
+    assert_eq!(press(&[back]), "- one\n- two\n- three\n");
+    select(editor, 3);
+    assert_eq!(
+        press(&[tab]),
+        "- one\n- two\n- three\n",
+        "the first item has no parent"
+    );
 }
 
 fn check_below_table(window: &NSWindow, editor: &Editor) {

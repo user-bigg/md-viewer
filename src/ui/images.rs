@@ -45,6 +45,7 @@ struct Cache {
 struct Cached {
     path: PathBuf,
     image: Retained<NSImage>,
+    pixels: f64,
     bytes: usize,
 }
 
@@ -93,22 +94,32 @@ impl Picture {
         )
     }
 
-    pub fn image(&self) -> Option<Retained<NSImage>> {
+    fn pixels(&self, zoom: f64) -> f64 {
+        let shown = self.fit(theme::COLUMN_WIDTH);
+        let wanted = shown.width.max(shown.height) * RETINA_SCALE * zoom.max(1.0);
+        wanted.min(self.size.width.max(self.size.height)).ceil()
+    }
+
+    pub fn image(&self, zoom: f64) -> Option<Retained<NSImage>> {
+        let pixels = if self.is_vector { 0.0 } else { self.pixels(zoom) };
         let mut images = self.cache.images.borrow_mut();
         if let Some(index) = images.iter().position(|cached| cached.path == self.path) {
             let cached = images.remove(index)?;
-            let image = cached.image.clone();
-            images.push_back(cached);
-            return Some(image);
+            if cached.pixels >= pixels {
+                let image = cached.image.clone();
+                images.push_back(cached);
+                return Some(image);
+            }
         }
         let (image, bytes) = if self.is_vector {
             (vector_image(&self.path)?, 0)
         } else {
-            self.thumbnail()?
+            self.thumbnail(pixels)?
         };
         images.push_back(Cached {
             path: self.path.clone(),
             image: image.clone(),
+            pixels,
             bytes,
         });
         while images.len() > 1 && images.iter().map(|cached| cached.bytes).sum::<usize>() > CACHE_BYTES {
@@ -117,9 +128,9 @@ impl Picture {
         Some(image)
     }
 
-    fn thumbnail(&self) -> Option<(Retained<NSImage>, usize)> {
+    fn thumbnail(&self, pixels: f64) -> Option<(Retained<NSImage>, usize)> {
         let size = self.fit(theme::COLUMN_WIDTH);
-        let pixels = NSNumber::new_f64((size.width.max(size.height) * RETINA_SCALE).ceil());
+        let pixels = NSNumber::new_f64(pixels);
         let yes = NSNumber::new_bool(true);
         let options = unsafe {
             [
@@ -204,8 +215,19 @@ mod tests {
         let picture = images.get("earthrise.jpg").unwrap();
         assert_eq!(picture.size, NSSize::new(1280.0, 1280.0));
         assert_eq!(picture.fit(640.0), NSSize::new(420.0, 420.0));
-        let (_, bytes) = picture.thumbnail().unwrap();
+        let (_, bytes) = picture.thumbnail(picture.pixels(1.0)).unwrap();
         assert!(bytes <= 840 * 840 * 4 + 840 * 64, "{bytes} bytes");
+
+        assert_eq!(picture.pixels(1.25), 1050.0);
+        assert_eq!(picture.pixels(2.5), 1280.0, "never more than the file has");
+        let cached = |images: &Images| images.cache.images.borrow()[0].pixels;
+        picture.image(1.0).unwrap();
+        assert_eq!(cached(&images), 840.0);
+        picture.image(2.5).unwrap();
+        assert_eq!(cached(&images), 1280.0);
+        picture.image(1.0).unwrap();
+        assert_eq!(cached(&images), 1280.0, "a sharper copy is good for less zoom");
+        assert_eq!(images.cache.images.borrow().len(), 1);
     }
 
     #[test]

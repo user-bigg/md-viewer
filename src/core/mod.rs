@@ -7,6 +7,7 @@ pub mod languages;
 pub mod lines;
 pub mod links;
 pub mod markdown;
+pub mod nest;
 pub mod offsets;
 pub mod search;
 pub mod settings;

@@ -14,15 +14,15 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSColor, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSSelectionAffinity, NSTextContainer,
-    NSTextContentManagerDelegate, NSTextContentStorage, NSTextContentStorageDelegate, NSTextDelegate,
-    NSTextElement, NSTextFinderAction, NSTextInputClient, NSTextInsertionIndicator, NSTextLayoutFragment,
-    NSTextLayoutFragmentEnumerationOptions, NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation,
-    NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate,
-    NSTextStorageEditActions, NSTextStorageObserving, NSTextView, NSTextViewDelegate,
-    NSTextViewportLayoutController, NSToolTipTag, NSView, NSWindowDidBecomeKeyNotification,
-    NSWindowDidResignKeyNotification, NSWorkspace,
+    NSApplication, NSAutoresizingMaskOptions, NSBeep, NSColor, NSCursor, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypeString, NSScrollView,
+    NSSelectionAffinity, NSTextContainer, NSTextContentManagerDelegate, NSTextContentStorage,
+    NSTextContentStorageDelegate, NSTextDelegate, NSTextElement, NSTextFinderAction, NSTextInputClient,
+    NSTextInsertionIndicator, NSTextLayoutFragment, NSTextLayoutFragmentEnumerationOptions,
+    NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextRange,
+    NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
+    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSTextViewportLayoutController, NSToolTipTag,
+    NSView, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize,
@@ -47,13 +47,28 @@ use crate::core::{
     lines::{self, LineKind, MarkerKind},
     links,
     markdown::{self, Block, SpanKind},
-    settings,
+    nest,
+    settings::{self, Action, Shortcut},
     style::{Face, StyledLine, TableLook},
     table::{self, Direction, RowKind},
     table_keys,
 };
 
 type LinkHandler = Box<dyn Fn(&str)>;
+type ShiftLines = fn(&[Block], &[u16], &Range<usize>, Shift) -> Option<(Edit, Range<usize>)>;
+type FormHandler = Box<dyn Fn(FormEvent) -> Option<String>>;
+
+#[derive(Clone)]
+pub struct FormNote {
+    pub cell: Range<usize>,
+    pub text: String,
+    pub is_refusal: bool,
+}
+
+pub enum FormEvent {
+    Toggled(String),
+    Pressed(Action, Option<Shortcut>),
+}
 
 #[derive(Default)]
 pub struct Ivars {
@@ -73,7 +88,12 @@ pub struct Ivars {
     hinted: RefCell<Vec<(NSRect, String)>>,
     selects_drawn: Cell<bool>,
     is_dragging: Cell<bool>,
-    has_single_choice: Cell<bool>,
+    is_form: Cell<bool>,
+    is_marking: Cell<bool>,
+    taken_key: Cell<Option<u16>>,
+    waiting: RefCell<Option<(Action, Range<usize>)>>,
+    on_form: OnceCell<FormHandler>,
+    form_note: RefCell<Option<FormNote>>,
 }
 
 #[derive(Default)]
@@ -133,6 +153,7 @@ impl Hit {
 }
 
 const CELLS_TYPE: &str = "md-viewer.table-cells";
+const WAITING_NOTE: &str = "Press new keys, ⌫ to turn off, Esc to cancel";
 const BADGE_HINT: &str = "Invisible character";
 const HINT_DELAY: f64 = 0.1;
 const SCROLL_PERIOD: f64 = 0.05;
@@ -226,6 +247,7 @@ define_class!(
             let accepted: bool = unsafe { msg_send![super(self), resignFirstResponder] };
             if accepted {
                 self.ivars().focused.set(false);
+                self.wait_for_keys(None);
                 self.move_caret(None);
                 if self.ivars().selects_drawn.get() {
                     self.redraw();
@@ -237,6 +259,18 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             self.with_closed_prefixes(|| self.press_mouse(event));
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            self.take_keys(event) || unsafe { msg_send![super(self), performKeyEquivalent: event] }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if !self.take_keys(event) {
+                let _: () = unsafe { msg_send![super(self), keyDown: event] };
+            }
         }
 
         #[unsafe(method(insertNewline:))]
@@ -315,14 +349,14 @@ define_class!(
 
         #[unsafe(method(insertTab:))]
         fn insert_tab(&self, sender: Option<&AnyObject>) {
-            if !self.shift_code(Shift::In) && !self.press(Key::Tab) {
+            if !self.shift_code(Shift::In) && !self.press(Key::Tab) && !self.shift_item(Shift::In) {
                 let _: () = unsafe { msg_send![super(self), insertTab: sender] };
             }
         }
 
         #[unsafe(method(insertBacktab:))]
         fn insert_backtab(&self, sender: Option<&AnyObject>) {
-            if !self.shift_code(Shift::Out) && !self.press(Key::BackTab) {
+            if !self.shift_code(Shift::Out) && !self.press(Key::BackTab) && !self.shift_item(Shift::Out) {
                 let _: () = unsafe { msg_send![super(self), insertBacktab: sender] };
             }
         }
@@ -632,6 +666,7 @@ impl Editor {
     }
 
     pub fn load(&self, source: &str, folder: &Path) {
+        self.ivars().waiting.take();
         {
             let mut state = self.ivars().state.borrow_mut();
             state.blocks.clear();
@@ -732,6 +767,7 @@ impl Editor {
     }
 
     pub fn replace_all(&self, source: &str) {
+        self.wait_for_keys(None);
         self.finish_input();
         let text = source.strip_prefix(BOM);
         self.ivars().bom.set(text.is_some());
@@ -815,8 +851,182 @@ impl Editor {
         is_own
     }
 
-    pub fn set_single_choice(&self, has_single_choice: bool) {
-        self.ivars().has_single_choice.set(has_single_choice);
+    pub fn set_form(&self, is_form: bool) {
+        self.ivars().is_form.set(is_form);
+        self.setAllowsUndo(!is_form);
+        self.ivars().waiting.take();
+        self.ivars().form_note.take();
+        if is_form {
+            self.setEditable(false);
+        }
+    }
+
+    pub fn on_form(&self, call: impl Fn(FormEvent) -> Option<String> + 'static) {
+        let _ = self.ivars().on_form.set(Box::new(call));
+    }
+
+    fn tell_form(&self, event: FormEvent) -> Option<String> {
+        self.ivars().on_form.get().and_then(|call| call(event))
+    }
+
+    pub fn form_note(&self) -> Option<FormNote> {
+        self.ivars().form_note.borrow().clone()
+    }
+
+    fn refuse(&self, cell: Range<usize>, text: String) {
+        self.ivars().form_note.replace(Some(FormNote {
+            cell,
+            text,
+            is_refusal: true,
+        }));
+        self.redraw();
+        NSBeep();
+    }
+
+    pub fn waiting_cell(&self) -> Option<Range<usize>> {
+        self.ivars()
+            .waiting
+            .borrow()
+            .as_ref()
+            .map(|(_, cell)| cell.clone())
+    }
+
+    fn shortcut_at(&self, point: NSPoint) -> Option<(Action, Range<usize>)> {
+        let hit = self.hit(point).filter(|_| self.ivars().is_form.get())?;
+        let column = hit.point.x - theme::GUTTER;
+        let width = f64::from(hit.decoration.details().look.table?.width);
+        if !(-theme::TABLE_GAP..width + theme::TABLE_GAP).contains(&column) {
+            return None;
+        }
+        let range = self.with_block(hit.location, |block, local| {
+            let line = block.lines.iter().find(|line| line.range.contains(&local))?;
+            Some(NSRange::new(block.start + line.range.start, line.range.len()))
+        })?;
+        let line = self.text(range);
+        let (action, keys) = settings::shortcut_cell(&line)?;
+        let place = |byte: usize| range.location + line[..byte].encode_utf16().count();
+        Some((action, place(keys.start)..place(keys.end)))
+    }
+
+    pub fn usual_shortcut(&self, start: usize) -> Option<(Action, Shortcut, Range<usize>)> {
+        if !self.ivars().is_form.get() || self.ivars().stale.get() {
+            return None;
+        }
+        let range = self.with_block(start, |block, local| {
+            let line = block.lines.iter().find(|line| line.range.contains(&local))?;
+            let is_row = line.row.is_some();
+            is_row.then(|| NSRange::new(block.start + line.range.start, line.range.len()))
+        })?;
+        let line = self.text(range);
+        let (action, usual) = settings::usual_shortcut(&line)?;
+        let (_, keys) = settings::shortcut_cell(&line)?;
+        let place = |byte: usize| range.location + line[..byte].encode_utf16().count();
+        Some((action, usual, place(keys.start)..place(keys.end)))
+    }
+
+    fn restore_at(&self, point: NSPoint) -> Option<(Action, Shortcut, Range<usize>)> {
+        let hit = self.hit(point)?;
+        let usual = self.usual_shortcut(hit.location)?;
+        let origin = self.textContainerOrigin();
+        let place = NSPoint::new(point.x - origin.x, point.y - origin.y);
+        let fragment = self.textLayoutManager()?.textLayoutFragmentForPosition(place)?;
+        let line = fragment.downcast::<Fragment>().ok()?;
+        let bounds = self.restore_area(&line)?;
+        contains(bounds, point).then_some(usual)
+    }
+
+    fn restore_area(&self, line: &Fragment) -> Option<NSRect> {
+        let mut bounds = line.restore_bounds()?;
+        let (origin, frame) = (self.textContainerOrigin(), line.layoutFragmentFrame());
+        bounds.origin.x += origin.x + frame.origin.x;
+        bounds.origin.y += origin.y + frame.origin.y;
+        Some(bounds)
+    }
+
+    fn wait_for_keys(&self, target: Option<(Action, Range<usize>)>) {
+        let note = target.as_ref().map(|(_, cell)| FormNote {
+            cell: cell.clone(),
+            text: WAITING_NOTE.to_owned(),
+            is_refusal: false,
+        });
+        let had_note = self.ivars().form_note.replace(note).is_some();
+        let before = self.ivars().waiting.replace(target);
+        if before.is_none() && !had_note && self.waiting_cell().is_none() {
+            return;
+        }
+        let cell = self.waiting_cell().filter(|cell| !cell.is_empty());
+        self.move_caret(cell.map(|cell| cell.start + 1));
+        self.redraw();
+    }
+
+    fn press_form(&self, event: &NSEvent, point: NSPoint) {
+        let before = self.source();
+        let target = self.shortcut_at(point);
+        if target.is_some() && event.clickCount() > 1 {
+            return;
+        }
+        self.wait_for_keys(None);
+        if let Some((action, usual, cell)) = self.restore_at(point) {
+            if let Some(refusal) = self.tell_form(FormEvent::Pressed(action, Some(usual))) {
+                self.refuse(cell, refusal);
+            }
+            return;
+        }
+        if let Some(target) = target {
+            if let Some(window) = self.window() {
+                window.makeFirstResponder(Some(self));
+            }
+            self.setSelectedRange(NSRange::new(target.1.start, 0));
+            self.wait_for_keys(Some(target));
+        } else if self.toggle_task_at(point) {
+            self.tell_form(FormEvent::Toggled(before));
+        } else {
+            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+        }
+    }
+
+    fn take_keys(&self, event: &NSEvent) -> bool {
+        let code = event.keyCode();
+        if event.isARepeat() && self.ivars().taken_key.get() == Some(code) {
+            return true;
+        }
+        self.ivars().taken_key.set(None);
+        let Some((action, cell)) = self.ivars().waiting.borrow().clone() else {
+            return false;
+        };
+        let flags = event.modifierFlags();
+        let has = |flag: NSEventModifierFlags| flags.contains(flag);
+        let first = |text: Option<Retained<NSString>>| text?.to_string().to_lowercase().chars().next();
+        let plain = first(event.charactersIgnoringModifiers());
+        let latin = first(event.charactersByApplyingModifiers(NSEventModifierFlags::Command));
+        let special = plain.filter(|key| ('\u{F700}'..='\u{F8FF}').contains(key));
+        let Some(key) = special.or(latin).or(plain) else {
+            return true;
+        };
+        let shortcut = Shortcut {
+            key: match key {
+                '\u{7F}' => '\u{8}',
+                '\u{3}' => '\r',
+                key => key,
+            },
+            has_command: has(NSEventModifierFlags::Command),
+            has_control: has(NSEventModifierFlags::Control),
+            has_option: has(NSEventModifierFlags::Option),
+            has_shift: has(NSEventModifierFlags::Shift),
+        }
+        .normalized();
+        let refusal = match shortcut.key {
+            '\u{1B}' if !shortcut.is_usable() => None,
+            '\u{8}' if !shortcut.is_usable() => self.tell_form(FormEvent::Pressed(action, None)),
+            _ => self.tell_form(FormEvent::Pressed(action, Some(shortcut))),
+        };
+        if let Some(refusal) = refusal {
+            self.refuse(cell, refusal);
+        } else {
+            self.ivars().taken_key.set(Some(code));
+            self.wait_for_keys(None);
+        }
+        true
     }
 
     pub fn change_to(&self, source: &str) -> bool {
@@ -845,7 +1055,8 @@ impl Editor {
 
     fn change_text(&self, range: NSRange, text: &str) -> bool {
         let text = NSString::from_str(text);
-        let editable = self.isEditable();
+        let (editable, selection) = (self.isEditable(), self.selectedRange());
+        self.ivars().is_marking.set(!editable);
         self.setEditable(true);
         let allowed = self.shouldChangeTextInRange_replacementString(range, Some(&text));
         if allowed {
@@ -855,6 +1066,10 @@ impl Editor {
             self.didChangeText();
         }
         self.setEditable(editable);
+        if !editable && selection.end() <= self.string().length() {
+            self.setSelectedRange(selection);
+        }
+        self.ivars().is_marking.set(false);
         allowed
     }
 
@@ -899,7 +1114,7 @@ impl Editor {
         if !matches!(self.text(range).as_str(), " " | "x" | "X") {
             return false;
         }
-        if self.ivars().has_single_choice.get()
+        if self.ivars().is_form.get()
             && let Some(is_changed) = self.choose_theme_at(position)
         {
             return is_changed;
@@ -1171,6 +1386,10 @@ impl Editor {
     }
 
     fn shift_code(&self, direction: Shift) -> bool {
+        self.shift_with(indent::shift, direction)
+    }
+
+    fn shift_with(&self, shift: ShiftLines, direction: Shift) -> bool {
         self.restyle_changes();
         if !self.isEditable() || self.hasMarkedText() {
             return false;
@@ -1179,7 +1398,15 @@ impl Editor {
         let text = self.text(NSRange::new(0, self.string().length()));
         let text: Vec<u16> = text.encode_utf16().collect();
         let range = selection.location..selection.end();
-        let shifted = indent::shift(&self.ivars().state.borrow().blocks, &text, &range, direction);
+        let shifted = shift(&self.ivars().state.borrow().blocks, &text, &range, direction);
+        self.apply_shift(shifted)
+    }
+
+    fn shift_item(&self, direction: Shift) -> bool {
+        self.shift_with(nest::shift, direction)
+    }
+
+    fn apply_shift(&self, shifted: Option<(Edit, Range<usize>)>) -> bool {
         let Some((edit, selection)) = shifted else {
             return false;
         };
@@ -1226,7 +1453,8 @@ impl Editor {
         let is_command = event.modifierFlags().contains(NSEventModifierFlags::Command);
         let link = self.link_at(point).filter(|_| is_command && is_inside);
         let hit = self.hit(point).filter(|_| is_inside);
-        let pointer = if link.is_some() {
+        let is_choice = is_inside && (self.shortcut_at(point).is_some() || self.restore_at(point).is_some());
+        let pointer = if link.is_some() || is_choice {
             Pointer::Hand
         } else if hit.is_some_and(|hit| hit.is_checkbox() || hit.is_image()) {
             Pointer::Arrow
@@ -1351,6 +1579,9 @@ impl Editor {
                     &line.rangeInElement().location(),
                 );
                 badges.extend(self.image_hint(line, start as usize));
+                let usual = self.usual_shortcut(start as usize);
+                let area = usual.and_then(|usual| Some((self.restore_area(line)?, usual.1)));
+                badges.extend(area.map(|(bounds, usual)| (bounds, format!("Restore {usual}"))));
             }
             Bool::YES
         });
@@ -1691,7 +1922,7 @@ impl Editor {
     }
 
     fn is_editing(&self) -> bool {
-        self.ivars().focused.get() && self.isEditable()
+        self.ivars().focused.get() && self.isEditable() && !self.ivars().is_marking.get()
     }
 
     fn fit_caret(&self) {
@@ -1915,6 +2146,10 @@ impl Editor {
             && let Some((_, target)) = self.link_at(point)
         {
             self.open_target(&target);
+            return;
+        }
+        if self.ivars().is_form.get() {
+            self.press_form(event, point);
             return;
         }
         let plain = !event.modifierFlags().intersects(NSEventModifierFlags::Shift);

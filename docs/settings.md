@@ -9,20 +9,22 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 
 ## Opening and applying
 
-- `⌘,` opens the file in the same window and goes back when pressed again. The sidebar keeps its folder: this is a side trip, not a new project. With nothing to go back to, the app asks for a file.
-- Nothing is written until `⌘S`. Without a file, the page shows the usual values, and looking at them creates nothing.
-- Saving applies the file at once, in every running copy of the app and also when another program changes it.
+- `⌘,` opens the page in the same window and goes back when pressed again. The sidebar keeps its folder: this is a side trip, not a new project. With nothing to go back to, the app asks for a file.
+- The page is a form, not a text to edit: people should not type `⌘` or care about backticks. A click on a checkbox chooses, a click on a shortcut waits for the new keys, `⌫` turns it off and `Esc` leaves it. A round arrow beside a changed shortcut brings back the usual one; it shows only there, because elsewhere it has nothing to do.
+- There is no undo here: a click changes a setting, and another click changes it back. If a save fails, the page returns to the values that are in force.
+- While the page waits for keys, the shortcut shows its backticks and a caret, like any code that is being edited. The text beside it says what to press, or why a key was refused: the answer belongs where the eyes are, not in the title of the window.
+- Every change is saved and applied at once, in every running copy of the app, and also when another program changes the file. Without a file, the page shows the usual values, and looking at them creates nothing. A file with only a few lines is shown with the missing ones.
 - The themes are a choice of one, so checking one clears the others. Any other checkbox, in this file too, is independent.
-- `View → Appearance` writes to the same file. Two places to keep a theme would disagree one day. It changes only the theme: other edits on the open page still wait for `⌘S`.
+- `View → Appearance` writes to the same file. Two places to keep a theme would disagree one day.
 
 ## Reading
 
 - The file is read line by line, and every line stands alone: a checkbox with the name of a theme, a table row with the name of an action. Order, headings and other text do not matter, so people may add notes, and one mistake does not cost the rest. Lines inside a closed code block are examples and do not count.
 - A shortcut needs `⌘` or `⌃`, otherwise it would take a letter away from typing. Function keys may stand alone. Shortcuts that every Mac app shares, such as `⌘C` and `⌘W`, cannot be taken.
-- An action keeps its usual shortcut when its line is missing or wrong. If another action took that shortcut, it stays without one. Mistakes are explained after saving, while the file is open.
+- An action keeps its usual shortcut when its line is missing or wrong. If another action took that shortcut, it stays without one. Mistakes made in the file by hand are explained while the page is open.
 - A file that cannot be recognized at all, for example half written by another program, changes nothing while the app runs.
 
 ## A damaged file
 
-- A file that is not valid text opens as a repaired page: what could be read, and the usual values for the rest. The file on disk stays as it is until `⌘S`.
-- Saving first copies the damaged file to `settings.broken.md`, or to the next free name. Repairing must never be the reason why settings are lost. It is a copy, not a move, because the file may be a link into a folder with dotfiles.
+- A file that is not valid text opens as a repaired page: what could be read, and the usual values for the rest. The file on disk stays as it is until the first change.
+- That change first copies the damaged file to `settings.broken.md`, or to the next free name. Repairing must never be the reason why settings are lost. It is a copy, not a move, because the file may be a link into a folder with dotfiles.

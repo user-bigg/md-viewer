@@ -34,6 +34,7 @@ pub struct Style {
     pub link: bool,
     pub inline_code: bool,
     pub code_edge: bool,
+    pub is_escape: bool,
     pub special: Option<char>,
     pub token: Option<Token>,
     pub visibility: Visibility,
@@ -381,6 +382,7 @@ fn apply(style: &mut Style, span: &Span, segment: &Range<usize>, caret: Option<u
         }
         SpanKind::Link => style.link |= in_content,
         SpanKind::Image => style.italic = true,
+        SpanKind::Escape => style.is_escape = !in_content,
     }
     if !in_content && style.visibility != Visibility::Hidden {
         style.visibility = if keep {
@@ -545,6 +547,17 @@ mod tests {
                 .iter()
                 .all(|look| look.kind == LineKind::Text)
         );
+    }
+
+    #[test]
+    fn hides_the_backslash_of_an_escape() {
+        let source = "\\*a\\* b";
+        assert_eq!(visible(source, None), "*a* b");
+        assert_eq!(visible(source, Some(1)), "\\*a* b");
+        assert_eq!(visible(source, Some(7)), "*a* b");
+        let table = "| `a \\| b` | c \\| d |\n|---|---|";
+        assert_eq!(visible(table, None), "a | bc | d");
+        assert_eq!(visible(table, Some(5)), "`a \\| b`c | d");
     }
 
     #[test]

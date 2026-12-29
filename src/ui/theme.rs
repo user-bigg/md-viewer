@@ -56,6 +56,16 @@ pub const INLINE_CODE_PADDING: f64 = 3.0;
 pub const INLINE_CODE_RADIUS: f64 = 4.0;
 pub const INLINE_CODE_HEIGHT: f64 = 20.0;
 
+pub const RESTORE_GAP: f64 = 12.0;
+pub const RESTORE_SIZE: f64 = 24.0;
+pub const RESTORE_ICON: f64 = 13.0;
+pub const WAITING_PADDING: f64 = 4.0;
+pub const WAITING_WIDTH: f64 = 28.0;
+pub const WAITING_HEIGHT: f64 = 26.0;
+pub const WAITING_CARET: f64 = 2.0;
+pub const NOTE_SIZE: f64 = 13.0;
+pub const WAITING_TINT: f64 = 0.12;
+
 pub const LINK_LINE_ALPHA: f64 = 0.4;
 
 pub const SPECIAL_SIZE: f64 = 12.0;

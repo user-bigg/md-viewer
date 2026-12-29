@@ -229,7 +229,7 @@ fn style_attributes(style: Style) -> Retained<Attributes> {
         keys.push(unsafe { NSStrikethroughStyleAttributeName });
         values.push(one.as_ref());
     }
-    if style.inline_code && style.visibility == Visibility::Normal {
+    if style.inline_code && (style.visibility == Visibility::Normal || style.is_escape) {
         keys.push(inline_code_key());
         values.push(one.as_ref());
     }

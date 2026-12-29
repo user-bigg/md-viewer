@@ -98,4 +98,4 @@ Hints for badges and images are system tooltips. Their areas must exist before t
 
 ## Images
 
-Read the size from the file header and decode a thumbnail when the image is drawn: large enough for the widest column on a Retina screen, so resizing does not decode it again. `NSImage` decodes the full picture: a 1 MB file can take 1 GB of memory. Decoded images share a 64 MB cache. SVG and PDF have no such header, so they do go through `NSImage`, up to 5 MB.
+Read the size from the file header and decode a thumbnail when the image is drawn: large enough for the widest column on a Retina screen, so resizing does not decode it again. Zoomed in, it is decoded once more with the pixels the zoom needs, but never more than the file has. `NSImage` decodes the full picture: a 1 MB file can take 1 GB of memory. Decoded images share a 64 MB cache. SVG and PDF have no such header, so they do go through `NSImage`, up to 5 MB.

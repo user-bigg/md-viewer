@@ -8,10 +8,10 @@ use std::{
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
 
-use super::{files::Files, menu};
+use super::{editor::FormEvent, files::Files, menu};
 use crate::core::{
     files,
-    settings::{self, Settings, Theme},
+    settings::{self, Action, Settings, Shortcut, Theme},
     watch::Watch,
 };
 
@@ -32,9 +32,9 @@ pub fn usual_path() -> PathBuf {
 }
 
 impl Preferences {
-    pub fn new(mtm: MainThreadMarker, files: Rc<Files>, path: PathBuf, notify: fn()) -> Self {
+    pub fn new(mtm: MainThreadMarker, files: Rc<Files>, path: PathBuf, notify: fn()) -> Rc<Self> {
         files.set_settings_path(&path);
-        let preferences = Self {
+        let preferences = Rc::new(Self {
             mtm,
             files,
             path,
@@ -43,13 +43,62 @@ impl Preferences {
             watch: RefCell::default(),
             watched: RefCell::default(),
             notify,
-        };
+        });
+        preferences.follow_form();
         preferences.watch();
         let text = preferences.read();
         *preferences.current.borrow_mut() = Settings::parse(text.as_deref().unwrap_or_default());
         *preferences.text.borrow_mut() = text;
         preferences.apply();
         preferences
+    }
+
+    fn follow_form(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.files
+            .editor()
+            .on_form(move |event| weak.upgrade().and_then(|preferences| preferences.answer(event)));
+    }
+
+    fn answer(&self, event: FormEvent) -> Option<String> {
+        match event {
+            FormEvent::Toggled(before) => {
+                self.keep(&before);
+                None
+            }
+            FormEvent::Pressed(action, shortcut) => self.change(action, shortcut),
+        }
+    }
+
+    fn change(&self, action: Action, shortcut: Option<Shortcut>) -> Option<String> {
+        let settings = self.current();
+        let owner = shortcut
+            .filter(|shortcut| settings.shortcut(action) != Some(*shortcut))
+            .and_then(|shortcut| Some((shortcut, settings.owner(shortcut)?)));
+        let refusal = match (shortcut, owner) {
+            (Some(shortcut), _) if !shortcut.is_usable() => Some("Add ⌘ or ⌃ to the key".to_owned()),
+            (Some(shortcut), _) if !shortcut.is_readable() => Some("This key cannot be used".to_owned()),
+            (_, Some((shortcut, owner))) => Some(format!("{shortcut} is taken by “{owner}”")),
+            _ => None,
+        };
+        if refusal.is_some() {
+            return refusal;
+        }
+        let editor = self.files.editor();
+        let before = editor.source();
+        editor.change_to(&settings::with_shortcut(&editor.source(), action, shortcut));
+        self.keep(&before);
+        None
+    }
+
+    fn keep(&self, before: &str) {
+        if !self.files.save() {
+            let in_force = self.whole_text().map(|text| settings::completed(&text));
+            let page = in_force.as_deref().unwrap_or(before);
+            self.files.editor().change_to(page);
+            self.files.show_state();
+        }
+        self.reload();
     }
 
     pub fn current(&self) -> Settings {
@@ -68,7 +117,12 @@ impl Preferences {
         if !settings.is_recognized && !is_missing {
             return;
         }
-        let problems = settings.problems.join("\n");
+        let known = self.current.borrow().problems.clone();
+        let problems = settings
+            .problems
+            .iter()
+            .filter(|problem| !known.contains(problem));
+        let problems = problems.cloned().collect::<Vec<_>>().join("\n");
         *self.current.borrow_mut() = settings;
         self.apply();
         if !problems.is_empty() && self.files.is_settings_open() {
@@ -97,46 +151,47 @@ impl Preferences {
             return;
         }
         if !self.path.exists() {
-            self.files.open_draft(&self.path, Settings::default().to_text());
+            self.files
+                .open_draft(&self.path, Settings::default().to_text(), false);
             return;
         }
-        if self.whole_text().is_some() {
-            self.files.open(&self.path);
+        if let Some(text) = self.whole_text() {
+            let whole = settings::completed(&text);
+            if whole == text {
+                self.files.open(&self.path);
+            } else {
+                self.files.open_draft(&self.path, whole, false);
+            }
             return;
         }
         let text = self.read().unwrap_or_default();
         self.files
-            .open_draft(&self.path, Settings::parse(&text).to_text());
+            .open_draft(&self.path, Settings::parse(&text).to_text(), true);
         if self.files.is_settings_open() && !self.files.is_edited() {
             self.files.show_problem(
                 "The settings file is damaged",
-                "Everything that could be read is here, the rest has its usual value. Save to replace the \
-                file; the damaged one stays next to it as settings.broken.md",
+                "Everything that could be read is here, the rest has its usual value. The first \
+                change replaces the file; the damaged one stays next to it as settings.broken.md",
             );
         }
     }
 
     pub fn choose(&self, theme: Theme) {
-        let source = match self.whole_text() {
-            None if self.path.exists() => {
-                if !self.files.is_settings_open() {
-                    self.open();
-                }
-                if self.files.is_settings_open() {
-                    let editor = self.files.editor();
-                    editor.change_to(&settings::with_theme(&editor.source(), theme));
-                }
-                return;
-            }
-            source => source.unwrap_or_else(|| Settings::default().to_text()),
-        };
-        let text = settings::with_theme(&source, theme);
-        if self.write(&text) && self.files.is_settings_open() {
-            let editor = self.files.editor();
-            editor.change_to(&settings::with_theme(&editor.source(), theme));
-            self.files.see_current(&text);
+        let text = self.whole_text();
+        if text.is_none() && self.path.exists() && !self.files.is_settings_open() {
+            self.open();
         }
-        self.reload();
+        if self.files.is_settings_open() {
+            let editor = self.files.editor();
+            let before = editor.source();
+            editor.change_to(&settings::with_theme(&editor.source(), theme));
+            self.keep(&before);
+            return;
+        }
+        let text = text.unwrap_or_else(|| Settings::default().to_text());
+        if self.write(&settings::with_theme(&text, theme)) {
+            self.reload();
+        }
     }
 
     fn whole_text(&self) -> Option<String> {

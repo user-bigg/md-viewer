@@ -38,6 +38,20 @@ pub enum Action {
     Settings,
 }
 
+impl Action {
+    fn usual(self) -> Option<Shortcut> {
+        let mut actions = ACTIONS.iter();
+        Shortcut::parse(actions.find(|(action, ..)| *action == self)?.2)
+    }
+
+    pub fn title(self) -> &'static str {
+        let mut actions = ACTIONS.iter();
+        actions
+            .find(|(action, ..)| *action == self)
+            .map_or("", |(_, title, _)| title)
+    }
+}
+
 const ACTIONS: [(Action, &str, &str); 12] = [
     (Action::OpenFile, "Open file", "⌘O"),
     (Action::Save, "Save", "⌘S"),
@@ -81,7 +95,7 @@ const MODIFIERS: [(&str, Modifier); 12] = [
     ("⇧", Modifier::Shift),
 ];
 
-const KEYS: [(&str, char); 26] = [
+const KEYS: [(&str, char); 28] = [
     ("enter", '\r'),
     ("return", '\r'),
     ("↩", '\r'),
@@ -92,6 +106,8 @@ const KEYS: [(&str, char); 26] = [
     ("esc", '\u{1B}'),
     ("backspace", '\u{8}'),
     ("delete", '\u{8}'),
+    ("⌦", '\u{F728}'),
+    ("backtick", '`'),
     ("home", '\u{F729}'),
     ("end", '\u{F72B}'),
     ("pageup", '\u{F72C}'),
@@ -131,6 +147,29 @@ pub struct Shortcut {
 }
 
 impl Shortcut {
+    pub fn is_usable(&self) -> bool {
+        self.has_command || self.has_control || is_function_key(self.key)
+    }
+
+    pub fn normalized(self) -> Self {
+        match (self.has_shift, self.key) {
+            (true, '=' | '+') => Self {
+                key: '+',
+                has_shift: false,
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    pub fn is_readable(&self) -> bool {
+        Self::parse(&self.in_cell()) == Some(*self)
+    }
+
+    fn in_cell(self) -> String {
+        format!("`{self}`").replace('|', "\\|")
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let text = text
             .replace('`', "")
@@ -156,8 +195,7 @@ impl Shortcut {
             rest = after;
         }
         shortcut.key = key(rest)?;
-        let is_function = is_function_key(shortcut.key);
-        (shortcut.has_command || shortcut.has_control || is_function).then_some(shortcut)
+        shortcut.is_usable().then(|| shortcut.normalized())
     }
 }
 
@@ -220,12 +258,14 @@ impl fmt::Display for Shortcut {
         match (named, self.key) {
             (Some((name, _)), _) => out.write_str(name),
             (None, ' ') => out.write_str("Space"),
+            (None, '`') => out.write_str("Backtick"),
             (None, '\u{1B}') => out.write_str("Esc"),
             (None, '\u{F729}') => out.write_str("Home"),
             (None, '\u{F72B}') => out.write_str("End"),
             (None, '\u{F72C}') => out.write_str("PageUp"),
             (None, '\u{F72D}') => out.write_str("PageDown"),
-            (None, key) => write!(out, "{}", key.to_uppercase()),
+            (None, key) if key.to_uppercase().count() == 1 => write!(out, "{}", key.to_uppercase()),
+            (None, key) => write!(out, "{key}"),
         }
     }
 }
@@ -280,15 +320,31 @@ impl Settings {
         known.find(|(known, _)| *known == action)?.1
     }
 
+    pub fn owner(&self, shortcut: Shortcut) -> Option<&'static str> {
+        let fixed = FIXED
+            .iter()
+            .find(|(_, keys)| Shortcut::parse(keys) == Some(shortcut));
+        let mut chosen = self.shortcuts.iter();
+        let action = chosen.find(|(_, used)| *used == Some(shortcut));
+        fixed
+            .map(|(title, _)| *title)
+            .or_else(|| action.map(|(action, _)| action.title()))
+    }
+
     pub fn uses(&self, shortcut: Shortcut) -> bool {
         self.shortcuts.iter().any(|(_, used)| *used == Some(shortcut))
     }
 }
 
+fn split_lines(source: &str) -> impl Iterator<Item = &str> {
+    let ending = if source.contains('\n') { '\n' } else { '\r' };
+    source.split_inclusive(ending)
+}
+
 fn lines(source: &str) -> Vec<(usize, &str)> {
     let mut start = 0;
     let mut lines = Vec::new();
-    for line in source.split_inclusive(['\n', '\r']) {
+    for line in split_lines(source) {
         lines.push((start, line));
         start += line.len();
     }
@@ -307,7 +363,7 @@ fn fenced(source: &str) -> Vec<Fenced> {
     let mut found: Vec<Fenced> = Vec::new();
     let mut open: Option<(char, usize)> = None;
     let mut start = 0;
-    for line in source.split_inclusive(['\n', '\r']) {
+    for line in split_lines(source) {
         let text = line.trim();
         let end = start + line.len();
         let mark = text.chars().next().filter(|mark| matches!(mark, '`' | '~'));
@@ -369,42 +425,84 @@ fn action_named(cell: &str) -> Option<(Action, &'static str)> {
     Some((*action, *title))
 }
 
+struct Row {
+    action: Action,
+    title: &'static str,
+    keys: Range<usize>,
+    shortcut: Option<Shortcut>,
+}
+
+fn cells_of(line: &str) -> Vec<Range<usize>> {
+    let text = line.trim_end();
+    let is_blank = |cell: &Range<usize>| text[cell.clone()].trim().is_empty();
+    let trimmed = |cell: Range<usize>| {
+        let inner = &text[cell.clone()];
+        let start = cell.start + inner.len() - inner.trim_start().len();
+        start..start + inner.trim().len()
+    };
+    let cells = table::split_cells(text).into_iter();
+    cells
+        .map(|cell| if is_blank(&cell) { cell } else { trimmed(cell) })
+        .collect()
+}
+
+fn row_of(line: &str) -> Option<Row> {
+    if !line.contains('|') {
+        return None;
+    }
+    let cells = cells_of(line);
+    let place = cells
+        .iter()
+        .position(|cell| action_named(&line[cell.clone()]).is_some())?;
+    let (action, title) = action_named(&line[cells[place].clone()])?;
+    let others = cells.iter().enumerate().filter(|(index, _)| *index != place);
+    let mut found = others.filter_map(|(_, cell)| Some((cell, Shortcut::parse(&line[cell.clone()])?)));
+    let (keys, shortcut) = match found.next() {
+        Some((cell, shortcut)) => (cell, Some(shortcut)),
+        None => {
+            let empty = cells.iter().find(|cell| line[(*cell).clone()].trim().is_empty());
+            let before = place.checked_sub(1).and_then(|place| cells.get(place));
+            (empty.or(cells.get(place + 1)).or(before)?, None)
+        }
+    };
+    Some(Row {
+        action,
+        title,
+        keys: keys.clone(),
+        shortcut,
+    })
+}
+
+pub fn usual_shortcut(line: &str) -> Option<(Action, Shortcut)> {
+    let row = row_of(line)?;
+    let usual = row.action.usual()?;
+    (row.shortcut != Some(usual)).then_some((row.action, usual))
+}
+
+pub fn shortcut_cell(line: &str) -> Option<(Action, Range<usize>)> {
+    row_of(line).map(|row| (row.action, row.keys))
+}
+
 fn written_shortcuts(lines: &[(usize, &str)], problems: &mut Vec<String>) -> Vec<(Action, Written)> {
     let mut written: Vec<(Action, Written)> = Vec::new();
     for (_, line) in lines {
-        let line = line.trim();
-        if !line.contains('|') {
-            continue;
-        }
-        let cells: Vec<&str> = table::split_cells(line)
-            .into_iter()
-            .map(|cell| line[cell].trim())
-            .collect();
-        let place = cells.iter().position(|cell| action_named(cell).is_some());
-        let near = |place: usize| {
-            let before = place.checked_sub(1).and_then(|place| cells.get(place));
-            cells.get(place + 1).or(before)
-        };
-        let Some((place, (action, title))) =
-            place.and_then(|place| Some((place, action_named(cells[place])?)))
-        else {
-            if let [name, keys, ..] = cells[..]
-                && Shortcut::parse(keys).is_some()
+        let Some(row) = row_of(line) else {
+            let cells = cells_of(line);
+            if line.contains('|')
+                && let [name, keys, ..] = &cells[..]
+                && Shortcut::parse(&line[keys.clone()]).is_some()
             {
-                problems.push(format!("There is no action “{name}”."));
+                problems.push(format!("There is no action “{}”.", &line[name.clone()]));
             }
             continue;
         };
-        let others = cells.iter().enumerate().filter(|(index, _)| *index != place);
-        let found = others.filter_map(|(_, cell)| Shortcut::parse(cell)).next();
-        let Some(keys) = near(place) else {
-            continue;
-        };
-        if written.iter().any(|(known, _)| *known == action) {
+        let title = row.title;
+        if written.iter().any(|(known, _)| *known == row.action) {
             problems.push(format!("“{title}” is listed twice, the first line counts."));
             continue;
         }
-        let keys = match found {
+        let keys = &line[row.keys.clone()];
+        let keys = match row.shortcut {
             Some(shortcut) => Written::Keys(shortcut),
             None if OFF.contains(&plain(keys).as_str()) => Written::Off,
             None => {
@@ -415,7 +513,7 @@ fn written_shortcuts(lines: &[(usize, &str)], problems: &mut Vec<String>) -> Vec
                 Written::Unclear
             }
         };
-        written.push((action, keys));
+        written.push((row.action, keys));
     }
     written
 }
@@ -488,7 +586,12 @@ pub fn with_theme(source: &str, theme: Theme) -> String {
         _ => "\n\n",
     };
     let tail = if place < result.len() { "\n" } else { "" };
-    result.insert_str(place, &format!("{gap}{}{tail}", theme_section(theme)));
+    let section = format!("{gap}{}{tail}", theme_section(theme));
+    let section = match source.contains("\r\n") {
+        true => section.replace('\n', "\r\n"),
+        false => section,
+    };
+    result.insert_str(place, &section);
     result
 }
 
@@ -496,7 +599,7 @@ pub fn with_choice(list: &str, place: usize) -> Option<String> {
     let mut result = list.to_owned();
     let mut is_theme = false;
     let mut start = 0;
-    for line in list.split_inclusive(['\n', '\r']) {
+    for line in split_lines(list) {
         let is_chosen = (start..start + line.len()).contains(&place);
         if let Some((_, mark, _)) = theme_mark(line) {
             is_theme |= is_chosen;
@@ -506,6 +609,107 @@ pub fn with_choice(list: &str, place: usize) -> Option<String> {
         start += line.len();
     }
     is_theme.then_some(result)
+}
+
+pub fn with_shortcut(source: &str, action: Action, shortcut: Option<Shortcut>) -> String {
+    let source = completed(source);
+    let mut result = source.clone();
+    for (start, line) in lines(&source) {
+        let Some((_, keys)) = shortcut_cell(line).filter(|(known, _)| *known == action) else {
+            continue;
+        };
+        let text = match shortcut {
+            Some(shortcut) if line[keys.clone()].trim().is_empty() => format!(" {} ", shortcut.in_cell()),
+            Some(shortcut) => shortcut.in_cell(),
+            None if line[keys.end..].contains('|') => String::new(),
+            None => "off".to_owned(),
+        };
+        result.replace_range(start + keys.start..start + keys.end, &text);
+        break;
+    }
+    result
+}
+
+pub fn completed(source: &str) -> String {
+    let settings = Settings::parse(source);
+    let mut result = with_all_themes(source, settings.theme);
+    let is_rule = |line: &str| {
+        line.contains("--")
+            && line.contains('|')
+            && line
+                .trim_matches([' ', '\t', '\r', '\n', '|', ':', '-'])
+                .is_empty()
+    };
+    if !lines(&result).iter().any(|(_, line)| is_rule(line)) {
+        let rows: Vec<Range<usize>> = lines(&result)
+            .iter()
+            .filter(|(_, line)| row_of(line).is_some() && cells_of(line).len() <= 2)
+            .map(|(start, line)| *start..start + line.len())
+            .collect();
+        for row in rows.into_iter().rev() {
+            result.replace_range(row, "");
+        }
+    }
+    let known: Vec<(usize, Action)> = lines(&result)
+        .iter()
+        .filter_map(|(start, line)| Some((start + line.len(), row_of(line)?.action)))
+        .collect();
+    let newline = if result.contains("\r\n") { "\r\n" } else { "\n" };
+    let missing = ACTIONS
+        .iter()
+        .filter(|(action, ..)| known.iter().all(|(_, other)| other != action));
+    let rows: Vec<String> = missing
+        .map(|(action, title, _)| {
+            let keys = settings.shortcut(*action).map(Shortcut::in_cell);
+            format!("| {title} | {} |{newline}", keys.unwrap_or_default())
+        })
+        .collect();
+    if rows.is_empty() {
+        return result;
+    }
+    let ends_line = |text: &str| text.is_empty() || text.ends_with(['\n', '\r']);
+    match known.last() {
+        Some((end, _)) => {
+            let gap = if ends_line(&result[..*end]) { "" } else { newline };
+            result.insert_str(*end, &format!("{gap}{}", rows.concat()));
+        }
+        None => {
+            let gap = if ends_line(&result) {
+                newline.to_owned()
+            } else {
+                newline.repeat(2)
+            };
+            let head = ["## Shortcuts", "", "| Action | Shortcut |", "|---|---|", ""].join(newline);
+            result.push_str(&format!("{gap}{head}{}", rows.concat()));
+        }
+    }
+    result
+}
+
+fn with_all_themes(source: &str, current: Theme) -> String {
+    let known: Vec<(usize, Theme, &str)> = lines(source)
+        .into_iter()
+        .filter_map(|(start, line)| Some((start + line.len(), theme_mark(line)?.0, line)))
+        .collect();
+    let Some((end, _, line)) = known.last() else {
+        return with_theme(source, current);
+    };
+    let missing = Theme::ALL
+        .iter()
+        .filter(|theme| known.iter().all(|(_, other, _)| other != *theme));
+    let ending = if line.ends_with("\r\n") { "\r\n" } else { "\n" };
+    let lead = &line[..line.len() - line.trim_start().len()];
+    let added: String = missing
+        .map(|theme| format!("{lead}- [ ] {}{ending}", theme.name()))
+        .collect();
+    let gap = if line.ends_with(['\n', '\r']) || added.is_empty() {
+        ""
+    } else {
+        ending
+    };
+    let mut result = source.to_owned();
+    result.insert_str(*end, &format!("{gap}{added}"));
+    result
 }
 
 fn theme_section(theme: Theme) -> String {
@@ -519,14 +723,14 @@ fn theme_section(theme: Theme) -> String {
 impl Settings {
     pub fn to_text(&self) -> String {
         let rows = ACTIONS.map(|(action, title, _)| {
-            let keys = self.shortcut(action).map(|keys| format!("`{keys}`"));
-            let keys = keys.unwrap_or_default().replace('|', "\\|");
+            let keys = self.shortcut(action).map(Shortcut::in_cell).unwrap_or_default();
             format!("| {title} | {keys} |\n")
         });
         format!(
-            "# Settings\n\nChanges apply when you save this file with `⌘S`. Press `⌘,` again to go back.\n\n\
+            "# Settings\n\nClick what you want to change, it applies at once. Press the same keys again to go back.\n\n\
             {}\n## Shortcuts\n\n| Action | Shortcut |\n|---|---|\n{}\n\
-            Write a shortcut as `⌘K`, `⇧⌘K` or `Cmd+Shift+K`. An empty cell turns it off.\n",
+            Click a shortcut and press the new keys. `⌫` turns it off, `Esc` leaves it as it was.\n\n\
+            This page is a file, `~/.config/md-viewer/settings.md`, so your agent can change it too.\n",
             theme_section(self.theme),
             rows.concat()
         )
@@ -611,6 +815,103 @@ mod tests {
             assert_eq!(shown(&settings, Action::Find).as_deref(), keys, "{row}");
             assert!(settings.problems.is_empty(), "{row}: {:?}", settings.problems);
         }
+    }
+
+    #[test]
+    fn changes_one_shortcut_and_nothing_else() {
+        let text = Settings::default().to_text();
+        let keys = |text: &str| Shortcut::parse(text);
+        let changed = with_shortcut(&text, Action::GoToFile, keys("⌘K"));
+        assert_eq!(changed, text.replace("`⌘P`", "`⌘K`"));
+        let off = with_shortcut(&changed, Action::GoToFile, None);
+        assert_eq!(off, text.replace("`⌘P`", ""));
+        assert_eq!(shown(&Settings::parse(&off), Action::GoToFile), None);
+        assert_eq!(with_shortcut(&off, Action::GoToFile, keys("⌘P")), text);
+        let pipe = with_shortcut(&text, Action::Find, keys("⌘\\|"));
+        assert_eq!(
+            shown(&Settings::parse(&pipe), Action::Find).as_deref(),
+            Some("⌘|")
+        );
+    }
+
+    #[test]
+    fn every_accepted_key_can_be_read_back() {
+        for (key, shown) in [
+            ('`', "⌘Backtick"),
+            ('ß', "⌘ß"),
+            ('\u{F702}', "⌘←"),
+            ('\u{F708}', "⌘F5"),
+            ('|', "⌘|"),
+        ] {
+            let shortcut = Shortcut {
+                key,
+                has_command: true,
+                has_control: false,
+                has_option: false,
+                has_shift: false,
+            };
+            assert_eq!(shortcut.to_string(), shown);
+            assert!(shortcut.is_readable(), "{shown}");
+            assert!(
+                !Shortcut {
+                    key: '\u{10}',
+                    ..shortcut
+                }
+                .is_readable()
+            );
+        }
+        assert_eq!(keys("⇧⌘=").as_deref(), Some("⌘+"));
+        let bare = "Action | Keys\n---|---\nFind | `⌘K`\n";
+        let off = with_shortcut(bare, Action::Find, None);
+        assert_eq!(shown(&Settings::parse(&off), Action::Find), None);
+        assert_eq!(
+            with_shortcut(&off, Action::Find, Shortcut::parse("⌘J"))
+                .matches("Find |")
+                .count(),
+            1
+        );
+        let note = "| Action | Note | Keys |\n|---|---|---|\n| Find | my note | ⌘K |\n";
+        let off = with_shortcut(note, Action::Find, None);
+        assert!(off.contains("my note"));
+        assert!(with_shortcut(&off, Action::Find, Shortcut::parse("⌘J")).contains("my note"));
+    }
+
+    #[test]
+    fn offers_the_usual_shortcut_only_when_it_differs() {
+        let usual = |line: &str| usual_shortcut(line).map(|(_, keys)| keys.to_string());
+        assert_eq!(usual("| Go to file | `⌘K` |").as_deref(), Some("⌘P"));
+        assert_eq!(usual("| Go to file |  |").as_deref(), Some("⌘P"));
+        assert_eq!(usual("| Go to file | `⌘P` |"), None);
+        assert_eq!(usual("| Action | Shortcut |"), None);
+    }
+
+    #[test]
+    fn a_short_file_becomes_a_whole_page() {
+        for source in [
+            "- [x] Dark",
+            "# Mine\r\n\r\n| Find | ⌘K |\r\n\r\nnotes\r\n",
+            "| Find | |",
+        ] {
+            let whole = completed(source);
+            let (before, after) = (Settings::parse(source), Settings::parse(&whole));
+            assert_eq!(
+                (before.theme, before.shortcuts),
+                (after.theme, after.shortcuts),
+                "{source:?}"
+            );
+            assert!(after.problems.is_empty(), "{:?}", after.problems);
+            assert_eq!(completed(&whole), whole, "{source:?}");
+            assert_eq!(whole.matches("Go to file").count(), 1);
+            for part in ["] Auto", "] Light", "] Dark", "|---|", "| Find |"] {
+                assert_eq!(whole.matches(part).count(), 1, "{part} in {whole:?}");
+            }
+            assert!(
+                !source.contains('\r') || !whole.replace("\r\n", "").contains(['\r', '\n']),
+                "{whole:?}"
+            );
+        }
+        let text = Settings::default().to_text();
+        assert_eq!(completed(&text), text);
     }
 
     #[test]

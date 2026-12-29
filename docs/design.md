@@ -4,8 +4,8 @@ The window is the document. No toolbar, tabs or mode switches. Everything else a
 
 ## Editing in place
 
-- Text is always formatted. Inline markers (`**`, `` ` ``, `[]()`) are hidden. When the caret enters a formatted span, only that span shows its markers, in a pale color.
-- Every heading shows a single pale `#`, whatever its level; the text size tells the level. The other `#` characters appear only while the caret is in the heading, so the level stays editable. A heading underlined with `=` or `-` has no `#` in the file, so it shows none.
+- Text is always formatted. Inline markers (`**`, `` ` ``, `[]()`) are hidden. When the caret enters a formatted span, only that span shows its markers, in a pale color. The backslash of an escaped character, such as `\*` or `\|`, is a marker too.
+- Every heading shows a single pale `#`, whatever its level; the text size tells the level. The other `#` characters appear only while the caret is in the heading, so the level stays editable. A heading underlined with `=` or `-` has no `#` in the file, so it shows none, but a thin line across the column in place of these characters.
 - The `#` hangs in the left margin, so heading text lines up with the body and never shifts. In a quote or a list it stands before the text.
 - A click on a bullet, a number, a quote bar or in the margin puts the caret at the start of the text in that line, and dragging starts there too. The raw marker stays hidden, because the reader aims at the line, not at characters that are not on screen. `←` from the start of the text goes into the marker; while the caret is there, clicks reach it as well. A click between two lines goes to the nearest one.
 - Selecting text never reveals or hides markers: text must not move under the pointer. Copying gives the Markdown source. The selection covers the text column, not the margins. In code it stays inside the card, in a table inside the grid.

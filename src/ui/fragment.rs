@@ -29,7 +29,7 @@ use objc2_foundation::{
 
 use super::{
     colors,
-    editor::Editor,
+    editor::{Editor, FormNote},
     images::Picture,
     layout::{edge, has_right_to_left},
     tables::DrawnRow,
@@ -112,6 +112,8 @@ define_class!(
                 let graphics = NSGraphicsContext::graphicsContextWithCGContext_flipped(context, true);
                 NSGraphicsContext::setCurrentContext(Some(&graphics));
                 self.decorate(decoration.details(), point);
+                self.draw_restore(point);
+                self.draw_waiting(point);
                 self.draw_matches(point);
                 NSGraphicsContext::restoreGraphicsState_class();
             }
@@ -185,6 +187,10 @@ impl Fragment {
         draw_quote_bars(look, column, point.y, frame.size.height);
         match look.kind {
             LineKind::Code | LineKind::Fence => draw_card(look, rect(left, top, right - left, bottom - top)),
+            LineKind::Underline if !look.revealed => {
+                NSColor::separatorColor().setFill();
+                NSBezierPath::fillRect(rect(left, middle_of(top, bottom), right - left, 1.0));
+            }
             LineKind::Rule if !look.revealed => {
                 NSColor::separatorColor().setFill();
                 NSBezierPath::fillRect(rect(left, middle.floor(), right - left, 1.0));
@@ -245,7 +251,9 @@ impl Fragment {
                 top
             };
             let bounds = CGRect::new(CGPoint::new(left, y), *size);
-            if let Some(image) = picture.image() {
+            if let Some(image) =
+                picture.image(self.editor_and_start().map_or(1.0, |(editor, _)| editor.zoom()))
+            {
                 draw_image(&image, bounds);
             } else {
                 NSColor::quaternarySystemFillColor().setFill();
@@ -396,6 +404,101 @@ impl Fragment {
         )
     }
 
+    pub fn restore_bounds(&self) -> Option<CGRect> {
+        let decoration = self.decoration()?;
+        let look = &decoration.details().look;
+        let line = self.lines()?.firstObject()?;
+        let size = theme::RESTORE_SIZE;
+        let left = theme::GUTTER + theme::indent(&look.nesting) + f64::from(look.table?.width);
+        let x = left + theme::RESTORE_GAP - self.layoutFragmentFrame().origin.x;
+        let y = baseline(&line, CGPoint::ZERO) - theme::text_middle(&LineKind::Text) - size / 2.0;
+        Some(rect(x, y, size, size))
+    }
+
+    fn draw_restore(&self, point: CGPoint) {
+        let Some((editor, start)) = self.editor_and_start() else {
+            return;
+        };
+        let length = self.text().map_or(0, |text| text.length());
+        let note = editor.form_note();
+        if let Some(note) = note.filter(|note| (start..start + length).contains(&note.cell.start)) {
+            self.draw_note(&note, point);
+            return;
+        }
+        let bounds = self
+            .restore_bounds()
+            .filter(|_| editor.usual_shortcut(start).is_some());
+        let Some(mut bounds) = bounds else {
+            return;
+        };
+        bounds.origin.x += point.x;
+        bounds.origin.y += point.y;
+        NSColor::quaternarySystemFillColor().setFill();
+        rounded(bounds, theme::MATCH_RADIUS + 2.0).fill();
+        let inset = (theme::RESTORE_SIZE - theme::RESTORE_ICON) / 2.0;
+        let icon = rect(
+            bounds.origin.x + inset,
+            bounds.origin.y + inset,
+            theme::RESTORE_ICON,
+            theme::RESTORE_ICON,
+        );
+        let color = NSColor::labelColor();
+        draw_symbol(ns_string!("arrow.counterclockwise"), &[color], icon);
+    }
+
+    fn draw_note(&self, note: &FormNote, point: CGPoint) {
+        let Some(bounds) = self.restore_bounds() else {
+            return;
+        };
+        let color = match note.is_refusal {
+            true => NSColor::systemOrangeColor(),
+            false => NSColor::secondaryLabelColor(),
+        };
+        let font = NSFont::systemFontOfSize(theme::NOTE_SIZE);
+        let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+        let values: [&AnyObject; 2] = [font.as_ref(), color.as_ref()];
+        let attributes = NSDictionary::from_slices(&keys, &values);
+        let text = NSString::from_str(&note.text);
+        let height = unsafe { text.sizeWithAttributes(Some(&attributes)) }.height;
+        let x = point.x + bounds.origin.x;
+        let y = point.y + bounds.origin.y + (bounds.size.height - height) / 2.0;
+        unsafe { text.drawAtPoint_withAttributes(CGPoint::new(x, y), Some(&attributes)) };
+    }
+
+    fn draw_waiting(&self, point: CGPoint) {
+        let Some((editor, start)) = self.editor_and_start() else {
+            return;
+        };
+        let (Some(cell), Some(lines), Some(text)) = (editor.waiting_cell(), self.lines(), self.text()) else {
+            return;
+        };
+        if cell.start < start || cell.end > start + text.length() {
+            return;
+        }
+        let (first, last) = (cell.start - start, cell.end - start);
+        let mut lines = lines.iter();
+        let Some(line) = lines.find(|line| line.characterRange().end() >= last) else {
+            return;
+        };
+        let from = edge(&line, first);
+        let padding = theme::WAITING_PADDING;
+        let width = (edge(&line, last) - from).max(theme::WAITING_WIDTH) + padding * 2.0;
+        let height = theme::WAITING_HEIGHT;
+        let x = point.x + line.typographicBounds().origin.x + from - padding;
+        let y = baseline(&line, point) - theme::text_middle(&LineKind::Text) - height / 2.0;
+        let shape = rounded(rect(x, y, width, height), theme::MATCH_RADIUS);
+        let accent = NSColor::controlAccentColor();
+        accent.colorWithAlphaComponent(theme::WAITING_TINT).setFill();
+        shape.fill();
+        accent.setStroke();
+        shape.stroke();
+        let ticks = usize::from(last > first + 1);
+        let caret = point.x + line.typographicBounds().origin.x + edge(&line, last - ticks);
+        accent.setFill();
+        let caret = rect(caret + 1.0, y + 5.0, theme::WAITING_CARET, height - 10.0);
+        rounded(caret, theme::WAITING_CARET / 2.0).fill();
+    }
+
     fn draw_matches(&self, point: CGPoint) {
         let (Some(text), Some(lines), Some(matches)) = (self.text(), self.lines(), self.matches()) else {
             return;
@@ -540,12 +643,16 @@ pub fn with_visible_specials(storage: &NSTextStorage, range: NSRange) -> Option<
 }
 
 fn draw_warning(bounds: CGRect) {
-    let name = ns_string!("exclamationmark.triangle.fill");
+    let mark = NSColor::blackColor().colorWithAlphaComponent(0.8);
+    let colors = [mark, NSColor::systemYellowColor()];
+    draw_symbol(ns_string!("exclamationmark.triangle.fill"), &colors, bounds);
+}
+
+fn draw_symbol(name: &NSString, colors: &[Retained<NSColor>], bounds: CGRect) {
     let Some(symbol) = NSImage::imageWithSystemSymbolName_accessibilityDescription(name, None) else {
         return;
     };
-    let mark = NSColor::blackColor().colorWithAlphaComponent(0.8);
-    let colors = NSArray::from_retained_slice(&[mark, NSColor::systemYellowColor()]);
+    let colors = NSArray::from_retained_slice(colors);
     let palette = NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
     let size = NSImageSymbolConfiguration::configurationWithPointSize_weight(bounds.size.height, unsafe {
         NSFontWeightRegular
@@ -782,6 +889,10 @@ fn draw_checkbox(left: f64, middle: f64, checked: bool) {
     check.setLineJoinStyle(NSLineJoinStyle::Round);
     NSColor::whiteColor().setStroke();
     check.stroke();
+}
+
+fn middle_of(top: f64, bottom: f64) -> f64 {
+    ((top + bottom) / 2.0).floor()
 }
 
 fn rounded(bounds: CGRect, radius: f64) -> Retained<NSBezierPath> {

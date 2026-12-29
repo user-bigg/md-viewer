@@ -17,10 +17,12 @@ use md_viewer::ui::{
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSTextInputClient,
-    NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFont,
+    NSFontAttributeName, NSTextInputClient, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSDate, NSNotFound, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
+};
 
 static DISK_CHANGES: AtomicUsize = AtomicUsize::new(0);
 
@@ -622,20 +624,171 @@ fn check_settings(mtm: MainThreadMarker) {
         let source = desk.editor.source();
         source[..source.find(part).unwrap()].encode_utf16().count()
     };
-    assert!(desk.editor.toggle_task(place("Dark")));
+    let point_of = |part: &str| {
+        let range = NSRange::new(place(part), 1);
+        let rect = unsafe {
+            desk.editor
+                .firstRectForCharacterRange_actualRange(range, std::ptr::null_mut())
+        };
+        let rect = desk.window.convertRectFromScreen(rect);
+        NSPoint::new(rect.origin.x + 2.0, rect.origin.y + rect.size.height / 2.0)
+    };
+    let click = |place: NSPoint| {
+        let event = |kind| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, place, NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(),
+                desk.window.windowNumber(), None, 0, 1, 1.0,
+            )
+            .unwrap()
+        };
+        app.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);
+        desk.editor.mouseDown(&event(NSEventType::LeftMouseDown));
+        app.discardEventsMatchingMask_beforeEvent(NSEventMask::LeftMouseUp, None);
+    };
+    let strike = |typed: &str, code: u16, flags: NSEventModifierFlags| {
+        let typed = NSString::from_str(typed);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, flags, 0.0, desk.window.windowNumber(), None, &typed, &typed, false, code,
+        )
+        .unwrap();
+        if !desk.window.performKeyEquivalent(&event) {
+            desk.editor.keyDown(&event);
+        }
+    };
+    let none = NSEventModifierFlags::empty();
+    let note = || desk.editor.form_note().map(|note| note.text).unwrap_or_default();
+    let checkbox = |part: &str| {
+        let point = point_of(part);
+        NSPoint::new(point.x - 17.0, point.y)
+    };
+    click(checkbox("Dark"));
     let themes = "- [ ] Auto\n- [ ] Light\n- [x] Dark\n";
     assert!(desk.editor.source().contains(themes), "one theme at a time");
-    assert!(desk.editor.toggle_task(place("Dark")));
-    assert!(desk.editor.source().contains(themes), "and always one");
     assert_eq!(
         preferences.current().theme,
-        Theme::Auto,
-        "nothing changes before saving"
+        Theme::Dark,
+        "a click applies at once"
     );
-    assert!(desk.files.save(), "the folder is created");
-    preferences.reload();
-    assert_eq!(preferences.current().theme, Theme::Dark);
     assert!(app.appearance().is_some());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        desk.editor.source(),
+        "and is saved"
+    );
+    assert!(!desk.files.is_edited());
+    click(checkbox("Dark"));
+    assert!(desk.editor.source().contains(themes), "and always one");
+
+    for theme in ["Light", "Dark", "Auto", "Dark"] {
+        click(checkbox(theme));
+        let storage = unsafe { desk.editor.textStorage() }.unwrap();
+        for part in ["Auto\n", "Light\n", "Dark\n"] {
+            let mark = place(part) - 3;
+            let key = unsafe { NSFontAttributeName };
+            let font = unsafe { storage.attribute_atIndex_effectiveRange(key, mark, std::ptr::null_mut()) };
+            let size = font.unwrap().downcast::<NSFont>().unwrap().pointSize();
+            assert!(size < 1.0, "the marker of {part:?} shows after choosing {theme}");
+        }
+    }
+
+    click(point_of("Settings"));
+    assert!(!desk.editor.isEditable(), "the page is for reading");
+    click(point_of("⌘P"));
+    assert!(note().starts_with("Press new keys"), "{}", note());
+    strike("k", 40, command);
+    assert_eq!(note(), "");
+    assert_eq!(
+        (shown(Action::GoToFile).as_str(), key_of(3, 0).as_str()),
+        ("⌘K", "k")
+    );
+    assert_eq!(desk.title(), "settings.md");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("| Go to file | `⌘K` |")
+    );
+    click(point_of("⌘K"));
+    strike("c", 8, command);
+    assert!(note().contains("taken by “Copy”"), "{}", note());
+    strike("f", 3, command);
+    assert!(note().contains("taken by “Find”"), "{}", note());
+    strike("k", 40, none);
+    assert!(note().contains("Add ⌘"), "{}", note());
+    strike("\u{1b}", 53, none);
+    assert_eq!(
+        (desk.title().as_str(), shown(Action::GoToFile).as_str()),
+        ("settings.md", "⌘K")
+    );
+    let special = |key: &str, code: u16, flags| {
+        click(point_of("Find previous"));
+        strike(key, code, flags | NSEventModifierFlags::Function);
+        shown(Action::FindPrevious)
+    };
+    assert_eq!(special("\u{f708}", 96, none), "F5");
+    assert_eq!(special("\u{f702}", 123, command), "⌘←");
+    assert_eq!(special("\u{f728}", 117, command), "⌘⌦");
+    click(point_of("Find previous"));
+    strike("g", 5, command | NSEventModifierFlags::Shift);
+    assert_eq!(shown(Action::FindPrevious), "⇧⌘G");
+    click(point_of("⇧⌘G"));
+    let ticks = place("`⇧⌘G`");
+    let storage = unsafe { desk.editor.textStorage() }.unwrap();
+    let size = |at: usize| {
+        let key = unsafe { NSFontAttributeName };
+        let font = unsafe { storage.attribute_atIndex_effectiveRange(key, at, std::ptr::null_mut()) };
+        font.unwrap().downcast::<NSFont>().unwrap().pointSize()
+    };
+    assert!(size(ticks) > 5.0, "the backticks show while the page waits");
+    strike("\u{1b}", 53, none);
+    assert!(size(ticks) < 1.0, "and hide after that");
+    assert!(
+        !desk.editor.undoManager().is_some_and(|undo| undo.canUndo()),
+        "a click undoes a click"
+    );
+
+    let saved = desk.editor.source();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    click(checkbox("Light"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(desk.answers.take().len(), 1, "a failed save is reported");
+    assert_eq!(desk.editor.source(), saved, "and the page shows what is true");
+    assert_eq!(preferences.current().theme, Theme::Dark);
+
+    desk.files.open(&page);
+    desk.files.open(&path);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    click(checkbox("Light"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(desk.answers.take().len(), 1);
+    assert_eq!(
+        desk.editor.source(),
+        saved,
+        "the page survives when it was opened as a file"
+    );
+    assert!(!desk.files.is_edited());
+
+    click(point_of("Find next"));
+    strike("\u{7f}", 51, none);
+    assert_eq!(shown(Action::FindNext), "", "the whole row can be clicked");
+    let hint = |text: &str| {
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.2);
+        NSRunLoop::currentRunLoop().runUntilDate(&soon);
+        let hints = desk.editor.hinted_areas();
+        let area = hints
+            .iter()
+            .find(|(_, hint)| hint == text)
+            .map(|(area, _)| *area)?;
+        let middle = NSPoint::new(
+            area.origin.x + area.size.width / 2.0,
+            area.origin.y + area.size.height / 2.0,
+        );
+        Some(desk.editor.convertPoint_toView(middle, None))
+    };
+    click(hint("Restore ⌘P").expect("a changed shortcut can be restored"));
+    assert_eq!(shown(Action::GoToFile), "⌘P");
+    assert!(hint("Restore ⌘P").is_none(), "the button goes away");
+    click(hint("Restore ⌘G").expect("so can one that is off"));
+    assert_eq!(shown(Action::FindNext), "⌘G");
     assert_eq!(desk.answers.take(), Vec::<String>::new());
 
     let text = fs::read_to_string(&path).unwrap();
@@ -723,22 +876,11 @@ fn check_settings(mtm: MainThreadMarker) {
     assert!(desk.editor.toggle_task(place("Dark")));
     let dark = notes.replace("[x] Auto\n- [ ] Dark", "[ ] Auto\n- [x] Dark");
     assert_eq!(desk.editor.source(), dark);
-    desk.editor.undoManager().unwrap().undo();
-    assert_ne!(desk.editor.source(), dark, "a choice can be undone");
 
-    desk.type_at(0, "mine ");
-    let mine = desk.editor.source();
     preferences.choose(Theme::Light);
     assert_eq!(preferences.current().theme, Theme::Light);
-    assert!(
-        !fs::read_to_string(&path).unwrap().contains("mine"),
-        "other edits wait for a save"
-    );
-    assert!(desk.editor.source().starts_with("mine ") && desk.files.is_edited());
-    desk.editor.undoManager().unwrap().undo();
-    assert!(desk.editor.source().len() <= mine.len());
-    assert!(desk.files.save());
-    assert_eq!(desk.answers.take(), Vec::<String>::new());
+    assert!(!desk.files.is_edited(), "the menu saves too");
+    desk.answers.take();
 
     let linked = Desk::new(mtm, "linked");
     let target = linked.file("dot.md", "");

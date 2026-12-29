@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     rc::Rc,
@@ -24,6 +25,7 @@ pub enum SpanKind {
     Code,
     Link,
     Image,
+    Escape,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +48,8 @@ pub struct Block {
 struct Node {
     span: Option<usize>,
     is_literal: bool,
+    is_code: bool,
+    is_table: bool,
     content: Option<Range<usize>>,
     paragraph: Option<Range<usize>>,
 }
@@ -59,6 +63,8 @@ struct Collector {
     stack: Vec<Node>,
     last_image: Option<(Range<usize>, String)>,
     linked_until: usize,
+    read_until: usize,
+    tables: usize,
 }
 
 pub fn parse(source: &str) -> Vec<Block> {
@@ -67,12 +73,111 @@ pub fn parse(source: &str) -> Vec<Block> {
         starts: vec![0],
         ..Collector::default()
     };
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
-        collector.event(source, event, range);
+    let empty = empty_nested_items(source);
+    let filled = with_letters(source, &empty);
+    let letters: Vec<usize> = empty.iter().enumerate().map(|(order, at)| at + order).collect();
+    let place = |byte: usize| byte - letters.partition_point(|letter| *letter < byte);
+    for (event, range) in Parser::new_ext(&filled, options).into_offset_iter() {
+        collector.event(source, event, place(range.start)..place(range.end));
     }
     collector.starts.dedup();
     let lines = lines::split(source, &collector.regions, &collector.containers);
     tile(source, &collector.starts, collector.spans, lines)
+}
+
+fn empty_nested_items(source: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut contents: Vec<usize> = Vec::new();
+    let mut quotes = 0;
+    let mut previous: Option<usize> = None;
+    let mut start = 0;
+    let mut lines = source.split_inclusive(['\n', '\r']).peekable();
+    while let Some(line) = lines.next() {
+        let text = line.trim_end_matches(['\n', '\r']);
+        let end = start + text.len();
+        start += line.len();
+        if text.is_empty() && line == "\n" && source[..end].ends_with('\r') {
+            continue;
+        }
+        let (depth, indent, inner) = indented(text);
+        if depth != quotes {
+            contents.clear();
+            (quotes, previous) = (depth, None);
+        }
+        if inner.is_empty() {
+            previous = None;
+            continue;
+        }
+        let Some(width) = marker_width(inner) else {
+            previous = Some(usize::MAX);
+            continue;
+        };
+        contents.retain(|content| *content <= indent);
+        let is_child = contents.last().is_some_and(|content| indent < content + 4);
+        let is_after_text = previous.is_some_and(|previous| previous != indent);
+        let is_short = inner.len() - inner.trim_end().len() <= 4 && inner.ends_with(' ');
+        let next = lines.peek().filter(|_| line.len() > text.len());
+        let (_, after, following) = indented(next.map_or("", |next| next.trim_end_matches(['\n', '\r'])));
+        let is_open = following.is_empty() || marker_width(following).is_some() && after <= indent;
+        if is_child && is_after_text && is_short && is_open && is_only_marker(inner.trim_end()) {
+            found.push(end);
+        }
+        contents.push(indent + width);
+        previous = Some(indent);
+    }
+    found
+}
+
+fn indented(text: &str) -> (usize, usize, &str) {
+    let mut quotes = 0;
+    let mut rest = text;
+    while let Some(inner) = rest.trim_start_matches(' ').strip_prefix('>') {
+        rest = inner.strip_prefix(' ').unwrap_or(inner);
+        quotes += 1;
+    }
+    let inner = rest.trim_start_matches([' ', '\t']);
+    let blanks = &rest[..rest.len() - inner.len()];
+    let column = blanks.chars().fold(0, |column, ch| match ch {
+        '\t' => (column / 4 + 1) * 4,
+        _ => column + 1,
+    });
+    (quotes, column, inner)
+}
+
+fn marker_width(text: &str) -> Option<usize> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let sign = text[digits..].chars().next()?;
+    let is_marker = match digits {
+        0 => matches!(sign, '-' | '*' | '+'),
+        1..=9 => matches!(sign, '.' | ')'),
+        _ => false,
+    };
+    let after = text[digits..].get(1..)?;
+    let blanks = after.len() - after.trim_start_matches(' ').len();
+    let is_free = after.is_empty() || after.starts_with([' ', '\t']);
+    (is_marker && is_free).then(|| digits + 1 + if (1..=4).contains(&blanks) { blanks } else { 1 })
+}
+
+fn is_only_marker(text: &str) -> bool {
+    let text = text.strip_suffix("[ ]").map_or(text, str::trim_end);
+    let number = text.strip_suffix(['.', ')']);
+    let is_number = |digits: &str| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    matches!(text, "-" | "*" | "+") || number.is_some_and(is_number)
+}
+
+fn with_letters<'a>(source: &'a str, places: &[usize]) -> Cow<'a, str> {
+    if places.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    let mut filled = String::with_capacity(source.len() + places.len());
+    let mut position = 0;
+    for &place in places {
+        filled.push_str(&source[position..place]);
+        filled.push('x');
+        position = place;
+    }
+    filled.push_str(&source[position..]);
+    Cow::Owned(filled)
 }
 
 pub fn plain_description(description: &str) -> String {
@@ -91,7 +196,9 @@ impl Collector {
             self.close(source);
             return;
         }
-        let range = trim_start(source, &event, range);
+        let mut range = trim_start(source, &event, range);
+        let is_escaped = matches!(event, Event::Text(_)) && self.is_escaped(source, &range);
+        range.start -= usize::from(is_escaped);
         match self.stack.last_mut() {
             Some(parent) => {
                 let content = parent.content.get_or_insert(range.clone());
@@ -109,11 +216,22 @@ impl Collector {
                 self.spans.push(Span {
                     kind: SpanKind::Code,
                     range,
-                    content,
+                    content: content.clone(),
                     target: None,
                 });
+                if self.tables > 0 {
+                    let pipes = source[content.clone()].match_indices("\\|");
+                    let places: Vec<usize> = pipes.map(|(index, _)| content.start + index).collect();
+                    places.into_iter().for_each(|place| self.escape(place));
+                }
             }
-            Event::Text(_) => self.link_bare_addresses(source, range),
+            Event::Text(_) => {
+                if is_escaped {
+                    self.escape(range.start);
+                }
+                self.read_until = range.end;
+                self.link_bare_addresses(source, range);
+            }
             Event::Rule => self.regions.push(Region {
                 range,
                 kind: RegionKind::Rule,
@@ -129,6 +247,24 @@ impl Collector {
             }
             _ => {}
         }
+    }
+
+    fn is_escaped(&self, source: &str, range: &Range<usize>) -> bool {
+        let is_literal = self.stack.iter().any(|node| node.is_code);
+        let text = &source.as_bytes()[..range.end];
+        !is_literal
+            && range.start > self.read_until
+            && text[range.start - 1] == b'\\'
+            && text.get(range.start).is_some_and(u8::is_ascii_punctuation)
+    }
+
+    fn escape(&mut self, place: usize) {
+        self.spans.push(Span {
+            kind: SpanKind::Escape,
+            range: place..place + 2,
+            content: place + 1..place + 2,
+            target: None,
+        });
     }
 
     fn link_bare_addresses(&mut self, source: &str, range: Range<usize>) {
@@ -180,6 +316,7 @@ impl Collector {
         if let Tag::Image { dest_url, .. } = tag {
             self.last_image = Some((range.clone(), dest_url.to_string()));
         }
+        self.tables += usize::from(matches!(tag, Tag::Table(_)));
         let paragraph = matches!(tag, Tag::Paragraph).then(|| range.clone());
         let kind = span_kind(tag).filter(|_| self.stack.len() < MAX_DEPTH);
         let span = kind.map(|kind| {
@@ -193,6 +330,8 @@ impl Collector {
         });
         self.stack.push(Node {
             span,
+            is_code: matches!(tag, Tag::CodeBlock(_) | Tag::HtmlBlock),
+            is_table: matches!(tag, Tag::Table(_)),
             is_literal: matches!(
                 tag,
                 Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. } | Tag::HtmlBlock
@@ -206,6 +345,7 @@ impl Collector {
         let Some(node) = self.stack.pop() else {
             return;
         };
+        self.tables -= usize::from(node.is_table);
         if let Some(index) = node.span {
             let span = &mut self.spans[index];
             let end = span.range.end;
@@ -387,6 +527,70 @@ mod tests {
                 position += block.len;
             }
             assert_eq!(position, source.encode_utf16().count());
+        }
+    }
+
+    #[test]
+    fn an_empty_nested_item_is_an_item() {
+        for source in [
+            "- a\n  - ",
+            "- a\n  - \n- b",
+            "1. a\n   1. \n",
+            "- a\n  - [ ] \n",
+            "- a\n\t- ",
+        ] {
+            let block = &parse(source)[0];
+            assert!(block.lines[1].marker.is_some(), "{source:?}");
+            assert_eq!(block.lines[1].nesting.len(), 2, "{source:?}");
+            assert_eq!(
+                block.lines[0].kind,
+                lines::LineKind::Text,
+                "{source:?} has no heading"
+            );
+            let end = block.lines.last().unwrap().range.end;
+            assert_eq!(end, source.encode_utf16().count());
+        }
+        let same = |source: &str| assert!(empty_nested_items(source).is_empty(), "{source:?}");
+        same("Title\n  - ");
+        same("> Title\n> - ");
+        same("- a\n  -      ");
+        same("- a\n  - \n    2. b");
+        same("- a\n  - \n    ---");
+        same("  * \n| a | b |\n|---|---|\n| c | d |");
+        same("- a\n  * \n| a | b |\n|---|---|");
+        same("- a\n\n  - ");
+        same("- a\n  - b\n  - ");
+        assert_eq!(empty_nested_items("> - a\n>   - \r\n> - b").len(), 1);
+        let long = "- a\n  - \n".repeat(20_000);
+        let started = std::time::Instant::now();
+        parse(&long);
+        assert!(started.elapsed().as_millis() < 3_000, "{:?}", started.elapsed());
+        assert_eq!(parse("Title\n-")[0].lines[0].kind, lines::LineKind::Heading(2));
+        assert_eq!(parse("Title\n- ")[0].lines[0].kind, lines::LineKind::Heading(2));
+    }
+
+    #[test]
+    fn finds_escaped_characters() {
+        let escapes = |source: &str| -> Vec<usize> {
+            let found = spans(source).into_iter();
+            found
+                .filter(|(kind, ..)| *kind == SpanKind::Escape)
+                .map(|(_, range, _)| range.start)
+                .collect()
+        };
+        assert_eq!(escapes("\\*a\\* мир \\# x"), [0, 3, 10]);
+        assert_eq!(escapes("a\\\\b"), [1], "an escaped backslash");
+        assert_eq!(escapes("**\\*a**"), [2]);
+        assert_eq!(escapes("| a \\| b | `c \\| d` |\n|---|---|"), [4, 14]);
+        for source in [
+            "C:\\dir",
+            "`a \\* b`",
+            "```\n\\*\n```",
+            "a\\\nb",
+            "\\a",
+            "<div>\\*</div>",
+        ] {
+            assert_eq!(escapes(source), Vec::<usize>::new(), "{source:?}");
         }
     }
 
