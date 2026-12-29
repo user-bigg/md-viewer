@@ -34,6 +34,7 @@ use super::{
     finder::Finder,
     fragment::{self, Decoration, Fragment},
     layout::{Layout, edge, has_right_to_left},
+    ruler,
     scroll::Scroll,
     styler::{self, Styler},
     tables::DrawnCell,
@@ -90,6 +91,9 @@ pub struct Ivars {
     is_dragging: Cell<bool>,
     is_form: Cell<bool>,
     is_marking: Cell<bool>,
+    column_width: Cell<Option<f64>>,
+    on_column: OnceCell<Box<dyn Fn(f64)>>,
+    letter_width: Cell<Option<(u64, f64)>>,
     taken_key: Cell<Option<u16>>,
     waiting: RefCell<Option<(Action, Range<usize>)>>,
     on_form: OnceCell<FormHandler>,
@@ -154,6 +158,7 @@ impl Hit {
 
 const CELLS_TYPE: &str = "md-viewer.table-cells";
 const WAITING_NOTE: &str = "Press new keys, ⌫ to turn off, Esc to cancel";
+const LETTERS_MEASURED: usize = 4_000;
 const BADGE_HINT: &str = "Invisible character";
 const HINT_DELAY: f64 = 0.1;
 const SCROLL_PERIOD: f64 = 0.05;
@@ -1448,6 +1453,13 @@ impl Editor {
             }
             _ => event.locationInWindow(),
         };
+        let scroll = self.enclosingScrollView();
+        let scroll = scroll.and_then(|scroll| scroll.downcast::<Scroll>().ok());
+        if scroll.is_some_and(|scroll| scroll.ruler().is_some_and(|ruler| ruler.covers_mouse(location))) {
+            self.ivars().pointer.set(Pointer::Arrow);
+            ruler::cursor().set();
+            return true;
+        }
         let point = self.convertPoint_fromView(location, None);
         let is_inside = contains(self.visibleRect(), point);
         let is_command = event.modifierFlags().contains(NSEventModifierFlags::Command);
@@ -2130,7 +2142,7 @@ impl Editor {
             manager.textViewportLayoutController().layoutViewport();
         }
         let bounds = clip.bounds();
-        let last = (self.frame().size.height - bounds.size.height).max(0.0);
+        let last = clip.constrainBoundsRect(bounds).origin.y;
         if bounds.origin.y > last {
             clip.scrollToPoint(NSPoint::new(bounds.origin.x, last));
             scroll.reflectScrolledClipView(&clip);
@@ -2418,13 +2430,13 @@ impl Editor {
             }
         }
         let width = self.frame().size.width;
-        let side = ((width - theme::COLUMN_WIDTH) / 2.0 - theme::GUTTER).max(0.0);
+        let side = ((width - self.column_width()) / 2.0 - theme::GUTTER).max(0.0);
         let inset = NSSize::new(side.floor(), theme::VERTICAL_INSET);
         if self.textContainerInset() != inset {
             self.setTextContainerInset(inset);
         }
         if let Some(container) = unsafe { self.textContainer() } {
-            let widest = theme::COLUMN_WIDTH + theme::GUTTER * 2.0;
+            let widest = self.column_width() + theme::GUTTER * 2.0;
             let size = NSSize::new((width - inset.width * 2.0).clamp(1.0, widest), f64::MAX);
             if container.size().width != size.width {
                 container.setSize(size);
@@ -2434,7 +2446,57 @@ impl Editor {
         self.prepare_hints_later();
     }
 
-    fn column(&self) -> f64 {
+    fn column_width(&self) -> f64 {
+        self.ivars().column_width.get().unwrap_or(theme::COLUMN_WIDTH)
+    }
+
+    pub fn set_column_width(&self, width: f64) {
+        let page = self.frame().size.width;
+        let side = ((page - width) / 2.0).round();
+        let is_exact = width == theme::COLUMN_WIDTH || width >= theme::FULL_COLUMN;
+        let width = match is_exact {
+            true => width,
+            false => (page - side * 2.0).max(theme::NARROW_COLUMN),
+        };
+        if self.column_width() != width {
+            self.resize(|| self.ivars().column_width.set(Some(width)));
+        }
+    }
+
+    pub fn is_column_full(&self) -> bool {
+        self.column_width() >= theme::FULL_COLUMN
+    }
+
+    pub fn widest_column(&self) -> f64 {
+        self.frame().size.width - theme::GUTTER * 2.0
+    }
+
+    pub fn on_column_change(&self, call: impl Fn(f64) + 'static) {
+        let _ = self.ivars().on_column.set(Box::new(call));
+    }
+
+    pub fn keep_column_width(&self) {
+        if let Some(call) = self.ivars().on_column.get() {
+            call(self.column_width());
+        }
+    }
+
+    pub fn letter_width(&self) -> f64 {
+        let mark = self.text_mark();
+        if let Some((known, width)) = self.ivars().letter_width.get()
+            && known == mark
+        {
+            return width;
+        }
+        let length = self.string().length().min(LETTERS_MEASURED);
+        let sample = self.text(NSRange::new(0, length));
+        let words: String = sample.split_whitespace().collect::<Vec<_>>().join(" ");
+        let width = styler::letter_width(&words);
+        self.ivars().letter_width.set(Some((mark, width)));
+        width
+    }
+
+    pub fn column(&self) -> f64 {
         let container = unsafe { self.textContainer() };
         container.map_or(0.0, |container| container.size().width - theme::GUTTER * 2.0)
     }

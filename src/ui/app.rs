@@ -307,6 +307,14 @@ pub fn run(path: Option<&Path>) -> bool {
         return false;
     }
     let zoom = NSUserDefaults::standardUserDefaults().doubleForKey(ns_string!("Zoom"));
+    let column = NSUserDefaults::standardUserDefaults().doubleForKey(ns_string!("Column"));
+    if column > 0.0 {
+        let column = column.clamp(theme::NARROW_COLUMN, theme::FULL_COLUMN);
+        files.editor().set_column_width(column);
+    }
+    files.editor().on_column_change(|width| {
+        NSUserDefaults::standardUserDefaults().setDouble_forKey(width, ns_string!("Column"));
+    });
     if theme::ZOOMS.contains(&zoom) {
         files.editor().set_zoom(zoom);
     }

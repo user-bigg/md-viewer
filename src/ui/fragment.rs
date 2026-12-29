@@ -251,9 +251,10 @@ impl Fragment {
                 top
             };
             let bounds = CGRect::new(CGPoint::new(left, y), *size);
-            if let Some(image) =
-                picture.image(self.editor_and_start().map_or(1.0, |(editor, _)| editor.zoom()))
-            {
+            if let Some(image) = picture.image(
+                self.editor_and_start().map_or(1.0, |(editor, _)| editor.zoom()),
+                *size,
+            ) {
                 draw_image(&image, bounds);
             } else {
                 NSColor::quaternarySystemFillColor().setFill();

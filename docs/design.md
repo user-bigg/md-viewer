@@ -37,7 +37,7 @@ Spacing shows structure: the distance inside an element is always smaller than t
 | Below a heading | 12 |
 | Window edge to text, top | 48 |
 
-- The column is centered and at most 640 pt wide: about 70 to 80 characters. Side margins are at least 80 pt, which leaves room for hanging markers. They shrink to 28 pt when the column would be narrower than 320 pt.
+- The column is centered and at most 640 pt wide, unless the reader sets another width: about 75 characters of Cyrillic or 88 of Latin text. Side margins are at least 80 pt, which leaves room for hanging markers. They shrink to 28 pt when the column would be narrower than 320 pt.
 - One left edge. Heading `#`, bullets, numbers and checkboxes hang in the margin, and text lines up with text. Wrapped lines start under the text, not under the marker. Each nested list level moves 24 pt to the right, a quote 20 pt.
 - Several blank lines in the source stay several: the viewer never hides the structure of the file. Quotes, dashes and spaces stay as typed.
 
@@ -48,6 +48,14 @@ The line at the top edge stays in place while the window changes size, and retur
 The window opens with the size and at the place it had last time. Both live in the system preferences, not in a file of our own; the system also brings the window back when its screen is gone.
 
 `⌘+` scales the whole page: text, images, spacing and the column, which then wraps to the window. Proportions stay the same at every size. The size is remembered in the same preferences. `⌘=` works like `⌘+`, without `⇧`. The sidebar and the palette keep the system size.
+
+Hold `⌘` at the top of a page, and a ruler hangs from the edge of the window. Drag anywhere along it to make the column wider or narrower.
+
+- It counts characters, not points: the length of a line is what makes reading easy or hard, and it stays the same at every text size. The number comes from the letters of the open document.
+- The strokes stand still and the edges move, as on a real ruler. Strokes outside the column fade away, so the eye goes to the edges. While dragging, two lines run down from them and show where the text will end.
+- Two dots mark the usual width. The edges stick to it, and a double click brings it back. Pulled to the side of the window, the column fills it and follows it.
+- `⌘` belongs to shortcuts first. The ruler waits a moment before it shows, unless the pointer is already there, and any other key sends it away. It lives only in the empty margin at the top, so it never covers text.
+- The width is kept in the system preferences next to the text size.
 
 ## Elements
 

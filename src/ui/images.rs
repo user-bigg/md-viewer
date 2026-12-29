@@ -22,6 +22,7 @@ use crate::core::volumes;
 const CACHE_BYTES: usize = 64 << 20;
 const VECTOR_FILE_BYTES: u64 = 5 << 20;
 const RETINA_SCALE: f64 = 2.0;
+const PIXEL_STEP: f64 = 512.0;
 
 #[derive(Default)]
 pub struct Images {
@@ -94,14 +95,22 @@ impl Picture {
         )
     }
 
-    fn pixels(&self, zoom: f64) -> f64 {
-        let shown = self.fit(theme::COLUMN_WIDTH);
-        let wanted = shown.width.max(shown.height) * RETINA_SCALE * zoom.max(1.0);
+    fn pixels(&self, zoom: f64, shown: NSSize) -> f64 {
+        let usual = self.fit(theme::COLUMN_WIDTH);
+        let sharp = |size: NSSize| size.width.max(size.height) * RETINA_SCALE * zoom.max(1.0);
+        let wanted = match sharp(shown) > sharp(usual) {
+            true => (sharp(shown) / PIXEL_STEP).ceil() * PIXEL_STEP,
+            false => sharp(usual),
+        };
         wanted.min(self.size.width.max(self.size.height)).ceil()
     }
 
-    pub fn image(&self, zoom: f64) -> Option<Retained<NSImage>> {
-        let pixels = if self.is_vector { 0.0 } else { self.pixels(zoom) };
+    pub fn image(&self, zoom: f64, shown: NSSize) -> Option<Retained<NSImage>> {
+        let pixels = if self.is_vector {
+            0.0
+        } else {
+            self.pixels(zoom, shown)
+        };
         let mut images = self.cache.images.borrow_mut();
         if let Some(index) = images.iter().position(|cached| cached.path == self.path) {
             let cached = images.remove(index)?;
@@ -215,17 +224,23 @@ mod tests {
         let picture = images.get("earthrise.jpg").unwrap();
         assert_eq!(picture.size, NSSize::new(1280.0, 1280.0));
         assert_eq!(picture.fit(640.0), NSSize::new(420.0, 420.0));
-        let (_, bytes) = picture.thumbnail(picture.pixels(1.0)).unwrap();
+        let shown = picture.fit(640.0);
+        let (_, bytes) = picture.thumbnail(picture.pixels(1.0, shown)).unwrap();
         assert!(bytes <= 840 * 840 * 4 + 840 * 64, "{bytes} bytes");
 
-        assert_eq!(picture.pixels(1.25), 1050.0);
-        assert_eq!(picture.pixels(2.5), 1280.0, "never more than the file has");
+        assert_eq!(picture.pixels(1.25, shown), 1050.0);
+        assert_eq!(
+            picture.pixels(1.0, picture.fit(200.0)),
+            840.0,
+            "a narrow column needs no other copy"
+        );
+        assert_eq!(picture.pixels(2.5, shown), 1280.0, "never more than the file has");
         let cached = |images: &Images| images.cache.images.borrow()[0].pixels;
-        picture.image(1.0).unwrap();
+        picture.image(1.0, shown).unwrap();
         assert_eq!(cached(&images), 840.0);
-        picture.image(2.5).unwrap();
+        picture.image(2.5, shown).unwrap();
         assert_eq!(cached(&images), 1280.0);
-        picture.image(1.0).unwrap();
+        picture.image(1.0, shown).unwrap();
         assert_eq!(cached(&images), 1280.0, "a sharper copy is good for less zoom");
         assert_eq!(images.cache.images.borrow().len(), 1);
     }

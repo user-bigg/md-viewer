@@ -4,6 +4,7 @@ use crate::core::{
 };
 
 pub const COLUMN_WIDTH: f64 = 640.0;
+pub const FULL_COLUMN: f64 = 100_000.0;
 pub const GUTTER: f64 = 80.0;
 pub const NARROW_GUTTER: f64 = 28.0;
 pub const NARROW_COLUMN: f64 = 320.0;
@@ -65,6 +66,18 @@ pub const WAITING_HEIGHT: f64 = 26.0;
 pub const WAITING_CARET: f64 = 2.0;
 pub const NOTE_SIZE: f64 = 13.0;
 pub const WAITING_TINT: f64 = 0.12;
+
+pub const RULER_BAND: f64 = 36.0;
+pub const RULER_HEIGHT: f64 = 220.0;
+pub const RULER_SHORT: f64 = 5.0;
+pub const RULER_LONG: f64 = 9.0;
+pub const RULER_EDGE: f64 = 20.0;
+pub const RULER_AIR: f64 = 4.0;
+pub const RULER_DOT: f64 = 3.0;
+pub const RULER_FADE: f64 = 180.0;
+pub const RULER_FONT: f64 = 11.0;
+pub const RULER_MAGNET: f64 = 10.0;
+pub const RULER_DELAY: f64 = 0.15;
 
 pub const LINK_LINE_ALPHA: f64 = 0.4;
 

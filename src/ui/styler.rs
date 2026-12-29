@@ -29,6 +29,11 @@ use crate::core::{
 
 pub type Attributes = NSDictionary<NSString, AnyObject>;
 
+const NARROWEST_LETTER: f64 = 4.0;
+const WIDEST_LETTER: f64 = 24.0;
+const SHORTEST_SAMPLE: usize = 200;
+const USUAL_SAMPLE: &str =
+    "A comfortable line is long enough to keep the thought and short enough to find the next one";
 const MAX_LOOKS: usize = 4_096;
 
 #[derive(Default)]
@@ -195,6 +200,26 @@ pub fn font_metrics(face: Face) -> (f64, f64) {
         ..Style::default()
     });
     (font.ascender(), font.descender())
+}
+
+pub fn letter_width(text: &str) -> f64 {
+    let sample = if text.chars().count() < SHORTEST_SAMPLE {
+        USUAL_SAMPLE
+    } else {
+        text
+    };
+    let font = font(Style::default());
+    let attributes: Retained<Attributes> =
+        NSDictionary::from_slices(&[unsafe { NSFontAttributeName }], &[font.as_ref()]);
+    let average = |sample: &str| {
+        let width = unsafe { NSString::from_str(sample).sizeWithAttributes(Some(&attributes)) }.width;
+        width / sample.chars().count() as f64
+    };
+    let width = average(sample);
+    match (NARROWEST_LETTER..WIDEST_LETTER).contains(&width) {
+        true => width,
+        false => average(USUAL_SAMPLE),
+    }
 }
 
 fn style_attributes(style: Style) -> Retained<Attributes> {

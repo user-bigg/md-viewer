@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSDate, NSNotFound, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
+    NSDate, NSNotFound, NSNotification, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
 };
 
 fn main() {
@@ -105,6 +105,8 @@ fn main() {
     check_hints(&window, &editor);
     check_wide_table_drags(&window, &editor);
     check_below_table(&window, &editor);
+    check_ruler(&window, &editor);
+    check_click_at_the_end(&window, &editor);
     check_nested_items(&window, &editor);
     check_code_indent(&window, &editor);
     check_copied_cells(&window, &editor);
@@ -1571,6 +1573,145 @@ fn check_nested_items(window: &NSWindow, editor: &Editor) {
         "- one\n- two\n- three\n",
         "the first item has no parent"
     );
+}
+
+fn check_click_at_the_end(window: &NSWindow, editor: &Editor) {
+    window.orderFrontRegardless();
+    editor.load(include_str!("../docs/example.md"), Path::new("docs"));
+    let clip = editor.enclosingScrollView().unwrap().contentView();
+    let to_end = || {
+        let mut far = clip.bounds();
+        far.origin.y = 1_000_000.0;
+        clip.scrollToPoint(clip.constrainBoundsRect(far).origin);
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
+    };
+    for _ in 0..8 {
+        to_end();
+    }
+    let before = clip.bounds().origin.y;
+    assert!(before >= editor.frame().size.height - clip.bounds().size.height);
+    let place = NSPoint::new(300.0, before + clip.bounds().size.height - 200.0);
+    click(window, editor, place, 1);
+    assert_eq!(
+        clip.bounds().origin.y,
+        before,
+        "a click at the end must not move the page"
+    );
+    window.orderOut(None);
+}
+
+fn check_ruler(window: &NSWindow, editor: &Editor) {
+    editor.load(include_str!("../docs/example.md"), Path::new("docs"));
+    window.orderFrontRegardless();
+    let original = window.contentView().unwrap().frame().size;
+    window.setContentSize(NSSize::new(1100.0, 700.0));
+    let scroll = editor.enclosingScrollView().unwrap();
+    let views = scroll.subviews();
+    let ruler = views
+        .iter()
+        .find(|view| view.class().name().to_bytes() == b"MDVRuler")
+        .unwrap();
+    let show = || {
+        let _: () = unsafe { msg_send![&*ruler, show] };
+    };
+    assert!(ruler.isHidden());
+    let clip = scroll.contentView();
+    clip.scrollToPoint(NSPoint::new(0.0, 300.0));
+    show();
+    assert!(ruler.isHidden(), "the ruler belongs to the top of the page");
+    clip.scrollToPoint(NSPoint::ZERO);
+    show();
+    assert!(!ruler.isHidden());
+    let event = |kind, x: f64, clicks| {
+        let place = ruler.convertPoint_toView(NSPoint::new(x, 12.0), None);
+        let flags = NSEventModifierFlags::Command;
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind, place, flags, 0.0, window.windowNumber(), None, 0, clicks, 1.0,
+        )
+        .unwrap()
+    };
+    for text in ["", "\u{200b}".repeat(300).as_str(), "👋".repeat(300).as_str()] {
+        editor.load(text, Path::new("docs"));
+        assert!((4.0..24.0).contains(&editor.letter_width()), "{text:?}");
+    }
+    editor.load(include_str!("../docs/example.md"), Path::new("docs"));
+    let item = NSMenuItem::new(MainThreadMarker::new().unwrap());
+    let find = |action: NSTextFinderAction| {
+        item.setTag(action.0);
+        unsafe { editor.performTextFinderAction(Some(&item)) };
+    };
+    let _: () = unsafe {
+        msg_send![&*ruler, windowLeft: &*NSNotification::notificationWithName_object(&NSString::from_str("x"), Some(window))]
+    };
+    assert!(ruler.isHidden(), "it leaves with the window");
+    find(NSTextFinderAction::ShowFindInterface);
+    show();
+    assert!(ruler.isHidden(), "the find bar needs its place");
+    find(NSTextFinderAction::HideFindInterface);
+    show();
+    window.setContentSize(NSSize::new(1200.0, 700.0));
+    assert_eq!(
+        ruler.frame().size.width,
+        clip.frame().size.width,
+        "it follows the window"
+    );
+    window.setContentSize(NSSize::new(1100.0, 700.0));
+    let kept = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let seen = kept.clone();
+    editor.on_column_change(move |width| seen.borrow_mut().push(width));
+    let pull = |from: f64, to: f64| {
+        show();
+        ruler.mouseDown(&event(NSEventType::LeftMouseDown, from, 1));
+        ruler.mouseDragged(&event(NSEventType::LeftMouseDragged, (from + to) / 2.0, 1));
+        ruler.mouseDragged(&event(NSEventType::LeftMouseDragged, to, 1));
+        assert_eq!(clip.bounds().origin.y, 0.0, "the page stays at the top");
+        ruler.mouseUp(&event(NSEventType::LeftMouseUp, to, 1));
+        editor.column()
+    };
+    assert_eq!(editor.column(), 640.0);
+    assert_eq!(pull(870.0, 920.0), 740.0, "both edges move");
+    assert!(ruler.isHidden(), "it goes away with the key");
+    let left = editor.textContainerOrigin().x + 80.0;
+    assert_eq!(left, (1100.0 - 740.0) / 2.0, "the column stays in the middle");
+    assert_eq!(pull(180.0, 260.0), 580.0, "the left edge works the same way");
+    assert_eq!(pull(870.0, 897.0), 640.0, "the usual width is easy to hit");
+    assert_eq!(pull(870.0, 1090.0), 940.0, "as wide as the window");
+    window.setContentSize(NSSize::new(1300.0, 700.0));
+    assert_eq!(editor.column(), 1140.0, "a full column follows the window");
+    window.setContentSize(NSSize::new(1100.0, 700.0));
+    assert_eq!(pull(900.0, 100.0), 320.0, "there is a narrowest column");
+    editor.set_zoom(1.5);
+    let zoomed = pull(700.0, 775.0);
+    assert!(
+        (zoomed - 420.0).abs() < 2.0,
+        "the zoom does not change the sense of a pull"
+    );
+    editor.set_zoom(1.0);
+    show();
+    ruler.mouseDown(&event(NSEventType::LeftMouseDown, 500.0, 2));
+    assert_eq!(
+        editor.column(),
+        640.0,
+        "a double click brings the usual width back"
+    );
+    assert_eq!(kept.borrow().last(), Some(&640.0));
+    assert_eq!(kept.borrow().len(), 7, "the width is kept once for each pull");
+    show();
+    ruler.mouseDown(&event(NSEventType::LeftMouseDown, 870.0, 1));
+    ruler.mouseDragged(&event(NSEventType::LeftMouseDragged, 920.0, 1));
+    clip.scrollToPoint(NSPoint::new(0.0, 200.0));
+    scroll.reflectScrolledClipView(&clip);
+    assert_eq!(
+        kept.borrow().last(),
+        Some(&740.0),
+        "a scroll ends the pull and keeps the width"
+    );
+    assert!(ruler.isHidden());
+    clip.scrollToPoint(NSPoint::ZERO);
+    editor.set_column_width(640.0);
+    assert!((6.0..9.5).contains(&editor.letter_width()));
+    window.setContentSize(original);
+    window.orderOut(None);
 }
 
 fn check_below_table(window: &NSWindow, editor: &Editor) {

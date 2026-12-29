@@ -11,6 +11,7 @@ mod images;
 mod layout;
 pub mod menu;
 pub mod palette;
+mod ruler;
 mod scroll;
 pub mod settings;
 pub mod sidebar;
