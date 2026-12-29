@@ -26,7 +26,7 @@ use crate::core::{
 
 pub struct Details {
     pub look: Look,
-    pub column: f64,
+
     pub image: Option<(Rc<Picture>, CGSize)>,
 }
 
@@ -74,10 +74,10 @@ define_class!(
         fn rendering_surface_bounds(&self) -> CGRect {
             let bounds: CGRect = unsafe { msg_send![super(self), renderingSurfaceBounds] };
             let frame = self.layoutFragmentFrame();
-            let Some(decoration) = self.decoration() else {
+            if self.decoration().is_none() {
                 return bounds;
-            };
-            let width = theme::GUTTER * 2.0 + decoration.details().column;
+            }
+            let width = theme::GUTTER * 2.0 + self.column();
             let left = bounds.origin.x.min(-frame.origin.x);
             let top = bounds.origin.y.min(0.0);
             let right = (bounds.origin.x + bounds.size.width).max(width - frame.origin.x);
@@ -106,6 +106,15 @@ impl Fragment {
         lines.filter(|lines| !lines.is_empty())
     }
 
+    fn column(&self) -> f64 {
+        let container = self
+            .textLayoutManager()
+            .and_then(|manager| manager.textContainer());
+        container.map_or(0.0, |container| {
+            (container.size().width - theme::GUTTER * 2.0).max(0.0)
+        })
+    }
+
     fn text(&self) -> Option<Retained<NSAttributedString>> {
         let paragraph = self.textElement()?.downcast::<NSTextParagraph>().ok()?;
         Some(paragraph.attributedString())
@@ -129,7 +138,7 @@ impl Fragment {
         let look = &details.look;
         let column = point.x - frame.origin.x + theme::GUTTER;
         let left = column + theme::indent(&look.nesting);
-        let right = column + details.column;
+        let right = column + self.column();
         let baseline = first.typographicBounds().origin.y + first.glyphOrigin().y;
         let first = first.typographicBounds();
         let last = last.typographicBounds();

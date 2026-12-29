@@ -13,16 +13,15 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType,
-    NSScrollView, NSTextContentManagerDelegate, NSTextContentStorage, NSTextContentStorageDelegate,
-    NSTextDelegate, NSTextElement, NSTextInputClient, NSTextInsertionIndicator, NSTextLayoutFragment,
-    NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextRange,
-    NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
-    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSTextViewportLayoutController,
-    NSUnderlineStyleAttributeName, NSWorkspace,
+    NSScrollView, NSSelectionAffinity, NSTextContentManagerDelegate, NSTextContentStorage,
+    NSTextContentStorageDelegate, NSTextDelegate, NSTextElement, NSTextInputClient, NSTextInsertionIndicator,
+    NSTextLayoutFragment, NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph,
+    NSTextRange, NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
+    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSTextViewportLayoutController, NSWorkspace,
 };
 use objc2_foundation::{
-    NSInteger, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString,
-    NSUInteger, NSURL, NSUndoManagerDidRedoChangeNotification, NSUndoManagerDidUndoChangeNotification,
+    NSInteger, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger,
+    NSURL, NSUndoManagerDidRedoChangeNotification, NSUndoManagerDidUndoChangeNotification,
 };
 
 use super::{
@@ -45,7 +44,7 @@ pub struct Ivars {
     bom: Cell<bool>,
     focused: Cell<bool>,
     pointer: Cell<Pointer>,
-    active_link: RefCell<Option<NSRange>>,
+    resize_anchor: Cell<Option<Anchor>>,
 }
 
 #[derive(Default)]
@@ -65,6 +64,7 @@ enum Pointer {
     Hand,
 }
 
+#[derive(Clone, Copy)]
 struct Anchor {
     location: NSInteger,
     offset: f64,
@@ -96,6 +96,8 @@ impl Hit {
 }
 
 const BOM: &str = "\u{feff}";
+const HIDDEN_CARET: f64 = -1000.0;
+const RESTORE_ATTEMPTS: usize = 6;
 
 define_class!(
     #[unsafe(super(NSTextView))]
@@ -122,8 +124,30 @@ define_class!(
                 .textLayoutManager()
                 .map(|manager| manager.textViewportLayoutController());
             let range = controller.and_then(|controller| controller.viewportRange());
+            let anchor = self.resize_anchor();
             let _: () = unsafe { msg_send![super(self), viewDidEndLiveResize] };
             drop(range);
+            if let Some(anchor) = anchor {
+                self.restore(&anchor);
+            }
+            let _: () = unsafe {
+                msg_send![self, performSelector: sel!(finishResize), withObject: None::<&AnyObject>, afterDelay: 0.0f64]
+            };
+        }
+
+        #[unsafe(method(viewWillStartLiveResize))]
+        fn view_will_start_live_resize(&self) {
+            self.ivars().resize_anchor.set(self.anchor());
+            let _: () = unsafe { msg_send![super(self), viewWillStartLiveResize] };
+        }
+
+        #[unsafe(method(finishResize))]
+        fn finish_resize(&self) {
+            if !self.inLiveResize()
+                && let Some(anchor) = self.ivars().resize_anchor.take()
+            {
+                self.restore(&anchor);
+            }
         }
 
         #[unsafe(method(refresh))]
@@ -208,20 +232,8 @@ define_class!(
 
         #[unsafe(method(flagsChanged:))]
         fn flags_changed(&self, event: &NSEvent) {
-            self.update_pointer(event);
             let _: () = unsafe { msg_send![super(self), flagsChanged: event] };
-        }
-
-        #[unsafe(method(performKeyEquivalent:))]
-        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
-            self.underline_link(None);
-            unsafe { msg_send![super(self), performKeyEquivalent: event] }
-        }
-
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, event: &NSEvent) {
-            self.underline_link(None);
-            let _: () = unsafe { msg_send![super(self), mouseExited: event] };
+            self.update_pointer(event);
         }
 
         #[unsafe(method(cursorUpdate:))]
@@ -236,14 +248,6 @@ define_class!(
             let _: () =
                 unsafe { msg_send![super(self), updateInsertionPointStateAndRestartTimer: restart] };
             self.fit_caret();
-            if self.window().is_some_and(|window| !window.isKeyWindow()) {
-                self.clear_link_later();
-            }
-        }
-
-        #[unsafe(method(clearLink))]
-        fn clear_link(&self) {
-            self.underline_link(None);
         }
 
         #[unsafe(method(layout))]
@@ -332,7 +336,7 @@ impl Editor {
         editor.setSmartInsertDeleteEnabled(false);
         if let Some(container) = unsafe { editor.textContainer() } {
             container.setLineFragmentPadding(0.0);
-            container.setWidthTracksTextView(true);
+            container.setWidthTracksTextView(false);
         }
         if let Some(manager) = editor.textLayoutManager() {
             manager.setDelegate(Some(ProtocolObject::from_ref(&*editor)));
@@ -509,7 +513,7 @@ impl Editor {
         } else {
             Pointer::Text
         };
-        self.underline_link(link.map(|(range, _)| range));
+
         let previous = self.ivars().pointer.replace(pointer);
         match pointer {
             Pointer::Hand => NSCursor::pointingHandCursor().set(),
@@ -532,30 +536,6 @@ impl Editor {
         let local = NSPoint::new(point.x - frame.origin.x, point.y - frame.origin.y);
         let (range, target) = fragment.downcast::<Fragment>().ok()?.link_at(local)?;
         Some((NSRange::new(start + range.start, range.len()), target))
-    }
-
-    fn underline_link(&self, link: Option<NSRange>) {
-        let previous = self.ivars().active_link.replace(link);
-        if previous == link {
-            return;
-        }
-        let Some(storage) = (unsafe { self.textStorage() }) else {
-            return;
-        };
-        let key = unsafe { NSUnderlineStyleAttributeName };
-        let is_valid = |range: &NSRange| range.end() <= storage.length();
-        let anchor = self.anchor();
-        storage.beginEditing();
-        if let Some(range) = previous.filter(is_valid) {
-            storage.removeAttribute_range(key, range);
-        }
-        if let Some(range) = link.filter(is_valid) {
-            unsafe { storage.addAttribute_value_range(key, &NSNumber::new_isize(1), range) };
-        }
-        storage.endEditing();
-        if let Some(anchor) = anchor {
-            self.restore(&anchor);
-        }
     }
 
     fn toggle_task_at(&self, point: NSPoint) -> bool {
@@ -604,13 +584,73 @@ impl Editor {
         for view in self.subviews() {
             if let Ok(caret) = view.downcast::<NSTextInsertionIndicator>() {
                 let frame = caret.frame();
-                if let Some(fitted) = self.fitted_caret(frame)
-                    && fitted != frame
-                {
+                let place = self.caret_place(frame);
+                let fitted = self.fitted_caret(place).unwrap_or(place);
+                if fitted != frame {
                     caret.setFrame(fitted);
                 }
             }
         }
+    }
+
+    fn caret_place(&self, caret: NSRect) -> NSRect {
+        let hidden = NSRect::new(NSPoint::new(caret.origin.x, HIDDEN_CARET), caret.size);
+        let Some(manager) = self.textLayoutManager() else {
+            return caret;
+        };
+        let document = manager.documentRange().location();
+        let offset = |location: &ProtocolObject<dyn NSTextLocation>| {
+            manager.offsetFromLocation_toLocation(&document, location) as NSUInteger
+        };
+        let caret_offset = self.selectedRange().location;
+        let Some(visible) = manager.textViewportLayoutController().viewportRange() else {
+            return hidden;
+        };
+        if !(offset(&visible.location())..=offset(&visible.endLocation())).contains(&caret_offset) {
+            return hidden;
+        }
+        let is_last = caret_offset == self.string().length() && caret_offset > 0;
+        let inside = if is_last { caret_offset - 1 } else { caret_offset };
+        let line = manager
+            .locationFromLocation_withOffset(&document, inside as NSInteger)
+            .and_then(|location| manager.textLayoutFragmentForLocation(&location))
+            .and_then(|fragment| {
+                let start = offset(&fragment.rangeInElement().location());
+                let frame = fragment.layoutFragmentFrame();
+                let lines = fragment.downcast::<Fragment>().ok()?.lines()?;
+                let index = caret_offset - start;
+                let is_upstream = self.selectionAffinity() == NSSelectionAffinity::Upstream;
+                let line = lines
+                    .iter()
+                    .filter(|line| {
+                        let first = line.characterRange().location;
+                        first < index || first == index && (!is_upstream || index == 0)
+                    })
+                    .last()?;
+                Some((frame, line, index))
+            });
+        let Some((frame, line, index)) = line else {
+            return caret;
+        };
+        let origin = self.textContainerOrigin();
+        let bounds = line.typographicBounds();
+        let has_right_to_left = line
+            .attributedString()
+            .string()
+            .to_string()
+            .chars()
+            .any(|ch| matches!(ch, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FEFC}'));
+        let x = if has_right_to_left {
+            caret.origin.x
+        } else {
+            let x = line.locationForCharacterAtIndex(index as NSInteger).x;
+            origin.x + frame.origin.x + bounds.origin.x + x
+        };
+        let y = origin.y + frame.origin.y + bounds.origin.y;
+        NSRect::new(
+            NSPoint::new(x, y),
+            NSSize::new(caret.size.width, bounds.size.height),
+        )
     }
 
     pub fn fitted_caret(&self, caret: NSRect) -> Option<NSRect> {
@@ -693,22 +733,23 @@ impl Editor {
             return;
         };
         let clip = scroll.contentView();
-        for _ in 0..3 {
+        for _ in 0..RESTORE_ATTEMPTS {
             let range = NSTextRange::initWithLocation(NSTextRange::alloc(), &location);
             manager.ensureLayoutForRange(&range);
+            manager.textViewportLayoutController().layoutViewport();
             let Some(fragment) = manager.textLayoutFragmentForLocation(&location) else {
                 return;
             };
-            let top = fragment.layoutFragmentFrame().origin.y + anchor.offset;
+            let frame = fragment.layoutFragmentFrame();
+            let deepest = self.textContainerOrigin().y + frame.size.height;
+            let top = frame.origin.y + anchor.offset.min(deepest);
             let bounds = clip.bounds();
             if (top - bounds.origin.y).abs() < 0.5 {
                 break;
             }
             clip.scrollToPoint(NSPoint::new(bounds.origin.x, top));
             scroll.reflectScrolledClipView(&clip);
-            manager.textViewportLayoutController().layoutViewport();
         }
-        manager.textViewportLayoutController().layoutViewport();
         let bounds = clip.bounds();
         let last = (self.frame().size.height - bounds.size.height).max(0.0);
         if bounds.origin.y > last {
@@ -716,6 +757,7 @@ impl Editor {
             scroll.reflectScrolledClipView(&clip);
             manager.textViewportLayoutController().layoutViewport();
         }
+        self.fit_caret();
     }
 
     fn follow_selection(&self) {
@@ -734,23 +776,22 @@ impl Editor {
         let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
             return;
         };
-        if state.styler.set_column(column.max(0.0)) {
-            let has_decoration = |block: &Block| {
-                block.lines.iter().any(|line| {
-                    matches!(
-                        line.kind,
-                        LineKind::Image(_) | LineKind::Code | LineKind::Fence | LineKind::Rule
-                    )
-                })
-            };
-            let lines: Vec<StyledLine> = state
-                .blocks
-                .iter()
-                .filter(|block| has_decoration(block))
-                .flat_map(|block| state.style(block))
-                .collect();
-            self.apply(&mut state, &lines);
+        let old = state.styler.set_column(column.max(0.0));
+        if old == column {
+            return;
         }
+        let has_image = |block: &&Block| {
+            let mut lines = block.lines.iter();
+            lines.any(|line| matches!(line.kind, LineKind::Image(_)))
+        };
+        let mut lines: Vec<StyledLine> = state
+            .blocks
+            .iter()
+            .filter(has_image)
+            .flat_map(|block| state.style(block))
+            .collect();
+        lines.retain(|line| state.styler.refit(line, old));
+        self.apply(&mut state, &lines);
     }
 
     fn restyle_changes(&self) {
@@ -856,12 +897,16 @@ impl Editor {
     }
 
     pub fn resize(&self, change: impl FnOnce()) {
-        let anchor = self.anchor();
+        let anchor = self.resize_anchor();
         change();
         self.fit_width();
         if let Some(anchor) = anchor {
             self.restore(&anchor);
         }
+    }
+
+    fn resize_anchor(&self) -> Option<Anchor> {
+        self.ivars().resize_anchor.get().or_else(|| self.anchor())
     }
 
     fn fit_width(&self) {
@@ -871,15 +916,13 @@ impl Editor {
         if self.textContainerInset() != inset {
             self.setTextContainerInset(inset);
         }
-        self.resize_column(self.column());
-    }
-
-    fn clear_link_later(&self) {
-        if self.ivars().active_link.borrow().is_some() {
-            let _: () = unsafe {
-                msg_send![self, performSelector: sel!(clearLink), withObject: None::<&AnyObject>, afterDelay: 0.0f64]
-            };
+        if let Some(container) = unsafe { self.textContainer() } {
+            let size = NSSize::new((width - inset.width * 2.0).max(1.0), f64::MAX);
+            if container.size().width != size.width {
+                container.setSize(size);
+            }
         }
+        self.resize_column(self.column());
     }
 
     fn column(&self) -> f64 {

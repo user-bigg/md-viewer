@@ -19,6 +19,8 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 
 - AppKit draws the caret in its own `NSTextInsertionIndicator` subview and stretches it to the line height. `drawInsertionPoint` is not called on TextKit 2, and there is no public height setting.
 - The editor corrects the frame after `updateInsertionPointStateAndRestartTimer` and `layout`. It keeps the position AppKit chose, because only AppKit knows which side of a soft wrap the caret is on. The correction must give the same result when repeated. Check it on every new macOS version.
+- AppKit does not move the caret while its line is off screen, so after a resize it shows up over other text. The editor computes the place itself and moves the caret away while its line is not laid out.
+- Do not change text attributes on hover. It resets the mouse pointer, which then flickers.
 - The empty line at the end of a file takes its height from the typing attributes, not from the text.
 - Reading mode is a non-editable text view. A first responder check is not enough: the scroll view passes focus to the editor when the window opens.
 
@@ -42,6 +44,8 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 - `NSTextTable` also forces TextKit 1. Draw tables in a custom `NSTextLayoutFragment`.
 
 - Never edit the text storage or lay out the viewport inside a method that AppKit calls while it resizes the text view, such as `setFrameSize:` or `viewDidEndLiveResize`. AppKit keeps the viewport range across these calls without retaining it, and crashes when a new layout replaces it. The scroll view does this work after AppKit has finished.
+- Do not let the text container track the width of the view. AppKit then keeps the old width while the window is dragged and wraps the text only on release. The scroll view sets the width at every step instead.
+- Drawing reads the column width from the text container. Do not store it in attributes: restyling at every step makes resizing slow.
 - With a vertical container inset, TextKit 2 stops drawing before the bottom of the window. The editor extends the viewport bounds by a margin in both directions. The margin also covers fast scrolling.
 
 ## Offsets
@@ -52,10 +56,6 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 - Lines end with `\n`, `\r\n`, `\r` or U+2029, because AppKit starts a paragraph after each of them.
 - For lists indented with tabs, `pulldown-cmark` reports an item from the end of the previous line. Skip to the marker first.
 - Nesting deeper than 64 levels is ignored. Without a limit, a small hostile file freezes the app.
-
-## Links
-
-TextKit 2 ignores underlines set as rendering attributes, so the hovered link gets a real text attribute. Remove it before any key equivalent runs: undo or paste would shift the text under the remembered range.
 
 ## Hidden characters
 

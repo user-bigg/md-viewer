@@ -5,7 +5,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
     NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName, NSStandardKeyBindingResponding,
-    NSTextInputClient, NSTextSelectionDataSource, NSUnderlineStyleAttributeName, NSWindow, NSWindowStyleMask,
+    NSTextInputClient, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -228,46 +228,82 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
         let document = manager.documentRange().location();
         manager.offsetFromLocation_toLocation(&document, &fragment.rangeInElement().location())
     };
-    for step in 0..40 {
-        if step % 10 == 0 {
-            scroll.viewWillStartLiveResize();
-            editor.viewWillStartLiveResize();
-        }
-        if step % 5 == 0 {
-            editor.setEditable(true);
-            window.makeFirstResponder(Some(editor));
-            select(editor, usize::try_from(step * 1_733 % 9_000).unwrap());
-            clip.scrollToPoint(NSPoint::new(0.0, f64::from(step * 2_971 % 7_000)));
-        } else {
+    editor.setEditable(true);
+    window.makeFirstResponder(Some(editor));
+    for round in 0..12 {
+        select(editor, round * 1_733 % 9_000);
+        clip.scrollToPoint(NSPoint::new(0.0, (round * 2_971 % 7_000) as f64));
+        for _ in 0..4 {
             clip.scrollToPoint(NSPoint::new(0.0, clip.bounds().origin.y + 150.0));
-        }
-        scroll.reflectScrolledClipView(&clip);
-        draw();
-        assert!(
-            blank_height(editor) < 1.0,
-            "{} pt blank after scrolling, step {step}",
-            blank_height(editor)
-        );
-        let line = top_line();
-        let phase = f64::from(step);
-        let size = NSSize::new(870.0 + 440.0 * phase.sin(), 620.0 + 290.0 * (phase * 0.7).cos());
-        window.setContentSize(size);
-        draw();
-        assert!(
-            blank_height(editor) < 1.0,
-            "{} pt blank after resizing, step {step}",
-            blank_height(editor)
-        );
-        assert_eq!(top_line(), line, "the top line moved, step {step}");
-        if step % 10 == 9 {
-            editor.viewDidEndLiveResize();
-            scroll.viewDidEndLiveResize();
+            scroll.reflectScrolledClipView(&clip);
             draw();
-            assert!(blank_height(editor) < 1.0, "blank after letting go, step {step}");
+            assert!(blank_height(editor) < 1.0, "blank after scrolling, round {round}");
         }
+        let line = top_line();
+        scroll.viewWillStartLiveResize();
+        editor.viewWillStartLiveResize();
+        for width in [960.0, 700.0, 420.0, 640.0, 1300.0, original.width] {
+            let height = if width == original.width {
+                700.0
+            } else {
+                400.0 + width / 3.0
+            };
+            window.setContentSize(NSSize::new(width, height));
+            draw();
+            assert!(blank_height(editor) < 1.0, "blank after resizing, round {round}");
+            assert_eq!(
+                top_line(),
+                line,
+                "the top line moved, round {round}, width {width}"
+            );
+            let container = unsafe { editor.textContainer() }.unwrap().size().width;
+            let expected = editor.frame().size.width - editor.textContainerInset().width * 2.0;
+            assert_eq!(
+                container, expected,
+                "text must follow the window while it is dragged"
+            );
+            check_caret_place(editor);
+        }
+        editor.viewDidEndLiveResize();
+        scroll.viewDidEndLiveResize();
+        assert_eq!(top_line(), line, "the top line moved on release, round {round}");
+        draw();
+        assert_eq!(
+            top_line(),
+            line,
+            "the top line moved after release, round {round}"
+        );
+        assert!(
+            blank_height(editor) < 1.0,
+            "blank after letting go, round {round}"
+        );
     }
     window.setContentSize(original);
     window.orderOut(None);
+}
+
+fn check_caret_place(editor: &Editor) {
+    let views = editor.subviews();
+    let caret = views
+        .iter()
+        .find(|view| view.class().name().to_bytes() == b"NSTextInsertionIndicator");
+    let Some(caret) = caret else {
+        return;
+    };
+    let manager = editor.textLayoutManager().unwrap();
+    let document = manager.documentRange().location();
+    let location = isize::try_from(editor.selectedRange().location).unwrap();
+    let location = manager
+        .locationFromLocation_withOffset(&document, location)
+        .unwrap();
+    let fragment = manager.textLayoutFragmentForLocation(&location).unwrap();
+    let line = fragment.layoutFragmentFrame();
+    let middle = caret.frame().origin.y + caret.frame().size.height / 2.0 - 48.0;
+    let is_on_its_line = (line.origin.y - 4.0..line.origin.y + line.size.height + 4.0).contains(&middle);
+    assert!(
+        is_on_its_line || caret.frame().origin.y < 0.0,
+        "the caret was left behind"
+    );
 }
 
 fn blank_height(editor: &Editor) -> f64 {
@@ -325,15 +361,17 @@ fn check_links(window: &NSWindow, editor: &Editor) {
     };
     hover(NSEventModifierFlags::Command);
     assert_eq!(NSCursor::currentCursor(), NSCursor::pointingHandCursor());
-    let is_underlined = || {
-        let storage = unsafe { editor.textStorage() }.unwrap();
-        let key = unsafe { NSUnderlineStyleAttributeName };
-        unsafe { storage.attribute_atIndex_effectiveRange(key, 1, std::ptr::null_mut()) }.is_some()
-    };
-    assert!(is_underlined());
+    for _ in 0..5 {
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.005));
+        assert_eq!(
+            NSCursor::currentCursor(),
+            NSCursor::pointingHandCursor(),
+            "the hand must not flicker"
+        );
+        hover(NSEventModifierFlags::Command);
+    }
     hover(NSEventModifierFlags::empty());
     assert_eq!(NSCursor::currentCursor(), NSCursor::IBeamCursor());
-    assert!(!is_underlined());
 }
 
 fn check_random_edits(window: &NSWindow, editor: &Editor) {

@@ -29,6 +29,8 @@ pub const INLINE_CODE_PADDING: f64 = 3.0;
 pub const INLINE_CODE_RADIUS: f64 = 4.0;
 pub const INLINE_CODE_HEIGHT: f64 = 20.0;
 
+pub const LINK_LINE_ALPHA: f64 = 0.4;
+
 pub const SPECIAL_SIZE: f64 = 12.0;
 pub const SPECIAL_ICON: f64 = 14.0;
 pub const SPECIAL_GAP: f64 = 4.0;

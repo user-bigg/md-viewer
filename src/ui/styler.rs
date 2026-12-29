@@ -5,7 +5,7 @@ use objc2_app_kit::{
     NSColor, NSFont, NSFontAttributeName, NSFontDescriptorSymbolicTraits, NSFontWeightRegular,
     NSFontWeightSemibold, NSForegroundColorAttributeName, NSKernAttributeName, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName, NSStringDrawing, NSTextAlignment,
-    NSTextStorage, NSTextTab,
+    NSTextStorage, NSTextTab, NSUnderlineColorAttributeName, NSUnderlineStyleAttributeName,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString};
 
@@ -39,11 +39,21 @@ impl Styler {
         self.looks.clear();
     }
 
-    pub fn set_column(&mut self, column: f64) -> bool {
-        let changed = self.column != column;
+    pub fn set_column(&mut self, column: f64) -> f64 {
+        std::mem::replace(&mut self.column, column)
+    }
+
+    pub fn refit(&mut self, line: &StyledLine, old_column: f64) -> bool {
+        let LineKind::Image(source) = &line.look.kind else {
+            return false;
+        };
+        let indent = theme::indent(&line.look.nesting);
+        let changed = self
+            .images
+            .get(source)
+            .is_some_and(|picture| picture.fit(old_column - indent) != picture.fit(self.column - indent));
         if changed {
-            self.column = column;
-            self.looks.clear();
+            self.looks.remove(&line.look);
         }
         changed
     }
@@ -83,7 +93,6 @@ impl Styler {
             });
             let details = Details {
                 look: look.clone(),
-                column: self.column,
                 image,
             };
             self.looks.insert(look.clone(), look_attributes(details));
@@ -131,6 +140,7 @@ fn style_attributes(style: Style) -> Retained<Attributes> {
         Visibility::Normal => NSColor::labelColor(),
     };
     let one = NSNumber::new_isize(1);
+    let underline = NSColor::linkColor().colorWithAlphaComponent(theme::LINK_LINE_ALPHA);
     let padding = NSNumber::new_f64(theme::INLINE_CODE_PADDING);
     let special = style.special.map(|ch| {
         let label = special_label(ch);
@@ -142,6 +152,10 @@ fn style_attributes(style: Style) -> Retained<Attributes> {
     if let Some((label, width)) = &special {
         keys.extend([special_key(), unsafe { NSKernAttributeName }]);
         values.extend([label.as_ref() as &AnyObject, width.as_ref()]);
+    }
+    if style.link && style.visibility == Visibility::Normal {
+        keys.extend(unsafe { [NSUnderlineStyleAttributeName, NSUnderlineColorAttributeName] });
+        values.extend([one.as_ref() as &AnyObject, underline.as_ref()]);
     }
     if style.strikethrough {
         keys.push(unsafe { NSStrikethroughStyleAttributeName });
