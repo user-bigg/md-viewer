@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ops::Range,
     path::Path,
     ptr::NonNull,
@@ -32,12 +32,16 @@ use super::{
     theme,
 };
 use crate::core::{
+    files,
     keys::{self, Edit, Key},
     lines::{self, LineKind, MarkerKind},
+    links,
     markdown::{self, Block},
     style::{Face, StyledLine, TableLook},
     table::{self, Direction, RowKind},
 };
+
+type LinkHandler = Box<dyn Fn(&str)>;
 
 #[derive(Default)]
 pub struct Ivars {
@@ -48,6 +52,9 @@ pub struct Ivars {
     focused: Cell<bool>,
     pointer: Cell<Pointer>,
     resize_anchor: Cell<Option<Anchor>>,
+    text_mark: Cell<u64>,
+    on_edited: OnceCell<Box<dyn Fn()>>,
+    on_link: OnceCell<LinkHandler>,
 }
 
 #[derive(Default)]
@@ -65,6 +72,12 @@ enum Pointer {
     Text,
     Arrow,
     Hand,
+}
+
+pub struct Place {
+    top: Option<Anchor>,
+    selection: NSRange,
+    is_editing: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -187,7 +200,7 @@ define_class!(
             if event.modifierFlags().contains(NSEventModifierFlags::Command)
                 && let Some((_, target)) = self.link_at(point)
             {
-                open_in_browser(&target);
+                self.open_target(&target);
                 return;
             }
             let plain = !event.modifierFlags().intersects(NSEventModifierFlags::Shift);
@@ -483,6 +496,106 @@ impl Editor {
         }
         self.ivars().stale.set(true);
         self.restyle_changes();
+    }
+
+    pub fn on_edited(&self, call: impl Fn() + 'static) {
+        let _ = self.ivars().on_edited.set(Box::new(call));
+    }
+
+    pub fn on_link(&self, call: impl Fn(&str) + 'static) {
+        let _ = self.ivars().on_link.set(Box::new(call));
+    }
+
+    pub fn text_mark(&self) -> u64 {
+        self.ivars().text_mark.get()
+    }
+
+    pub fn finish_input(&self) {
+        if self.hasMarkedText() {
+            self.unmarkText();
+            self.ivars().stale.set(true);
+        }
+        self.restyle_changes();
+    }
+
+    pub fn place(&self) -> Place {
+        Place {
+            top: self.anchor(),
+            selection: self.selectedRange(),
+            is_editing: self.isEditable(),
+        }
+    }
+
+    pub fn go_to(&self, place: &Place) {
+        let length = self.string().length();
+        let start = place.selection.location.min(length);
+        let end = place.selection.end().min(length);
+        self.setEditable(place.is_editing);
+        self.setSelectedRange(NSRange::new(start, end - start));
+        if let Some(mut top) = place.top {
+            top.location = top.location.min(length as NSInteger);
+            self.restore(&top);
+        }
+    }
+
+    pub fn replace_all(&self, source: &str) {
+        self.finish_input();
+        let text = source.strip_prefix(BOM);
+        self.ivars().bom.set(text.is_some());
+        let new: Vec<u16> = text.unwrap_or(source).encode_utf16().collect();
+        let old: Vec<u16> = self
+            .text(NSRange::new(0, self.string().length()))
+            .encode_utf16()
+            .collect();
+        let is_low = |unit: Option<&u16>| unit.is_some_and(|unit| (0xDC00..0xE000).contains(unit));
+        let mut start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        while is_low(old.get(start)) || is_low(new.get(start)) {
+            start -= 1;
+        }
+        let limit = old.len().min(new.len()) - start;
+        let pairs = old.iter().rev().zip(new.iter().rev());
+        let mut tail = pairs.take(limit).take_while(|(a, b)| a == b).count();
+        while tail > 0 && (is_low(old.get(old.len() - tail)) || is_low(new.get(new.len() - tail))) {
+            tail -= 1;
+        }
+        let place = self.place();
+        let moved = |location: usize| {
+            if location >= old.len() - tail {
+                location + new.len() - old.len()
+            } else {
+                location.min(start.max(location.min(new.len() - tail)))
+            }
+        };
+        if let Some(storage) = unsafe { self.textStorage() } {
+            let inserted = String::from_utf16_lossy(&new[start..new.len() - tail]);
+            let range = NSRange::new(start, old.len() - tail - start);
+            storage.replaceCharactersInRange_withString(range, &NSString::from_str(&inserted));
+        }
+        self.ivars().stale.set(true);
+        self.restyle_changes();
+        if let Some(undo) = self.undoManager() {
+            undo.removeAllActions();
+        }
+        let selection = moved(place.selection.location)..moved(place.selection.end());
+        self.go_to(&Place {
+            top: place.top.map(|top| Anchor {
+                location: moved(top.location as usize) as NSInteger,
+                ..top
+            }),
+            selection: NSRange::new(
+                selection.start,
+                selection.end.max(selection.start) - selection.start,
+            ),
+            ..place
+        });
+    }
+
+    pub fn open_target(&self, target: &str) {
+        if links::is_openable(target) {
+            open_in_browser(target);
+        } else if let Some(open) = self.ivars().on_link.get() {
+            open(target);
+        }
     }
 
     pub fn source(&self) -> String {
@@ -1051,6 +1164,9 @@ impl Editor {
         };
         self.ivars().stale.set(false);
         let text = self.text(NSRange::new(0, self.string().length()));
+        let bom = if self.ivars().bom.get() { BOM } else { "" };
+        let mark = files::fingerprint(&format!("{bom}{text}"));
+        let is_marked = self.ivars().text_mark.replace(mark) == mark;
         let blocks = markdown::parse(&text);
         state.newline = lines::newline_of(&text);
         let is_editing = self.is_editing();
@@ -1102,6 +1218,9 @@ impl Editor {
         self.apply(&mut state, &new[first..last]);
         drop(state);
         self.settle();
+        if !is_marked && let Some(call) = self.ivars().on_edited.get() {
+            call();
+        }
     }
 
     fn move_caret(&self, caret: Option<usize>) {

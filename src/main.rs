@@ -1,18 +1,19 @@
-use std::{env, fs, path::PathBuf, process::ExitCode};
+use std::{env, path::PathBuf, process::ExitCode};
+
+use md_viewer::{core::files, ui::app};
 
 fn main() -> ExitCode {
-    let Some(path) = env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: mdv FILE");
+    let path = env::args_os().nth(1).map(PathBuf::from);
+    if let Some(path) = &path
+        && let Err(error) = files::read(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("mdv: {}: {error}", path.display());
         return ExitCode::FAILURE;
-    };
-    match fs::read_to_string(&path) {
-        Ok(source) => {
-            md_viewer::ui::app::run(&path, &source);
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("{}: {error}", path.display());
-            ExitCode::FAILURE
-        }
+    }
+    if app::run(path.as_deref()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

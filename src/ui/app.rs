@@ -1,62 +1,184 @@
-use std::path::Path;
+use std::{cell::OnceCell, path::Path, rc::Rc};
 
+use dispatch2::DispatchQueue;
 use objc2::{
-    MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{NSObject, NSObjectProtocol, ProtocolObject},
+    runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
+    sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSWindow,
-    NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
+    NSBackingStoreType, NSModalResponseOK, NSOpenPanel, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
 
-use super::{editor::Editor, menu};
+use super::{alerts::Alerts, editor::Editor, files::Files, menu};
+
+const DISK_CHECK_DELAY: f64 = 0.1;
+
+#[derive(Default)]
+struct Ivars {
+    files: OnceCell<Rc<Files>>,
+    is_closing: std::cell::Cell<bool>,
+}
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "MDVAppDelegate"]
+    #[ivars = Ivars]
     struct AppDelegate;
 
     unsafe impl NSObjectProtocol for AppDelegate {}
 
     unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _notification: &NSNotification) {
+            if !self.files().has_document() && !self.choose_file() {
+                NSApplication::sharedApplication(self.mtm()).terminate(None);
+            }
+        }
+
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn should_terminate_after_last_window_closed(&self, _app: &NSApplication) -> bool {
             true
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            if self.ivars().is_closing.get() || self.files().may_close() {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
+        }
+
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            for url in urls {
+                if let Some(path) = url.path() {
+                    self.files().open(Path::new(&path.to_string()));
+                }
+            }
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn did_become_active(&self, _notification: &NSNotification) {
+            self.files().check_disk();
+        }
+    }
+
+    unsafe impl NSWindowDelegate for AppDelegate {
+        #[unsafe(method(windowShouldClose:))]
+        fn should_close(&self, _window: &NSWindow) -> bool {
+            let may_close = self.files().may_close();
+            self.ivars().is_closing.set(may_close);
+            may_close
+        }
+    }
+
+    impl AppDelegate {
+        #[unsafe(method(openDocument:))]
+        fn open_document(&self, _sender: Option<&AnyObject>) {
+            self.choose_file();
+        }
+
+        #[unsafe(method(saveDocument:))]
+        fn save_document(&self, _sender: Option<&AnyObject>) {
+            self.files().save();
+        }
+
+        #[unsafe(method(checkDisk))]
+        fn check_disk(&self) {
+            self.files().check_disk();
+        }
+
+        #[unsafe(method(checkDiskSoon))]
+        fn check_disk_soon(&self) {
+            let check = sel!(checkDisk);
+            let none = None::<&AnyObject>;
+            unsafe {
+                let class = objc2::class!(NSObject);
+                let _: () = msg_send![
+                    class,
+                    cancelPreviousPerformRequestsWithTarget: self,
+                    selector: check,
+                    object: none
+                ];
+                let _: () = msg_send![self, performSelector: check, withObject: none, afterDelay: DISK_CHECK_DELAY];
+            }
         }
     }
 );
 
 impl AppDelegate {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        unsafe { msg_send![Self::alloc(mtm), init] }
+        let this = Self::alloc(mtm).set_ivars(Ivars::default());
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn files(&self) -> &Files {
+        self.ivars()
+            .files
+            .get()
+            .expect("files are set before the app runs")
+    }
+
+    fn choose_file(&self) -> bool {
+        let panel = NSOpenPanel::openPanel(self.mtm());
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        let types = ["md", "markdown", "mdown", "txt"].map(NSString::from_str);
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
+        if let Some(folder) = self.files().current_folder() {
+            let folder = NSString::from_str(&folder.to_string_lossy());
+            panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&folder, true)));
+        }
+        if panel.runModal() != NSModalResponseOK {
+            return false;
+        }
+        let path = panel.URL().and_then(|url| url.path());
+        path.is_some_and(|path| self.files().open(Path::new(&path.to_string())))
     }
 }
 
-pub fn run(path: &Path, source: &str) {
+fn disk_changed() {
+    DispatchQueue::main().exec_async(|| {
+        let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+        if let Some(delegate) = NSApplication::sharedApplication(mtm).delegate() {
+            let _: () = unsafe { msg_send![&*delegate, checkDiskSoon] };
+        }
+    });
+}
+
+pub fn run(path: Option<&Path>) -> bool {
     let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = AppDelegate::new(mtm);
-    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setMainMenu(Some(&menu::build(mtm)));
 
     let frame = NSRect::new(NSPoint::ZERO, NSSize::new(960.0, 760.0));
     let window = window(mtm, frame);
-    let title = path.file_name().unwrap_or(path.as_os_str());
-    window.setTitle(&NSString::from_str(&title.to_string_lossy()));
-
+    window.setTitle(ns_string!("MD Viewer"));
     let editor = Editor::new(mtm, frame);
     let scroll = editor.in_scroll_view(mtm, frame);
-    editor.load(source, path.parent().unwrap_or(Path::new("")));
     window.setContentView(Some(&scroll));
+    let files = Files::new(window.clone(), editor, Box::new(Alerts(mtm)), disk_changed);
+    let _ = delegate.ivars().files.set(files.clone());
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    if path.is_some_and(|path| !files.open(path)) {
+        return false;
+    }
     window.center();
     window.makeKeyAndOrderFront(None);
     window.makeFirstResponder(Some(&scroll));
     app.activate();
     app.run();
+    true
 }
 
 fn window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {

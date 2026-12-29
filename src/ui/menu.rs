@@ -10,7 +10,16 @@ pub fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
         "MD Viewer",
         &[("Quit MD Viewer", sel!(terminate:), "q")],
     );
-    add_submenu(&bar, mtm, "File", &[("Close", sel!(performClose:), "w")]);
+    add_submenu(
+        &bar,
+        mtm,
+        "File",
+        &[
+            ("Open…", sel!(openDocument:), "o"),
+            ("Save", sel!(saveDocument:), "s"),
+            ("Close", sel!(performClose:), "w"),
+        ],
+    );
     add_submenu(
         &bar,
         mtm,

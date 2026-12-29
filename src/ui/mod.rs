@@ -1,5 +1,7 @@
+pub mod alerts;
 pub mod app;
 pub mod editor;
+pub mod files;
 mod fragment;
 mod images;
 mod menu;

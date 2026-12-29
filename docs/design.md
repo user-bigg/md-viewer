@@ -86,11 +86,15 @@ Keep this list short. A new shortcut needs a strong reason.
 
 `⌘B` belongs to the sidebar, so there is no shortcut for bold.
 
-## Saving
+## Opening and saving
 
 - Saving is explicit. This is a viewer first, and a stray key press must not change a file.
-- Unsaved text stays in memory when you switch files. A dot marks it in the title and the sidebar.
-- Quitting with unsaved text asks first.
+- Unsaved text stays in memory when you switch files, together with the caret and the page position. A dot marks it in the title and the sidebar. Undoing back to the saved text removes the dot.
+- Closing the window or quitting with unsaved text asks about each file.
+- A path that does not exist opens an empty page. The file appears only when it is saved.
+- Links to `.md` files open in the same window.
+- When another program changes the open file, the page updates in place. With unsaved edits the app asks, once per change, and keeping your version is the default. Saving over someone else's change also asks.
+- A deleted file stays open and can be saved again.
 
 ## Out of scope
 

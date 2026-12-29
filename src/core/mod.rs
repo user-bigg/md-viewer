@@ -1,3 +1,4 @@
+pub mod files;
 pub mod keys;
 pub mod lines;
 pub mod links;
@@ -8,3 +9,4 @@ pub mod style;
 pub mod table;
 pub mod table_keys;
 pub mod volumes;
+pub mod watch;

@@ -11,6 +11,16 @@ pub fn is_openable(target: &str) -> bool {
     has_scheme && !target.chars().any(char::is_control)
 }
 
+pub fn local_document(target: &str) -> Option<&str> {
+    let path = target.split('#').next().filter(|path| !path.is_empty())?;
+    let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+    let is_document = matches!(extension.as_str(), "md" | "markdown");
+    let has_scheme = path
+        .split_once(':')
+        .is_some_and(|(scheme, _)| !scheme.contains('/'));
+    (is_document && !has_scheme && !path.starts_with("//")).then_some(path)
+}
+
 pub fn find_bare(source: &str, range: Range<usize>) -> Option<Range<usize>> {
     let text = &source[range.clone()];
     let start = ["https://", "http://"]
@@ -66,6 +76,22 @@ mod tests {
             "https://a\0",
         ] {
             assert!(!is_openable(target), "{target}");
+        }
+    }
+
+    #[test]
+    fn recognizes_neighbour_documents() {
+        assert_eq!(local_document("../a b.md#top"), Some("../a b.md"));
+        assert_eq!(local_document("README.MARKDOWN"), Some("README.MARKDOWN"));
+        for target in [
+            "#top",
+            "a.png",
+            "https://a.b/c.md",
+            "file:///a.md",
+            "//host/a.md",
+            "a.app",
+        ] {
+            assert_eq!(local_document(target), None, "{target}");
         }
     }
 
