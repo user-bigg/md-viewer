@@ -103,6 +103,7 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 
 ## Opening and saving
 
+- The open panel offers the same files as the sidebar. Plain text is not among them: read as Markdown, its `#` turn into headings and its indents into code.
 - Started without a file, the app asks for one. Cancel quits, because there is nothing to show.
 - Saving is explicit. This is a viewer first, and a stray key press must not change a file.
 - Unsaved text stays in memory when you switch files, together with the caret and the page position. A dot marks it in the title and the sidebar. Undoing back to the saved text removes the dot. The undo history does not survive the switch.

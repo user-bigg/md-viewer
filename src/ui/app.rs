@@ -254,11 +254,7 @@ impl AppDelegate {
         let panel = NSOpenPanel::openPanel(self.mtm());
         panel.setCanChooseDirectories(false);
         panel.setAllowsMultipleSelection(false);
-        let types: Vec<_> = EXTENSIONS
-            .into_iter()
-            .chain(["txt"])
-            .map(NSString::from_str)
-            .collect();
+        let types: Vec<_> = EXTENSIONS.into_iter().map(NSString::from_str).collect();
         #[allow(deprecated)]
         panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
         if let Some(folder) = self.files().current_folder() {
