@@ -8,22 +8,52 @@ The window is the document. No toolbar, tabs or mode switches. Everything else a
 - When the caret enters a formatted span, only that span shows its markers, in a pale color.
 - Every heading shows a single pale `#`, whatever its level; the text size tells the level. The other `#` characters appear only while the caret is in the heading, so the level stays editable.
 - The `#` hangs in the left margin, so heading text lines up with the body and never shifts.
+- Selecting text never reveals or hides markers: text must not move under the pointer. Copying gives the Markdown source.
 - Code blocks and tables show their full source while the caret is inside.
 - Clicking a checkbox toggles it. `⌘`-click opens a link.
-- A file opens without a caret: reading comes first. Clicking the text starts editing.
+- A file opens for reading: at the top, without a caret, and arrow keys scroll. Clicking the text places the caret and starts editing. Clicking a checkbox does not.
 
-## Look
+Editing keys are described in `docs/keys.md`.
 
-| Element | Value |
+## Typography
+
+Spacing shows structure: the distance inside an element is always smaller than the distance around it. Lines are closer than list items, items closer than paragraphs, paragraphs closer than sections.
+
+| Element | Size / line height, pt |
 |---|---|
-| Body | system font 16 pt, line height 1.6 |
-| Column | centered, up to 700 pt, margins at least 48 pt |
-| Headings | 28 / 22 / 18 pt semibold, more space above than below |
-| Code | SF Mono 14 pt, soft background, 8 pt corners |
-| Colors | system colors, one accent for links, follows the system appearance |
-| Motion | sidebar and palette only, up to 150 ms, respects Reduce Motion |
+| Body, lists, quotes | 16 / 24, system font |
+| Heading 1 | 28 / 36 semibold |
+| Heading 2 | 22 / 28 semibold |
+| Heading 3 | 18 / 24 semibold |
+| Headings 4 to 6 | 16 / 24 semibold; 5 and 6 are gray |
+| Code block | 14 / 20 monospaced |
+| Inline code | 0.875 of the surrounding text |
 
-Headings sit closer to the text below so they read as part of their section.
+| Distance | pt |
+|---|---|
+| Between list items | 6 |
+| Between paragraphs | 12 |
+| Above a heading | 36 |
+| Below a heading | 12 |
+| Window edge to text, top | 48 |
+
+- The column is centered and at most 640 pt wide: about 70 to 80 characters. Side margins are at least 80 pt, which leaves room for hanging markers.
+- One left edge. Heading `#`, bullets, numbers and checkboxes hang in the margin, and text lines up with text. Wrapped lines start under the text, not under the marker.
+- Each nested list level moves 24 pt to the right, a quote 20 pt.
+- Several blank lines in the source stay several: the viewer never hides the structure of the file.
+- The viewer changes only the look. Quotes, dashes and spaces stay as typed.
+
+## Elements
+
+- The caret is as tall as the letters, from ascender to descender, and sits on the baseline: 19 pt in body text. It never takes the line height, so it stays the same next to wrapped lines, list items and blank lines. It changes only with the font: taller in headings, shorter in code.
+- Code blocks sit on a soft card with 8 pt corners and 16 pt padding. The fences live inside that padding, so revealing them does not move the code.
+- Inline code has a rounded background with 3 pt side padding.
+- The mouse pointer is an arrow over checkboxes and images, because a click there does not place the caret. Over text it is the text cursor.
+- Quotes have a thin 2 pt gray bar that runs without breaks through the whole quote. It starts level with the letters, not with the line box. A nested quote adds its own bar.
+- Hidden characters show as a small gray badge with a warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
+- Images fit the column, up to 420 pt high. One click on an image does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. A missing or remote image shows its description; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Images on network volumes and files not downloaded from iCloud count as remote.
+- Colors come from the system and follow its appearance. The accent is only for links and checked boxes.
+- Motion: sidebar and palette only, up to 150 ms, respects Reduce Motion.
 
 ## Files
 

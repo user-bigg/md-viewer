@@ -1,0 +1,353 @@
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+};
+
+use super::specials;
+
+pub struct Region {
+    pub range: Range<usize>,
+    pub kind: RegionKind,
+}
+
+pub enum RegionKind {
+    Heading(u8),
+    Code { fenced: bool },
+    Table,
+    Rule,
+    Image(String),
+}
+
+pub struct Container {
+    pub range: Range<usize>,
+    pub kind: ContainerKind,
+}
+
+pub enum ContainerKind {
+    Quote,
+    Item { task: Option<(bool, usize)> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Nesting {
+    Quote,
+    Item,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    Text,
+    Blank,
+    Heading(u8),
+    Underline,
+    Code,
+    Fence,
+    Table,
+    Rule,
+    Image(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarkerKind {
+    Bullet,
+    Number,
+    Task(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marker {
+    pub kind: MarkerKind,
+    pub start: usize,
+    pub lead: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Gap {
+    None,
+    Item,
+    Block,
+    Section,
+    SectionAfterText,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub range: Range<usize>,
+    pub prefix: Range<usize>,
+    pub prefix_text: String,
+    pub reveal: Range<usize>,
+    pub kind: LineKind,
+    pub nesting: Vec<Nesting>,
+    pub joined_above: usize,
+    pub joined_below: usize,
+    pub marker: Option<Marker>,
+    pub gap: Gap,
+    pub first: bool,
+    pub last: bool,
+    pub hashes: usize,
+    pub fingerprint: u64,
+    pub specials: Vec<(Range<usize>, char)>,
+}
+
+pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut regions = regions.iter().peekable();
+    let mut upcoming = containers.iter().peekable();
+    let mut active: Vec<&Container> = Vec::new();
+    let mut previous: Vec<usize> = Vec::new();
+    let mut columns = HashMap::new();
+    let mut start = 0;
+    for full in terminated_lines(source) {
+        let end = start + full.len();
+        let text = without_newline(full);
+        while let Some(container) = upcoming.next_if(|container| container.range.start < end) {
+            active.push(container);
+        }
+        active.retain(|container| container.range.end > start);
+        while regions.next_if(|region| region.range.end <= start).is_some() {}
+        let region = regions.peek().filter(|region| region.range.start < end);
+
+        let (prefix, marker) = prefix(text, start, &active, region.copied(), &mut columns);
+        let rest = &text[prefix..];
+        let first = region.is_some_and(|region| region.range.start >= start);
+        let last = region.is_some_and(|region| region.range.end <= end);
+        let kind = match region.map(|region| &region.kind) {
+            Some(RegionKind::Code { fenced: true }) if first || last && is_fence(rest) => LineKind::Fence,
+            Some(RegionKind::Code { .. }) => LineKind::Code,
+            _ if blanks(rest) == rest.len() && marker.is_none() => LineKind::Blank,
+            Some(RegionKind::Heading(_)) if last && !first => LineKind::Underline,
+            Some(RegionKind::Heading(level)) => LineKind::Heading(*level),
+            Some(RegionKind::Table) => LineKind::Table,
+            Some(RegionKind::Rule) => LineKind::Rule,
+            Some(RegionKind::Image(path)) => LineKind::Image(path.clone()),
+            None => LineKind::Text,
+        };
+        let hashes = match kind {
+            LineKind::Heading(_) if first => rest.bytes().take_while(|&byte| byte == b'#').count(),
+            _ => 0,
+        };
+        let mut hasher = DefaultHasher::new();
+        full.hash(&mut hasher);
+        let gap = gap(lines.last(), &kind, marker.is_some(), first);
+        let current: Vec<usize> = active.iter().map(|container| container.range.start).collect();
+        let joined = previous.iter().zip(&current).take_while(|(a, b)| a == b).count();
+        if let Some(line) = lines.last_mut() {
+            line.joined_below = joined;
+        }
+        previous = current;
+        lines.push(Line {
+            range: start..end,
+            prefix: start..start + prefix,
+            prefix_text: text[..prefix].to_owned(),
+            reveal: region.map_or(start..start + text.len(), |region| region.range.clone()),
+            kind,
+            nesting: active.iter().map(|container| nesting(container)).collect(),
+            joined_above: joined,
+            joined_below: 0,
+            marker,
+            gap,
+            first,
+            last,
+            hashes,
+            fingerprint: hasher.finish(),
+            specials: specials::find(full),
+        });
+        start = end;
+    }
+    for line in &mut lines {
+        line.reveal.start = line.reveal.start.min(line.range.start);
+    }
+    lines
+}
+
+fn nesting(container: &Container) -> Nesting {
+    match container.kind {
+        ContainerKind::Quote => Nesting::Quote,
+        ContainerKind::Item { .. } => Nesting::Item,
+    }
+}
+
+fn gap(previous: Option<&Line>, kind: &LineKind, starts_item: bool, first: bool) -> Gap {
+    let Some(previous) = previous else {
+        return Gap::None;
+    };
+    let after_blank = previous.kind == LineKind::Blank;
+    match kind {
+        LineKind::Heading(_) if first && after_blank => Gap::Section,
+        LineKind::Heading(_) if first => Gap::SectionAfterText,
+        _ if after_blank || *kind == LineKind::Blank => Gap::None,
+        LineKind::Underline => Gap::None,
+        _ if matches!(previous.kind, LineKind::Heading(_) | LineKind::Underline)
+            && !matches!(kind, LineKind::Heading(_)) =>
+        {
+            Gap::Block
+        }
+        LineKind::Code | LineKind::Fence if first => Gap::Block,
+        _ if matches!(previous.kind, LineKind::Code | LineKind::Fence) && previous.last => Gap::Block,
+        _ if starts_item && previous.nesting.contains(&Nesting::Item) => Gap::Item,
+        _ if starts_item => Gap::Block,
+        _ => Gap::None,
+    }
+}
+
+fn prefix(
+    text: &str,
+    line_start: usize,
+    active: &[&Container],
+    region: Option<&Region>,
+    columns: &mut HashMap<usize, usize>,
+) -> (usize, Option<Marker>) {
+    let mut cursor = Cursor {
+        text,
+        position: 0,
+        column: 0,
+    };
+    let code = match region.map(|region| &region.kind) {
+        Some(RegionKind::Code { fenced }) => Some(if *fenced { 0 } else { 4 }),
+        _ => None,
+    };
+    let mut marker = None;
+    for container in active {
+        match container.kind {
+            ContainerKind::Quote => {
+                let mark = cursor.position + blanks(cursor.rest());
+                if text[mark..].starts_with('>') {
+                    cursor.move_to(mark + 1);
+                    if cursor.rest().starts_with(' ') {
+                        cursor.move_to(mark + 2);
+                    }
+                }
+            }
+            ContainerKind::Item { task } if container.range.start >= line_start => {
+                let start = container.range.start - line_start;
+                if start < cursor.position || start >= text.len() {
+                    continue;
+                }
+                cursor.move_to(start);
+                let (kind, len) = item_marker(cursor.rest());
+                marker = Some(Marker {
+                    kind,
+                    start: line_start + start,
+                    lead: start,
+                });
+                cursor.move_to(start + len);
+                let narrow = cursor.column + 1;
+                let mut content = cursor;
+                content.skip_blanks(usize::MAX);
+                let content_column = if (narrow..narrow + 4).contains(&content.column) {
+                    content.column
+                } else {
+                    narrow
+                };
+                columns.insert(container.range.start, content_column);
+                cursor.skip_blanks(content_column);
+                if let Some((checked, end)) = task
+                    && end <= line_start + text.len()
+                {
+                    cursor.move_to(end - line_start);
+                    cursor.skip_blanks(cursor.column + 1);
+                    marker = marker.map(|marker| Marker {
+                        kind: MarkerKind::Task(checked),
+                        ..marker
+                    });
+                }
+            }
+            ContainerKind::Item { .. } => {
+                if let Some(&column) = columns.get(&container.range.start) {
+                    cursor.skip_blanks(column);
+                }
+            }
+        }
+    }
+    cursor.skip_blanks(code.map_or(usize::MAX, |indent| cursor.column + indent));
+    (cursor.position, marker)
+}
+
+#[derive(Clone, Copy)]
+struct Cursor<'a> {
+    text: &'a str,
+    position: usize,
+    column: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn rest(&self) -> &'a str {
+        &self.text[self.position..]
+    }
+
+    fn move_to(&mut self, position: usize) {
+        for byte in self.text[self.position..position].bytes() {
+            self.advance(byte);
+        }
+    }
+
+    fn skip_blanks(&mut self, column: usize) {
+        while self.column < column
+            && let Some(byte @ (b' ' | b'\t')) = self.rest().bytes().next()
+        {
+            self.advance(byte);
+        }
+    }
+
+    fn advance(&mut self, byte: u8) {
+        self.position += 1;
+        self.column = if byte == b'\t' {
+            (self.column / 4 + 1) * 4
+        } else {
+            self.column + 1
+        };
+    }
+}
+
+fn item_marker(text: &str) -> (MarkerKind, usize) {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let mark = (digits + 1).min(text.len());
+    let kind = if digits > 0 {
+        MarkerKind::Number
+    } else {
+        MarkerKind::Bullet
+    };
+    (kind, mark)
+}
+
+fn blanks(text: &str) -> usize {
+    text.bytes()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count()
+}
+
+fn is_fence(text: &str) -> bool {
+    let text = text.trim();
+    text.len() >= 3 && (text.bytes().all(|byte| byte == b'`') || text.bytes().all(|byte| byte == b'~'))
+}
+
+pub fn newline_of(text: &str) -> &'static str {
+    match text.find(['\n', '\r']) {
+        Some(index) if text[index..].starts_with("\r\n") => "\r\n",
+        Some(index) if text[index..].starts_with('\r') => "\r",
+        _ => "\n",
+    }
+}
+
+pub fn without_newline(line: &str) -> &str {
+    line.trim_end_matches(['\n', '\r', '\u{2029}'])
+}
+
+fn terminated_lines(source: &str) -> impl Iterator<Item = &str> {
+    let mut rest = source;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = match rest.find(['\n', '\r', '\u{2029}']) {
+            Some(index) if rest[index..].starts_with("\r\n") => index + 2,
+            Some(index) if rest[index..].starts_with('\u{2029}') => index + 3,
+            Some(index) => index + 1,
+            None => rest.len(),
+        };
+        let (line, tail) = rest.split_at(end);
+        rest = tail;
+        Some(line)
+    })
+}

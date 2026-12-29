@@ -1,37 +1,86 @@
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
+    path::Path,
+    ptr::NonNull,
 };
 
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{NSObjectProtocol, ProtocolObject},
+    runtime::{AnyObject, NSObjectProtocol, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSScrollView, NSTextDelegate, NSTextInputClient, NSTextStorage,
-    NSTextStorageDelegate, NSTextStorageEditActions, NSTextView, NSTextViewDelegate,
+    NSApplication, NSAutoresizingMaskOptions, NSColor, NSCursor, NSEvent, NSEventModifierFlags, NSEventType,
+    NSScrollView, NSTextContentManagerDelegate, NSTextContentStorage, NSTextContentStorageDelegate,
+    NSTextDelegate, NSTextElement, NSTextInputClient, NSTextInsertionIndicator, NSTextLayoutFragment,
+    NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextRange,
+    NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
+    NSTextStorageObserving, NSTextView, NSTextViewDelegate,
 };
-use objc2_foundation::{NSInteger, NSNotification, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{NSInteger, NSNotification, NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger};
 
-use super::{styler::Styler, theme};
+use super::{
+    fragment::{self, Decoration, Fragment},
+    styler::{self, Styler},
+    theme,
+};
 use crate::core::{
+    keys::{self, Key},
+    lines::{self, LineKind, MarkerKind},
     markdown::{self, Block},
-    style::{self, Style},
+    style::{Face, StyledLine},
 };
 
 #[derive(Default)]
 pub struct Ivars {
     state: RefCell<State>,
     stale: Cell<bool>,
+    bom: Cell<bool>,
+    focused: Cell<bool>,
+    arrow: Cell<bool>,
 }
 
 #[derive(Default)]
 struct State {
     blocks: Vec<Block>,
-    selection: Option<Range<usize>>,
+    caret: Option<usize>,
+    edited: bool,
+    newline: &'static str,
     styler: Styler,
 }
+
+struct Anchor {
+    location: NSInteger,
+    offset: f64,
+}
+
+struct Hit {
+    decoration: Retained<Decoration>,
+    location: usize,
+    point: NSPoint,
+}
+
+impl Hit {
+    fn is_checkbox(&self) -> bool {
+        let look = &self.decoration.details().look;
+        let left = theme::GUTTER + theme::indent(&look.nesting);
+        let box_x = left - theme::CHECKBOX_OFFSET - 4.0..left - 2.0;
+        let top = theme::gap(look.gap);
+        let box_y = top..top + theme::line_height(&look.kind);
+        matches!(look.marker, Some(MarkerKind::Task(_)))
+            && box_x.contains(&self.point.x)
+            && box_y.contains(&self.point.y)
+    }
+
+    fn is_image(&self) -> bool {
+        let details = self.decoration.details();
+        let is_source = details.look.revealed && self.point.y < theme::line_height(&LineKind::Text);
+        details.image.is_some() && !is_source
+    }
+}
+
+const BOM: &str = "\u{feff}";
 
 define_class!(
     #[unsafe(super(NSTextView))]
@@ -51,14 +100,13 @@ define_class!(
                 self.setTextContainerInset(inset);
             }
             let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            self.resize_column(self.column());
         }
 
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
             let accepted: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
-            if accepted {
-                self.update_selection(Some(self.selectedRange()));
-            }
+            self.ivars().focused.set(accepted);
             accepted
         }
 
@@ -66,9 +114,77 @@ define_class!(
         fn resign_first_responder(&self) -> bool {
             let accepted: bool = unsafe { msg_send![super(self), resignFirstResponder] };
             if accepted {
-                self.update_selection(None);
+                self.ivars().focused.set(false);
+                self.move_caret(None);
             }
             accepted
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let plain = !event.modifierFlags().intersects(NSEventModifierFlags::Shift);
+            if plain && (self.toggle_task_at(point) || self.click_image(point, event.clickCount())) {
+                return;
+            }
+            self.setEditable(true);
+            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+            self.follow_selection();
+        }
+
+        #[unsafe(method(insertNewline:))]
+        fn insert_newline(&self, sender: Option<&AnyObject>) {
+            let shift = NSApplication::sharedApplication(self.mtm())
+                .currentEvent()
+                .is_some_and(|event| {
+                    event.r#type() == NSEventType::KeyDown
+                        && event.modifierFlags().contains(NSEventModifierFlags::Shift)
+                });
+            let key = if shift { Key::ShiftEnter } else { Key::Enter };
+            if !self.press(key) && !self.insert_own_newline() {
+                let _: () = unsafe { msg_send![super(self), insertNewline: sender] };
+            }
+        }
+
+        #[unsafe(method(insertLineBreak:))]
+        fn insert_line_break(&self, sender: Option<&AnyObject>) {
+            if !self.press(Key::ShiftEnter) && !self.insert_own_newline() {
+                let _: () = unsafe { msg_send![super(self), insertNewline: sender] };
+            }
+        }
+
+        #[unsafe(method(deleteBackward:))]
+        fn delete_backward(&self, sender: Option<&AnyObject>) {
+            if !self.press(Key::Backspace) {
+                let _: () = unsafe { msg_send![super(self), deleteBackward: sender] };
+            }
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            if !self.show_arrow(event) {
+                let _: () = unsafe { msg_send![super(self), mouseMoved: event] };
+            }
+        }
+
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, event: &NSEvent) {
+            if !self.show_arrow(event) {
+                let _: () = unsafe { msg_send![super(self), cursorUpdate: event] };
+            }
+        }
+
+        #[unsafe(method(updateInsertionPointStateAndRestartTimer:))]
+        fn update_insertion_point(&self, restart: bool) {
+            let _: () =
+                unsafe { msg_send![super(self), updateInsertionPointStateAndRestartTimer: restart] };
+            self.fit_caret();
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            let _: () = unsafe { msg_send![super(self), layout] };
+            self.fit_caret();
         }
     }
 
@@ -94,12 +210,36 @@ define_class!(
         }
     }
 
+    unsafe impl NSTextContentManagerDelegate for Editor {}
+
+    unsafe impl NSTextContentStorageDelegate for Editor {
+        #[unsafe(method_id(textContentStorage:textParagraphWithRange:))]
+        fn paragraph(&self, content: &NSTextContentStorage, range: NSRange) -> Option<Retained<NSTextParagraph>> {
+            content
+                .textStorage()
+                .and_then(|storage| fragment::with_visible_specials(&storage, range))
+        }
+    }
+
+    unsafe impl NSTextLayoutManagerDelegate for Editor {
+        #[unsafe(method_id(textLayoutManager:textLayoutFragmentForLocation:inTextElement:))]
+        fn fragment(
+            &self,
+            _manager: &NSTextLayoutManager,
+            _location: &ProtocolObject<dyn NSTextLocation>,
+            element: &NSTextElement,
+        ) -> Retained<NSTextLayoutFragment> {
+            let range = element.elementRange();
+            let fragment: Retained<Fragment> =
+                unsafe { msg_send![Fragment::alloc(), initWithTextElement: element, range: range.as_deref()] };
+            fragment.into_super()
+        }
+    }
+
     unsafe impl NSTextViewDelegate for Editor {
         #[unsafe(method(textViewDidChangeSelection:))]
         fn text_view_did_change_selection(&self, _notification: &NSNotification) {
-            if self.ivars().state.borrow().selection.is_some() {
-                self.update_selection(Some(self.selectedRange()));
-            }
+            self.follow_selection();
         }
     }
 );
@@ -120,15 +260,22 @@ impl Editor {
         editor.setAutomaticDashSubstitutionEnabled(false);
         editor.setAutomaticTextReplacementEnabled(false);
         editor.setAutomaticSpellingCorrectionEnabled(false);
+        editor.setSmartInsertDeleteEnabled(false);
         if let Some(container) = unsafe { editor.textContainer() } {
             container.setLineFragmentPadding(0.0);
             container.setWidthTracksTextView(true);
         }
-        editor.setFrame(frame);
-        editor.setDelegate(Some(ProtocolObject::from_ref(&*editor)));
+        if let Some(manager) = editor.textLayoutManager() {
+            manager.setDelegate(Some(ProtocolObject::from_ref(&*editor)));
+        }
         if let Some(storage) = unsafe { editor.textStorage() } {
             storage.setDelegate(Some(ProtocolObject::from_ref(&*editor)));
         }
+        if let Some(content) = editor.textContentStorage() {
+            unsafe { content.setDelegate(Some(ProtocolObject::from_ref(&*editor))) };
+        }
+        editor.setDelegate(Some(ProtocolObject::from_ref(&*editor)));
+        editor.setFrame(frame);
         editor
     }
 
@@ -140,90 +287,482 @@ impl Editor {
         scroll
     }
 
-    pub fn load(&self, source: &str) {
-        self.setString(&NSString::from_str(source));
-        self.ivars().state.borrow_mut().blocks.clear();
+    pub fn load(&self, source: &str, folder: &Path) {
+        {
+            let mut state = self.ivars().state.borrow_mut();
+            state.blocks.clear();
+            state.caret = None;
+            state.edited = false;
+            state.styler.set_folder(folder);
+        }
+        let text = source.strip_prefix(BOM);
+        self.ivars().bom.set(text.is_some());
+        self.setEditable(false);
+        self.setString(&NSString::from_str(text.unwrap_or(source)));
+        self.setSelectedRange(NSRange::new(0, 0));
+        if let Some(undo) = self.undoManager() {
+            undo.removeAllActions();
+        }
         self.ivars().stale.set(true);
         self.restyle_changes();
+    }
+
+    pub fn source(&self) -> String {
+        let bom = if self.ivars().bom.get() { BOM } else { "" };
+        format!("{bom}{}", self.text(NSRange::new(0, self.string().length())))
+    }
+
+    fn text(&self, range: NSRange) -> String {
+        let mut units = vec![0u16; range.length];
+        if let Some(buffer) = NonNull::new(units.as_mut_ptr()) {
+            unsafe { self.string().getCharacters_range(buffer, range) };
+        }
+        String::from_utf16_lossy(&units)
+    }
+
+    fn insert_own_newline(&self) -> bool {
+        let newline = self.ivars().state.borrow().newline;
+        let is_own = !newline.is_empty() && newline != "\n" && self.isEditable();
+        if is_own {
+            unsafe {
+                self.insertText_replacementRange(&NSString::from_str(newline), self.selectedRange());
+            }
+        }
+        is_own
+    }
+
+    pub fn toggle_task(&self, location: usize) -> bool {
+        if self.hasMarkedText() {
+            self.unmarkText();
+            self.ivars().stale.set(true);
+        }
+        self.restyle_changes();
+        let mark = {
+            let state = self.ivars().state.borrow();
+            let Some(index) = block_at(&state.blocks, location) else {
+                return false;
+            };
+            let block = &state.blocks[index];
+            let local = location - block.start;
+            block
+                .lines
+                .iter()
+                .find(|line| line.range.contains(&local))
+                .and_then(|line| {
+                    let marker = line.marker?;
+                    let MarkerKind::Task(checked) = marker.kind else {
+                        return None;
+                    };
+                    let bracket = line.prefix_text.rfind('[')? + 1;
+                    Some((block.start + line.prefix.start + bracket, checked))
+                })
+        };
+        let Some((position, checked)) = mark else {
+            return false;
+        };
+        let range = NSRange::new(position, 1);
+        if !matches!(self.text(range).as_str(), " " | "x" | "X") {
+            return false;
+        }
+        let text = NSString::from_str(if checked { " " } else { "x" });
+        let editable = self.isEditable();
+        self.setEditable(true);
+        let allowed = self.shouldChangeTextInRange_replacementString(range, Some(&text));
+        if allowed {
+            if let Some(storage) = unsafe { self.textStorage() } {
+                storage.replaceCharactersInRange_withString(range, &text);
+            }
+            self.didChangeText();
+        }
+        self.setEditable(editable);
+        allowed
+    }
+
+    fn press(&self, key: Key) -> bool {
+        self.restyle_changes();
+        let selection = self.selectedRange();
+        if !self.isEditable() || selection.length > 0 || self.hasMarkedText() {
+            return false;
+        }
+        let edit = {
+            let state = self.ivars().state.borrow();
+            let Some(index) = block_at(&state.blocks, selection.location) else {
+                return false;
+            };
+            let block = &state.blocks[index];
+            let range = NSRange::new(block.start, block.len);
+            let text: Vec<u16> = self.text(range).encode_utf16().collect();
+            let caret = selection.location - block.start;
+            keys::edit(block, &text, caret, key, state.newline).map(|edit| {
+                let range = NSRange::new(block.start + edit.range.start, edit.range.len());
+                (range, edit.text, block.start + edit.caret)
+            })
+        };
+        let Some((range, text, caret)) = edit else {
+            return false;
+        };
+        self.breakUndoCoalescing();
+        unsafe { self.insertText_replacementRange(&NSString::from_str(&text), range) };
+        self.breakUndoCoalescing();
+        self.setSelectedRange(NSRange::new(caret, 0));
+        self.scrollRangeToVisible(NSRange::new(caret, 0));
+        true
+    }
+
+    fn show_arrow(&self, event: &NSEvent) -> bool {
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        let is_control = self
+            .hit(point)
+            .is_some_and(|hit| hit.is_checkbox() || hit.is_image());
+        let was_control = self.ivars().arrow.replace(is_control);
+        if is_control {
+            NSCursor::arrowCursor().set();
+        } else if was_control {
+            NSCursor::IBeamCursor().set();
+        }
+        is_control
+    }
+
+    fn toggle_task_at(&self, point: NSPoint) -> bool {
+        self.hit(point)
+            .is_some_and(|hit| hit.is_checkbox() && self.toggle_task(hit.location))
+    }
+
+    fn click_image(&self, point: NSPoint, clicks: NSInteger) -> bool {
+        let Some(hit) = self.hit(point).filter(Hit::is_image) else {
+            return false;
+        };
+        if clicks == 2 {
+            self.setEditable(true);
+            if let Some(window) = self.window() {
+                window.makeFirstResponder(Some(self));
+            }
+            self.move_caret(Some(hit.location));
+            self.setSelectedRange(NSRange::new(hit.location, 0));
+            self.scroll_to_line_above(hit.location);
+        }
+        true
+    }
+
+    fn hit(&self, point: NSPoint) -> Option<Hit> {
+        let origin = self.textContainerOrigin();
+        let point = NSPoint::new(point.x - origin.x, point.y - origin.y);
+        let manager = self.textLayoutManager()?;
+        let fragment = manager.textLayoutFragmentForPosition(point)?;
+        let start = fragment.rangeInElement().location();
+        let document = manager.documentRange().location();
+        let location = manager.offsetFromLocation_toLocation(&document, &start);
+        let top = fragment.layoutFragmentFrame().origin.y;
+        let decoration = fragment.downcast::<Fragment>().ok()?.decoration()?;
+        Some(Hit {
+            decoration,
+            location: location as NSUInteger,
+            point: NSPoint::new(point.x, point.y - top),
+        })
+    }
+
+    fn is_editing(&self) -> bool {
+        self.ivars().focused.get() && self.isEditable()
+    }
+
+    fn fit_caret(&self) {
+        for view in self.subviews() {
+            if let Ok(caret) = view.downcast::<NSTextInsertionIndicator>() {
+                let frame = caret.frame();
+                if let Some(fitted) = self.fitted_caret(frame)
+                    && fitted != frame
+                {
+                    caret.setFrame(fitted);
+                }
+            }
+        }
+    }
+
+    pub fn fitted_caret(&self, caret: NSRect) -> Option<NSRect> {
+        let origin = self.textContainerOrigin();
+        let middle = caret.origin.y + caret.size.height / 2.0 - origin.y;
+        let point = NSPoint::new(caret.origin.x - origin.x, middle);
+        let fragment = self.textLayoutManager()?.textLayoutFragmentForPosition(point)?;
+        let top = fragment.layoutFragmentFrame().origin.y;
+        let fragment = fragment.downcast::<Fragment>().ok()?;
+        let lines = fragment.lines()?;
+        let line = lines
+            .iter()
+            .filter(|line| top + line.typographicBounds().origin.y <= middle)
+            .last()?;
+        let is_extra = line.characterRange().length == 0;
+        let decoration = fragment.decoration();
+        let in_gap = !is_extra
+            && decoration.as_ref().is_some_and(|decoration| {
+                let look = &decoration.details().look;
+                look.kind == LineKind::Blank && !look.revealed
+            });
+        let face = match decoration {
+            Some(decoration) if !is_extra => decoration.details().look.face(),
+            _ => Face::Body,
+        };
+        let (ascender, descender) = styler::font_metrics(face);
+        let baseline = origin.y + top + line.typographicBounds().origin.y + line.glyphOrigin().y;
+        let line_top = origin.y + top + line.typographicBounds().origin.y;
+        let y = if in_gap { line_top } else { baseline - ascender }.round();
+        let height = (ascender - descender).round();
+        Some(NSRect::new(
+            NSPoint::new(caret.origin.x, y),
+            NSSize::new(caret.size.width, height),
+        ))
+    }
+
+    fn scroll_to_line_above(&self, location: usize) {
+        let Some(scroll) = self.enclosingScrollView() else {
+            return;
+        };
+        let top = scroll.contentView().bounds().origin.y;
+        let line = Anchor {
+            location: location as NSInteger,
+            offset: self.textContainerOrigin().y - theme::REVEAL_MARGIN,
+        };
+        if self.line_top(&line).is_some_and(|line_top| line_top < top) {
+            self.restore(&line);
+        }
+    }
+
+    fn line_top(&self, anchor: &Anchor) -> Option<f64> {
+        let manager = self.textLayoutManager()?;
+        let document = manager.documentRange().location();
+        let location = manager.locationFromLocation_withOffset(&document, anchor.location)?;
+        let fragment = manager.textLayoutFragmentForLocation(&location)?;
+        Some(fragment.layoutFragmentFrame().origin.y + anchor.offset)
+    }
+
+    fn anchor(&self) -> Option<Anchor> {
+        let scroll = self.enclosingScrollView()?;
+        let top = scroll.contentView().bounds().origin.y;
+        let origin = self.textContainerOrigin();
+        let manager = self.textLayoutManager()?;
+        let point = NSPoint::new(origin.x + theme::GUTTER, (top - origin.y).max(0.0));
+        let fragment = manager.textLayoutFragmentForPosition(point)?;
+        let start = fragment.rangeInElement().location();
+        let document = manager.documentRange().location();
+        Some(Anchor {
+            location: manager.offsetFromLocation_toLocation(&document, &start),
+            offset: top - fragment.layoutFragmentFrame().origin.y,
+        })
+    }
+
+    fn restore(&self, anchor: &Anchor) {
+        let (Some(scroll), Some(manager)) = (self.enclosingScrollView(), self.textLayoutManager()) else {
+            return;
+        };
+        let document = manager.documentRange().location();
+        let Some(location) = manager.locationFromLocation_withOffset(&document, anchor.location) else {
+            return;
+        };
+        let clip = scroll.contentView();
+        for _ in 0..3 {
+            let range = NSTextRange::initWithLocation(NSTextRange::alloc(), &location);
+            manager.ensureLayoutForRange(&range);
+            let Some(fragment) = manager.textLayoutFragmentForLocation(&location) else {
+                return;
+            };
+            let top = fragment.layoutFragmentFrame().origin.y + anchor.offset;
+            let bounds = clip.bounds();
+            if (top - bounds.origin.y).abs() < 0.5 {
+                break;
+            }
+            clip.scrollToPoint(NSPoint::new(bounds.origin.x, top));
+            scroll.reflectScrolledClipView(&clip);
+            manager.textViewportLayoutController().layoutViewport();
+        }
+        manager.textViewportLayoutController().layoutViewport();
+    }
+
+    fn follow_selection(&self) {
+        let selection = self.selectedRange();
+        if self.is_editing() && selection.length == 0 {
+            self.move_caret(Some(selection.location));
+        } else {
+            self.restyle_changes();
+        }
+    }
+
+    fn resize_column(&self, column: f64) {
+        let Ok(mut state) = self.ivars().state.try_borrow_mut() else {
+            return;
+        };
+        if state.styler.set_column(column.max(0.0)) {
+            let has_decoration = |block: &Block| {
+                block.lines.iter().any(|line| {
+                    matches!(
+                        line.kind,
+                        LineKind::Image(_) | LineKind::Code | LineKind::Fence | LineKind::Rule
+                    )
+                })
+            };
+            if self.ivars().stale.get() {
+                return;
+            }
+            let lines: Vec<StyledLine> = state
+                .blocks
+                .iter()
+                .filter(|block| has_decoration(block))
+                .flat_map(|block| state.style(block))
+                .collect();
+            self.apply(&mut state, &lines);
+        }
     }
 
     fn restyle_changes(&self) {
         if self.hasMarkedText() || !self.ivars().stale.replace(false) {
             return;
         }
-        let blocks = markdown::parse(&self.string().to_string());
+        let text = self.text(NSRange::new(0, self.string().length()));
+        let blocks = markdown::parse(&text);
         let mut state = self.ivars().state.borrow_mut();
-        let old = std::mem::replace(&mut state.blocks, blocks);
-        if state.selection.is_some() {
-            state.selection = Some(to_range(self.selectedRange()));
+        state.newline = lines::newline_of(&text);
+        let is_editing = self.is_editing();
+        let caret = if is_editing {
+            Some(self.selectedRange().end())
+        } else {
+            state.caret
+        };
+
+        let (unchanged, tail) = shared_blocks(&state.blocks, &blocks);
+        let old_caret = state.caret.and_then(|caret| block_at(&state.blocks, caret));
+        let new_caret = caret.and_then(|caret| block_at(&blocks, caret));
+        let touched = [
+            old_caret.map(|index| (index, state.blocks.len())),
+            new_caret.map(|index| (index, blocks.len())),
+        ];
+        let (mut head, mut rest) = (unchanged, tail);
+        for (index, len) in touched.into_iter().flatten() {
+            head = head.min(index);
+            rest = rest.min(len - index - 1);
         }
-        let changed = changed_blocks(&old, &state.blocks);
-        self.restyle(&mut state, changed);
+        let old_range = head..state.blocks.len() - rest;
+        let new_range = head..blocks.len() - rest;
+
+        let old = state.style_all(old_range);
+        state.blocks = blocks;
+        state.caret = caret;
+        state.edited |= is_editing;
+        let new = state.style_all(new_range);
+        let prefix = old.iter().zip(&new).take_while(|(a, b)| a.looks_like(b)).count();
+        let limit = old.len().min(new.len()) - prefix;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take(limit)
+            .take_while(|(a, b)| a.looks_like(b))
+            .count();
+        self.apply(&mut state, &new[prefix..new.len() - suffix]);
+        drop(state);
+        self.settle();
     }
 
-    fn update_selection(&self, selection: Option<NSRange>) {
+    fn move_caret(&self, caret: Option<usize>) {
         if self.hasMarkedText() {
             return;
         }
         self.restyle_changes();
         let mut state = self.ivars().state.borrow_mut();
-        let selection = selection.map(to_range);
-        let old = std::mem::replace(&mut state.selection, selection.clone());
-        let touched: Vec<usize> = [&old, &selection]
+        if state.caret == caret {
+            return;
+        }
+        let mut touched: Vec<usize> = [state.caret, caret]
             .into_iter()
-            .filter_map(|selection| selected_block(&state.blocks, selection.as_ref()?))
-            .filter(|&index| {
-                let block = &state.blocks[index];
-                block_runs(block, old.as_ref()) != block_runs(block, selection.as_ref())
-            })
+            .flatten()
+            .filter_map(|caret| block_at(&state.blocks, caret))
             .collect();
-        self.restyle(&mut state, touched);
+        touched.dedup();
+        let style = |state: &State| -> Vec<StyledLine> {
+            touched
+                .iter()
+                .flat_map(|&index| state.style(&state.blocks[index]))
+                .collect()
+        };
+        let old = style(&state);
+        state.caret = caret;
+        state.edited = false;
+        let new: Vec<StyledLine> = style(&state)
+            .into_iter()
+            .zip(&old)
+            .filter(|(new, old)| !new.looks_like(old))
+            .map(|(new, _)| new)
+            .collect();
+        self.apply(&mut state, &new);
+        drop(state);
+        self.settle();
     }
 
-    fn restyle(&self, state: &mut State, indices: impl IntoIterator<Item = usize>) {
+    fn settle(&self) {
+        self.style_empty_last_line();
+        self.resize_column(self.column());
+    }
+
+    fn column(&self) -> f64 {
+        self.frame().size.width - (self.textContainerInset().width + theme::GUTTER) * 2.0
+    }
+
+    fn style_empty_last_line(&self) {
+        let text = self.string();
+        let length = text.length();
+        let is_empty = length == 0 || matches!(text.characterAtIndex(length - 1), 0x0A | 0x0D | 0x2029);
+        if is_empty && (!self.isEditable() || self.selectedRange().location == length) {
+            unsafe { self.setTypingAttributes(&Styler::typing_attributes()) };
+        }
+    }
+
+    fn apply(&self, state: &mut State, lines: &[StyledLine]) {
         let Some(storage) = (unsafe { self.textStorage() }) else {
             return;
         };
-        let State {
-            blocks,
-            selection,
-            styler,
-        } = state;
-        let mut indices = indices.into_iter().peekable();
-        if indices.peek().is_some() {
-            storage.beginEditing();
-            for index in indices {
-                let block = &blocks[index];
-                styler.apply(&storage, block.start, &block_runs(block, selection.as_ref()));
-            }
-            storage.endEditing();
+        if lines.is_empty() {
+            return;
         }
-        if storage.length() == 0 {
-            unsafe { self.setTypingAttributes(styler.attributes(Style::default())) };
+        let anchor = self.anchor();
+        storage.beginEditing();
+        for line in lines {
+            state.styler.apply(&storage, line);
+        }
+        storage.endEditing();
+        if let Some(anchor) = anchor {
+            self.restore(&anchor);
         }
     }
 }
 
-fn to_range(range: NSRange) -> Range<usize> {
-    range.location..range.end()
+impl State {
+    fn style(&self, block: &Block) -> Vec<StyledLine> {
+        let local = self
+            .caret
+            .and_then(|caret| caret.checked_sub(block.start))
+            .filter(|&caret| caret <= block.len);
+        let mut lines = self.styler.style(block, local, self.edited);
+        for line in &mut lines {
+            line.start += block.start;
+        }
+        lines
+    }
+
+    fn style_all(&self, blocks: Range<usize>) -> Vec<StyledLine> {
+        self.blocks[blocks]
+            .iter()
+            .flat_map(|block| self.style(block))
+            .collect()
+    }
 }
 
-fn selected_block(blocks: &[Block], selection: &Range<usize>) -> Option<usize> {
-    let index = blocks
-        .partition_point(|block| block.start <= selection.start)
-        .checked_sub(1)?;
-    (selection.end <= blocks[index].start + blocks[index].len).then_some(index)
+fn block_at(blocks: &[Block], position: usize) -> Option<usize> {
+    blocks
+        .partition_point(|block| block.start <= position)
+        .checked_sub(1)
 }
 
-fn block_runs(block: &Block, selection: Option<&Range<usize>>) -> Vec<style::Run> {
-    let local = selection
-        .filter(|selection| selection.start >= block.start && selection.end <= block.start + block.len)
-        .map(|selection| selection.start - block.start..selection.end - block.start);
-    style::runs(block, local.as_ref())
-}
-
-fn changed_blocks(old: &[Block], new: &[Block]) -> Range<usize> {
-    let same = |(a, b): &(&Block, &Block)| a.fingerprint == b.fingerprint && a.spans == b.spans;
+fn shared_blocks(old: &[Block], new: &[Block]) -> (usize, usize) {
+    let same = |(a, b): &(&Block, &Block)| {
+        a.fingerprint == b.fingerprint && a.spans == b.spans && a.lines == b.lines
+    };
     let prefix = old.iter().zip(new).take_while(same).count();
     let limit = old.len().min(new.len()) - prefix;
     let suffix = old
@@ -233,5 +772,5 @@ fn changed_blocks(old: &[Block], new: &[Block]) -> Range<usize> {
         .take(limit)
         .take_while(same)
         .count();
-    prefix..new.len() - suffix
+    (prefix, suffix)
 }

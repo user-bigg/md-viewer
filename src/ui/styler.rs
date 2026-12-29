@@ -1,82 +1,248 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::Path};
 
-use objc2::{rc::Retained, runtime::AnyObject};
+use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
-    NSBackgroundColorAttributeName, NSColor, NSFont, NSFontAttributeName, NSFontDescriptorSymbolicTraits,
-    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSMutableParagraphStyle,
-    NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName, NSStringDrawing, NSTextStorage,
+    NSColor, NSFont, NSFontAttributeName, NSFontDescriptorSymbolicTraits, NSFontWeightRegular,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSKernAttributeName, NSMutableParagraphStyle,
+    NSParagraphStyleAttributeName, NSStrikethroughStyleAttributeName, NSStringDrawing, NSTextAlignment,
+    NSTextStorage, NSTextTab,
 };
-use objc2_foundation::{NSDictionary, NSNumber, NSRange, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString};
 
-use super::theme;
-use crate::core::style::{Run, Style, Visibility};
+use super::{
+    fragment::{
+        Decoration, Details, decoration_key, inline_code_key, special_key, special_label, special_width,
+    },
+    images::Images,
+    theme,
+};
+use crate::core::{
+    lines::LineKind,
+    markdown::Block,
+    style::{self, Face, Look, Style, StyledLine, Visibility},
+};
 
 pub type Attributes = NSDictionary<NSString, AnyObject>;
 
 #[derive(Default)]
 pub struct Styler {
-    cache: HashMap<Style, Retained<Attributes>>,
+    column: f64,
+    images: Images,
+    styles: HashMap<Style, Retained<Attributes>>,
+    looks: HashMap<Look, Retained<Attributes>>,
 }
 
 impl Styler {
-    pub fn apply(&mut self, storage: &NSTextStorage, start: usize, runs: &[Run]) {
-        for (range, style) in runs {
-            let range = NSRange::new(start + range.start, range.len());
-            unsafe { storage.setAttributes_range(Some(self.attributes(*style)), range) };
-        }
+    pub fn set_folder(&mut self, folder: &Path) {
+        self.images = Images::new(folder);
+        self.looks.clear();
     }
 
-    pub fn attributes(&mut self, style: Style) -> &Attributes {
-        self.cache.entry(style).or_insert_with(|| build(style))
+    pub fn set_column(&mut self, column: f64) -> bool {
+        let changed = self.column != column;
+        if changed {
+            self.column = column;
+            self.looks.clear();
+        }
+        changed
+    }
+
+    pub fn style(&self, block: &Block, caret: Option<usize>, edited: bool) -> Vec<StyledLine> {
+        style::style(block, caret, edited, &|source| self.images.get(source).is_some())
+    }
+
+    pub fn apply(&mut self, storage: &NSTextStorage, line: &StyledLine) {
+        let start = line.start;
+        for (range, style) in &line.runs {
+            let range = NSRange::new(start + range.start, range.len());
+            let attributes = self
+                .styles
+                .entry(*style)
+                .or_insert_with(|| style_attributes(*style));
+            unsafe { storage.setAttributes_range(Some(attributes), range) };
+        }
+        let range = NSRange::new(start, line.len);
+        unsafe { storage.addAttributes_range(self.look(&line.look), range) };
+    }
+
+    fn look(&mut self, look: &Look) -> &Attributes {
+        if !self.looks.contains_key(look) {
+            let image = match &look.kind {
+                LineKind::Image(source) => self.images.get(source),
+                _ => None,
+            };
+            let width = self.column - theme::indent(&look.nesting);
+            let image = image.map(|image| {
+                let size = image.fit(width);
+                (image, size)
+            });
+            let details = Details {
+                look: look.clone(),
+                column: self.column,
+                image,
+            };
+            self.looks.insert(look.clone(), look_attributes(details));
+        }
+        &self.looks[look]
+    }
+
+    pub fn typing_attributes() -> Retained<Attributes> {
+        let paragraph = NSMutableParagraphStyle::new();
+        let height = theme::line_height(&LineKind::Text);
+        paragraph.setMinimumLineHeight(height);
+        paragraph.setMaximumLineHeight(height);
+        paragraph.setTailIndent(-theme::GUTTER);
+        paragraph.setFirstLineHeadIndent(theme::GUTTER);
+        paragraph.setHeadIndent(theme::GUTTER);
+        let font = font(Style::default());
+        let color = NSColor::labelColor();
+        let keys = unsafe {
+            [
+                NSFontAttributeName,
+                NSForegroundColorAttributeName,
+                NSParagraphStyleAttributeName,
+            ]
+        };
+        let values: [&AnyObject; 3] = [font.as_ref(), color.as_ref(), paragraph.as_ref()];
+        NSDictionary::from_slices(&keys, &values)
     }
 }
 
-fn build(style: Style) -> Retained<Attributes> {
+pub fn font_metrics(face: Face) -> (f64, f64) {
+    let font = font(Style {
+        face,
+        ..Style::default()
+    });
+    (font.ascender(), font.descender())
+}
+
+fn style_attributes(style: Style) -> Retained<Attributes> {
     let font = font(style);
     let color = match style.visibility {
         Visibility::Hidden => NSColor::clearColor(),
         Visibility::Pale => NSColor::tertiaryLabelColor(),
         Visibility::Normal if style.link => NSColor::linkColor(),
+        Visibility::Normal if matches!(style.face, Face::Heading(5..)) => NSColor::secondaryLabelColor(),
         Visibility::Normal => NSColor::labelColor(),
     };
-    let paragraph = paragraph(style);
-    let mut keys: Vec<&NSString> = unsafe {
-        vec![
-            NSFontAttributeName,
-            NSForegroundColorAttributeName,
-            NSParagraphStyleAttributeName,
-        ]
-    };
-    let mut values: Vec<&AnyObject> = vec![font.as_ref(), color.as_ref(), paragraph.as_ref()];
-
-    let background = NSColor::quaternarySystemFillColor();
-    if style.code && style.visibility != Visibility::Hidden {
-        keys.push(unsafe { NSBackgroundColorAttributeName });
-        values.push(background.as_ref());
+    let one = NSNumber::new_isize(1);
+    let padding = NSNumber::new_f64(theme::INLINE_CODE_PADDING);
+    let special = style.special.map(|ch| {
+        let label = special_label(ch);
+        let width = NSNumber::new_f64(special_width(&label) / ch.len_utf16() as f64);
+        (label, width)
+    });
+    let mut keys = unsafe { vec![NSFontAttributeName, NSForegroundColorAttributeName] };
+    let mut values: Vec<&AnyObject> = vec![font.as_ref(), color.as_ref()];
+    if let Some((label, width)) = &special {
+        keys.extend([special_key(), unsafe { NSKernAttributeName }]);
+        values.extend([label.as_ref() as &AnyObject, width.as_ref()]);
     }
-    let strike = NSNumber::new_isize(1);
     if style.strikethrough {
         keys.push(unsafe { NSStrikethroughStyleAttributeName });
-        values.push(strike.as_ref());
+        values.push(one.as_ref());
+    }
+    if style.inline_code && style.visibility == Visibility::Normal {
+        keys.push(inline_code_key());
+        values.push(one.as_ref());
+    }
+    if style.code_edge && style.visibility == Visibility::Hidden {
+        keys.push(unsafe { NSKernAttributeName });
+        values.push(padding.as_ref());
     }
     NSDictionary::from_slices(&keys, &values)
 }
 
+fn look_attributes(details: Details) -> Retained<Attributes> {
+    let look = &details.look;
+    let kind = match look.kind {
+        LineKind::Blank if look.revealed => &LineKind::Text,
+        ref kind => kind,
+    };
+    let mut height = theme::line_height(kind);
+    let mut space_after = 0.0;
+    if let Some((_, size)) = &details.image {
+        if look.revealed {
+            space_after = size.height + theme::IMAGE_GAP;
+        } else {
+            height = size.height;
+        }
+    }
+    let is_card = matches!(look.kind, LineKind::Code | LineKind::Fence);
+    let card = if is_card { theme::CARD_PADDING } else { 0.0 };
+    let left = theme::GUTTER + theme::indent(&look.nesting) + card;
+
+    let paragraph = NSMutableParagraphStyle::new();
+    paragraph.setMinimumLineHeight(height);
+    paragraph.setMaximumLineHeight(height);
+    paragraph.setHeadIndent(left);
+    paragraph.setFirstLineHeadIndent((left - text_width(&look.hanging, look)).max(0.0));
+    paragraph.setTailIndent(-theme::GUTTER - card);
+    set_tabs(&paragraph, look, left);
+    let mut space_before = theme::gap(look.gap);
+    if look.kind == LineKind::Code && look.first {
+        space_before += theme::INDENTED_CARD_PADDING;
+    }
+    if look.kind == LineKind::Code && look.last {
+        space_after += theme::INDENTED_CARD_PADDING;
+    }
+    paragraph.setParagraphSpacingBefore(space_before);
+    paragraph.setParagraphSpacing(space_after);
+
+    let decoration = Decoration::new(details);
+    let keys = unsafe { [NSParagraphStyleAttributeName, decoration_key()] };
+    let values: [&AnyObject; 2] = [paragraph.as_ref(), decoration.as_ref()];
+    NSDictionary::from_slices(&keys, &values)
+}
+
+fn set_tabs(paragraph: &NSMutableParagraphStyle, look: &Look, left: f64) {
+    let is_code = matches!(look.face(), Face::Code | Face::Fence);
+    let interval = if is_code {
+        font(Style {
+            face: Face::Code,
+            ..Style::default()
+        })
+        .maximumAdvancement()
+        .width
+            * 4.0
+    } else {
+        theme::TAB_WIDTH
+    };
+    let first = paragraph.firstLineHeadIndent();
+    let before = (1..=look.tabs_before).map(|index| first + index as f64 * theme::HIDDEN_TAB_WIDTH);
+    let after = (0..look.tabs_after).map(|index| left + index as f64 * theme::HIDDEN_TAB_WIDTH);
+    let content = (1..=theme::TAB_STOPS).map(|index| left + f64::from(index) * interval);
+    let stops: Vec<_> = before
+        .chain(after)
+        .chain(content)
+        .map(|location| unsafe {
+            NSTextTab::initWithTextAlignment_location_options(
+                NSTextTab::alloc(),
+                NSTextAlignment::Natural,
+                location,
+                &NSDictionary::new(),
+            )
+        })
+        .collect();
+    paragraph.setTabStops(Some(&NSArray::from_retained_slice(&stops)));
+    paragraph.setDefaultTabInterval(interval);
+}
+
 fn font(style: Style) -> Retained<NSFont> {
-    let size = match (style.visibility, style.heading) {
-        (Visibility::Hidden, _) => theme::HIDDEN_SIZE,
-        (_, level @ 1..) => theme::heading_size(level),
-        _ if style.code || style.code_block => theme::CODE_SIZE,
-        _ => theme::BODY_SIZE,
+    let is_code = style.inline_code || matches!(style.face, Face::Code | Face::Fence);
+    let size = match style.visibility {
+        Visibility::Hidden => theme::HIDDEN_SIZE,
+        _ if style.inline_code => theme::font_size(style.face) * 0.875,
+        _ => theme::font_size(style.face),
     };
     let weight = unsafe {
-        if style.bold || style.heading > 0 {
+        if style.bold || matches!(style.face, Face::Heading(_)) {
             NSFontWeightSemibold
         } else {
             NSFontWeightRegular
         }
     };
-    let font = if style.code || style.code_block {
+    let font = if is_code {
         NSFont::monospacedSystemFontOfSize_weight(size, weight)
     } else {
         NSFont::systemFontOfSize_weight(size, weight)
@@ -90,29 +256,19 @@ fn font(style: Style) -> Retained<NSFont> {
         .unwrap_or(font)
 }
 
-fn paragraph(style: Style) -> Retained<NSMutableParagraphStyle> {
-    let paragraph = NSMutableParagraphStyle::new();
-    paragraph.setLineHeightMultiple(theme::LINE_HEIGHT_MULTIPLE);
-    paragraph.setHeadIndent(theme::GUTTER);
-    paragraph.setTailIndent(-theme::GUTTER);
-    paragraph.setFirstLineHeadIndent(theme::GUTTER - marker_width(style));
-    if style.heading > 0 {
-        paragraph.setParagraphSpacingBefore(theme::HEADING_SPACE_ABOVE);
-    }
-    paragraph
-}
-
-fn marker_width(style: Style) -> f64 {
-    if style.hanging_hashes == 0 {
+fn text_width(text: &str, look: &Look) -> f64 {
+    if text.is_empty() {
         return 0.0;
     }
-    let plain = Style {
-        heading: style.heading,
-        ..Style::default()
+    let face = match look.kind {
+        LineKind::Heading(level) if look.nesting.is_empty() => Face::Heading(level),
+        _ => Face::Body,
     };
-    let font = font(plain);
-    let marker = format!("{} ", "#".repeat(style.hanging_hashes.into()));
+    let font = font(Style {
+        face,
+        ..Style::default()
+    });
     let attributes: Retained<Attributes> =
         NSDictionary::from_slices(&[unsafe { NSFontAttributeName }], &[font.as_ref()]);
-    unsafe { NSString::from_str(&marker).sizeWithAttributes(Some(&attributes)) }.width
+    unsafe { NSString::from_str(text).sizeWithAttributes(Some(&attributes)) }.width
 }

@@ -1,17 +1,23 @@
-use std::time::Instant;
+use std::{path::Path, time::Instant};
 
 use md_viewer::ui::editor::Editor;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSFont, NSFontAttributeName, NSTextInputClient, NSWindow,
-    NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
+    NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName, NSStandardKeyBindingResponding,
+    NSTextInputClient, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSRect, NSSize, NSString};
 
 fn main() {
     let mtm = MainThreadMarker::new().unwrap();
     NSApplication::sharedApplication(mtm);
     let (window, editor) = open(mtm, "## Привет\n\nтекст **жирный** 👋\n");
+    assert!(!editor.isEditable(), "a file opens for reading");
+    assert_eq!(editor.selectedRange(), NSRange::new(0, 0));
+    window.makeFirstResponder(Some(&editor));
+    assert_eq!(visible(&editor), "# Привет\n\nтекст жирный 👋\n");
+    editor.setEditable(true);
 
     assert_eq!(visible(&editor), "# Привет\n\nтекст жирный 👋\n");
     window.makeFirstResponder(Some(&editor));
@@ -33,11 +39,63 @@ fn main() {
     window.makeFirstResponder(None);
     assert_eq!(visible(&editor), "# Привет\n\nтекст жирный 👋\n");
 
+    window.makeFirstResponder(Some(&editor));
+    select(&editor, 20);
+    let before = visible(&editor);
+    editor.setSelectedRange(NSRange::new(0, editor.string().length()));
+    assert_eq!(visible(&editor), before, "selecting must not reveal markers");
+
+    editor.load("- [ ] дело\n- [x] done", Path::new("docs"));
+    assert_eq!(visible(&editor), "дело\ndone");
+    assert!(editor.toggle_task(0));
+    assert!(!editor.isEditable(), "a checkbox click keeps reading mode");
+    assert!(editor.toggle_task(11));
+    assert_eq!(editor.string().to_string(), "- [x] дело\n- [ ] done");
+    editor.undoManager().unwrap().undo();
+    assert!(!editor.toggle_task(100));
+
+    editor.load("- [ ] a\n- [ ] b", Path::new("docs"));
+    let left = editor.textContainerOrigin().x + 80.0;
+    let box_center = NSPoint::new(left - 15.0, 48.0 + 24.0 + 6.0 + 14.0);
+    let arrow = NSCursor::arrowCursor();
+    NSCursor::IBeamCursor().set();
+    editor.mouseMoved(&mouse(&window, &editor, NSEventType::MouseMoved, box_center, 0));
+    assert_eq!(NSCursor::currentCursor(), arrow, "a checkbox shows the arrow");
+    editor.mouseMoved(&mouse(
+        &window,
+        &editor,
+        NSEventType::MouseMoved,
+        NSPoint::new(left + 4.0, 92.0),
+        0,
+    ));
+    assert_ne!(NSCursor::currentCursor(), arrow, "text shows the text cursor");
+    click(&window, &editor, box_center, 1);
+    assert_eq!(editor.string().to_string(), "- [ ] a\n- [x] b");
+
+    editor.load(include_str!("../docs/example.md"), Path::new("docs"));
+    assert_eq!(editor.string().to_string(), include_str!("../docs/example.md"));
+
+    check_image_clicks(&window, &editor);
+
+    editor.load("one\n\ntwo\n", Path::new("docs"));
+    for (row, baseline_row) in [(48.0, 0.0), (72.0, 1.0), (84.0, 2.0)] {
+        let tall = NSRect::new(NSPoint::new(130.0, row), NSSize::new(2.0, 12.0));
+        let caret = editor.fitted_caret(tall).unwrap();
+        assert_eq!(caret.size.height, 19.0, "caret height in row {baseline_row}");
+    }
+
+    check_keys(&window, &editor);
+    check_page_stays_still(&window, &editor);
+    check_unusual_text(&window, &editor);
+    check_long_list(&window, &editor);
+    check_random_edits(&window, &editor);
+
     let large = "## Heading\n\nSome **bold** and `code` текст.\n\n".repeat(20_000);
     let started = Instant::now();
-    editor.load(&large);
+    editor.load(&large, Path::new(""));
     println!("load {} KB: {:?}", large.len() / 1024, started.elapsed());
     window.makeFirstResponder(Some(&editor));
+    editor.setEditable(true);
     select(&editor, 14);
     let started = Instant::now();
     for _ in 0..3 {
@@ -47,6 +105,289 @@ fn main() {
 
     assert!(editor.textLayoutManager().is_some(), "fell back to TextKit 1");
     println!("editor test passed");
+}
+
+fn check_keys(window: &NSWindow, editor: &Editor) {
+    let source = "- [x] Keep\n- [ ] Draw\n- [ ] End\n";
+    editor.load(source, Path::new("docs"));
+    editor.setEditable(true);
+    window.makeFirstResponder(Some(editor));
+    select(editor, 21);
+    unsafe { editor.insertNewline(None) };
+    assert_eq!(
+        editor.string().to_string(),
+        source.replace("Draw", "Draw\n- [ ] ")
+    );
+    assert_eq!(editor.selectedRange(), NSRange::new(28, 0));
+    unsafe { editor.insertNewline(None) };
+    assert_eq!(editor.string().to_string(), source.replace("Draw", "Draw\n\n"));
+
+    editor.load(source, Path::new("docs"));
+    editor.setEditable(true);
+    select(editor, 21);
+    unsafe { editor.insertLineBreak(None) };
+    assert_eq!(editor.string().to_string(), source.replace("Draw", "Draw  \n  "));
+    editor.undoManager().unwrap().undo();
+    assert_eq!(editor.string().to_string(), source);
+
+    unsafe { editor.insertText_replacementRange(&NSString::from_str(""), NSRange::new(11, 10)) };
+    let height = |location: usize| {
+        let storage = unsafe { editor.textStorage() }.unwrap();
+        let key = unsafe { NSParagraphStyleAttributeName };
+        let style = unsafe { storage.attribute_atIndex_effectiveRange(key, location, std::ptr::null_mut()) };
+        style
+            .unwrap()
+            .downcast::<NSParagraphStyle>()
+            .unwrap()
+            .minimumLineHeight()
+    };
+    assert_eq!(
+        height(11),
+        24.0,
+        "a cleared line keeps its height under the caret"
+    );
+    select(editor, 8);
+    assert_eq!(height(11), 12.0, "it becomes a gap when the caret leaves");
+}
+
+fn edit(window: &NSWindow, editor: &Editor, source: &str) {
+    editor.load(source, Path::new("docs"));
+    editor.setEditable(true);
+    window.makeFirstResponder(Some(editor));
+}
+
+fn check_unusual_text(window: &NSWindow, editor: &Editor) {
+    for source in [
+        "\u{feff}# a\n",
+        "a\0b\u{1}\u{b}\u{c}\u{1b}\u{7f}\n",
+        "- a\r\n\t- b\r\n",
+        "- a\r\t- b\r",
+        "x\u{2028}y\u{2029}z\u{85}w\u{a0}\u{200b}\u{202e}\u{feff}\u{fffc}",
+        "",
+    ] {
+        edit(window, editor, source);
+        assert_eq!(editor.source(), source);
+    }
+
+    edit(window, editor, "");
+    unsafe { editor.insertNewline(None) };
+    assert_eq!(editor.source(), "\n");
+    edit(window, editor, "");
+    unsafe { editor.insertLineBreak(None) };
+    assert_eq!(editor.source(), "\n");
+
+    edit(window, editor, "a\r\n\r\nb\r\n");
+    select(editor, 3);
+    unsafe { editor.insertNewline(None) };
+    assert_eq!(editor.source(), "a\r\n\r\n\r\nb\r\n");
+
+    edit(window, editor, "ab\n\n- [ ] one\n- [ ] two\n");
+    select(editor, 2);
+    let marked = NSString::from_str("にほんご");
+    let nowhere = NSRange::new(NSNotFound as usize, 0);
+    unsafe {
+        editor.setMarkedText_selectedRange_replacementRange(&marked, NSRange::new(4, 0), nowhere);
+    }
+    assert!(editor.hasMarkedText());
+    assert!(editor.toggle_task(18));
+    assert_eq!(editor.source(), "abにほんご\n\n- [ ] one\n- [x] two\n");
+    assert!(!editor.smartInsertDeleteEnabled());
+}
+
+fn check_long_list(window: &NSWindow, editor: &Editor) {
+    edit(window, editor, &"- пункт **a** `b`\n".repeat(5_000));
+    select(editor, 10);
+    let started = Instant::now();
+    for _ in 0..3 {
+        insert(editor, "x");
+    }
+    println!("key press in a list of 5000 items: {:?}", started.elapsed() / 3);
+    let started = Instant::now();
+    for item in 1..=3 {
+        select(editor, 10 + item * 200);
+    }
+    println!("caret move in it: {:?}", started.elapsed() / 3);
+}
+
+fn check_random_edits(window: &NSWindow, editor: &Editor) {
+    let pieces = [
+        "- ",
+        "1. ",
+        "- [ ] ",
+        "> ",
+        "\t",
+        "\n",
+        "\r\n",
+        "\r",
+        "```\n",
+        "**a**",
+        "`b`",
+        "# ",
+        "\0",
+        "👋",
+        "мир",
+        "\u{2029}",
+        "\u{200b}",
+        "![x](assets/earthrise.jpg)",
+        "===",
+        "\n\n",
+    ];
+    let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut below = |limit: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % limit as u64) as usize
+    };
+    for _ in 0..150 {
+        let source: String = (0..=below(10)).map(|_| pieces[below(pieces.len())]).collect();
+        edit(window, editor, &source);
+        for _ in 0..6 {
+            let length = editor.string().length();
+            let place = editor
+                .string()
+                .rangeOfComposedCharacterSequencesForRange(NSRange::new(below(length + 1), 0));
+            select(editor, place.location);
+            match below(4) {
+                0 => unsafe { editor.insertNewline(None) },
+                1 => unsafe { editor.insertLineBreak(None) },
+                2 => unsafe { editor.deleteBackward(None) },
+                _ => insert(editor, pieces[below(pieces.len())]),
+            }
+        }
+        let edited = editor.source();
+        let shown = visible_styles(editor);
+        editor.load(&edited, Path::new("docs"));
+        editor.setEditable(true);
+        assert_eq!(
+            visible_styles(editor),
+            shown,
+            "styles differ from a fresh load of {edited:?}"
+        );
+    }
+}
+
+fn visible_styles(editor: &Editor) -> String {
+    let caret = editor.selectedRange();
+    let window = editor.window().unwrap();
+    window.makeFirstResponder(None);
+    let shown = visible(editor);
+    window.makeFirstResponder(Some(editor));
+    editor.setSelectedRange(caret);
+    shown
+}
+
+fn check_page_stays_still(window: &NSWindow, editor: &Editor) {
+    editor.load(include_str!("../docs/example.md"), Path::new("docs"));
+    editor.setEditable(true);
+    window.makeFirstResponder(Some(editor));
+    select(editor, 5);
+    let manager = editor.textLayoutManager().unwrap();
+    let viewport = manager.textViewportLayoutController();
+    let scroll = editor.enclosingScrollView().unwrap();
+    let clip = scroll.contentView();
+    for step in 1..=14 {
+        clip.scrollToPoint(NSPoint::new(0.0, f64::from(step) * 100.0));
+        scroll.reflectScrolledClipView(&clip);
+        viewport.layoutViewport();
+    }
+    let on_screen = |y: f64| {
+        let top = clip.bounds().origin.y;
+        let fragment = manager
+            .textLayoutFragmentForPosition(NSPoint::new(200.0, top + y))
+            .unwrap();
+        let document = manager.documentRange().location();
+        let start = fragment.rangeInElement().location();
+        let location = manager.offsetFromLocation_toLocation(&document, &start);
+        (location, (fragment.layoutFragmentFrame().origin.y - top).round())
+    };
+    let rows = [0.0, 200.0, 400.0, 600.0];
+    let before = rows.map(on_screen);
+    select(editor, usize::try_from(before[2].0).unwrap() + 1);
+    assert_eq!(
+        rows.map(on_screen),
+        before,
+        "moving the caret must not move the page"
+    );
+}
+
+fn check_image_clicks(window: &NSWindow, editor: &Editor) {
+    let scroll = || {
+        editor
+            .enclosingScrollView()
+            .unwrap()
+            .contentView()
+            .bounds()
+            .origin
+            .y
+    };
+    let source = editor.string();
+    let start = source.rangeOfString(&NSString::from_str("![Earth")).location;
+    editor.scrollRangeToVisible(NSRange::new(start, 1));
+    let manager = editor.textLayoutManager().unwrap();
+    manager.textViewportLayoutController().layoutViewport();
+    let is_image = |y: f64| {
+        let fragment = manager.textLayoutFragmentForPosition(NSPoint::new(200.0, y));
+        fragment.is_some_and(|fragment| fragment.layoutFragmentFrame().size.height > 400.0)
+    };
+    let top = scroll();
+    let row = (0..700).map(|step| top + f64::from(step)).find(|&y| is_image(y));
+    let point = NSPoint::new(300.0, row.expect("the image is on screen") + 100.0);
+
+    let before = editor.selectedRange();
+    click(window, editor, point, 1);
+    assert_eq!(
+        editor.selectedRange(),
+        before,
+        "one click must not move the caret"
+    );
+    assert_eq!(scroll(), top, "one click must not scroll");
+
+    click(window, editor, point, 2);
+    assert_eq!(editor.selectedRange().location, start);
+    assert_eq!(scroll(), top, "opening the source must not scroll");
+    assert!(visible(editor).contains("](assets/earthrise.jpg)"));
+
+    select(editor, source.rangeOfString(&NSString::from_str("Rule")).location);
+    let clip = editor.enclosingScrollView().unwrap().contentView();
+    let image_top = point.y - 100.0;
+    clip.scrollToPoint(NSPoint::new(0.0, image_top + 130.0));
+    manager.textViewportLayoutController().layoutViewport();
+    click(window, editor, NSPoint::new(300.0, scroll() + 100.0), 2);
+    assert_eq!(editor.selectedRange().location, start);
+    let caret = NSRange::new(start, 0);
+    let on_screen = unsafe { editor.firstRectForCharacterRange_actualRange(caret, std::ptr::null_mut()) };
+    let in_window = window.convertRectFromScreen(on_screen);
+    let row = editor.convertPoint_fromView(in_window.origin, None).y - scroll();
+    assert!(
+        (24.0..=60.0).contains(&row),
+        "the source must be on screen, it is at {row}"
+    );
+}
+
+fn click(window: &NSWindow, editor: &Editor, point: NSPoint, clicks: isize) {
+    editor.mouseDown(&mouse(window, editor, NSEventType::LeftMouseDown, point, clicks));
+}
+
+fn mouse(
+    window: &NSWindow,
+    editor: &Editor,
+    kind: NSEventType,
+    point: NSPoint,
+    clicks: isize,
+) -> Retained<NSEvent> {
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        editor.convertPoint_toView(point, None),
+        NSEventModifierFlags::empty(),
+        0.0,
+        window.windowNumber(),
+        None,
+        0,
+        clicks,
+        1.0,
+    )
+    .unwrap()
 }
 
 fn open(mtm: MainThreadMarker, source: &str) -> (Retained<NSWindow>, Retained<Editor>) {
@@ -63,7 +404,7 @@ fn open(mtm: MainThreadMarker, source: &str) -> (Retained<NSWindow>, Retained<Ed
     unsafe { window.setReleasedWhenClosed(false) };
     let editor = Editor::new(mtm, frame);
     window.setContentView(Some(&editor.in_scroll_view(mtm, frame)));
-    editor.load(source);
+    editor.load(source, Path::new("docs"));
     (window, editor)
 }
 

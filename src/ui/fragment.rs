@@ -1,0 +1,386 @@
+use std::{ops::Range, rc::Rc};
+
+use objc2::{
+    AnyThread, DefinedClass, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, NSObject},
+};
+use objc2_app_kit::{
+    NSBezierPath, NSColor, NSCompositingOperation, NSFont, NSFontAttributeName, NSFontWeightRegular,
+    NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSLineCapStyle, NSLineJoinStyle,
+    NSStringDrawing, NSTextLayoutFragment, NSTextLineFragment, NSTextParagraph, NSTextStorage,
+};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGContext;
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSRange, NSString, ns_string,
+};
+
+use super::{images::Picture, theme};
+use crate::core::{
+    lines::{LineKind, MarkerKind, Nesting},
+    specials,
+    style::Look,
+};
+
+pub struct Details {
+    pub look: Look,
+    pub column: f64,
+    pub image: Option<(Rc<Picture>, CGSize)>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "MDVDecoration"]
+    #[ivars = Details]
+    pub struct Decoration;
+);
+
+impl Decoration {
+    pub fn new(details: Details) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(details);
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub fn details(&self) -> &Details {
+        self.ivars()
+    }
+}
+
+pub fn decoration_key() -> &'static NSString {
+    ns_string!("MDVDecoration")
+}
+
+pub fn special_key() -> &'static NSString {
+    ns_string!("MDVSpecial")
+}
+
+pub fn inline_code_key() -> &'static NSString {
+    ns_string!("MDVInlineCode")
+}
+
+define_class!(
+    #[unsafe(super(NSTextLayoutFragment))]
+    #[name = "MDVFragment"]
+    pub struct Fragment;
+
+    impl Fragment {
+        #[unsafe(method(renderingSurfaceBounds))]
+        fn rendering_surface_bounds(&self) -> CGRect {
+            let bounds: CGRect = unsafe { msg_send![super(self), renderingSurfaceBounds] };
+            let frame = self.layoutFragmentFrame();
+            let Some(decoration) = self.decoration() else {
+                return bounds;
+            };
+            let width = theme::GUTTER * 2.0 + decoration.details().column;
+            let left = bounds.origin.x.min(-frame.origin.x);
+            let top = bounds.origin.y.min(0.0);
+            let right = (bounds.origin.x + bounds.size.width).max(width - frame.origin.x);
+            let bottom = (bounds.origin.y + bounds.size.height).max(frame.size.height);
+            rect(left, top, right - left, bottom - top)
+        }
+
+        #[unsafe(method(drawAtPoint:inContext:))]
+        fn draw(&self, point: CGPoint, context: &CGContext) {
+            if let Some(decoration) = self.decoration() {
+                NSGraphicsContext::saveGraphicsState_class();
+                let graphics = NSGraphicsContext::graphicsContextWithCGContext_flipped(context, true);
+                NSGraphicsContext::setCurrentContext(Some(&graphics));
+                self.decorate(decoration.details(), point);
+                NSGraphicsContext::restoreGraphicsState_class();
+            }
+            let _: () = unsafe { msg_send![super(self), drawAtPoint: point, inContext: context] };
+        }
+    }
+);
+
+impl Fragment {
+    pub fn lines(&self) -> Option<Retained<NSArray<NSTextLineFragment>>> {
+        let lines: Option<Retained<NSArray<NSTextLineFragment>>> =
+            unsafe { msg_send![self, textLineFragments] };
+        lines.filter(|lines| !lines.is_empty())
+    }
+
+    fn text(&self) -> Option<Retained<NSAttributedString>> {
+        let paragraph = self.textElement()?.downcast::<NSTextParagraph>().ok()?;
+        Some(paragraph.attributedString())
+    }
+
+    pub fn decoration(&self) -> Option<Retained<Decoration>> {
+        let text = self.text().filter(|text| text.length() > 0)?;
+        let value =
+            unsafe { text.attribute_atIndex_effectiveRange(decoration_key(), 0, std::ptr::null_mut()) };
+        value?.downcast().ok()
+    }
+
+    fn decorate(&self, details: &Details, point: CGPoint) {
+        let frame = self.layoutFragmentFrame();
+        let Some(lines) = self.lines() else {
+            return;
+        };
+        let (Some(first), Some(last)) = (lines.firstObject(), lines.lastObject()) else {
+            return;
+        };
+        let look = &details.look;
+        let column = point.x - frame.origin.x + theme::GUTTER;
+        let left = column + theme::indent(&look.nesting);
+        let right = column + details.column;
+        let baseline = first.typographicBounds().origin.y + first.glyphOrigin().y;
+        let first = first.typographicBounds();
+        let last = last.typographicBounds();
+        let mut top = point.y + first.origin.y;
+        let mut bottom = point.y + last.origin.y + last.size.height;
+        let middle = point.y + baseline - theme::text_middle(&look.kind);
+        if look.kind == LineKind::Code && look.first {
+            top -= theme::INDENTED_CARD_PADDING;
+        }
+        if look.kind == LineKind::Code && look.last {
+            bottom += theme::INDENTED_CARD_PADDING;
+        }
+
+        draw_quote_bars(look, column, point.y, frame.size.height);
+        match look.kind {
+            LineKind::Code | LineKind::Fence => draw_card(look, rect(left, top, right - left, bottom - top)),
+            LineKind::Rule if !look.revealed => {
+                NSColor::separatorColor().setFill();
+                NSBezierPath::fillRect(rect(left, middle.floor(), right - left, 1.0));
+            }
+            _ => {}
+        }
+        if let Some((picture, size)) = &details.image {
+            let y = if look.revealed {
+                bottom + theme::IMAGE_GAP
+            } else {
+                top
+            };
+            let bounds = CGRect::new(CGPoint::new(left, y), *size);
+            if let Some(image) = picture.image() {
+                draw_image(&image, bounds);
+            } else {
+                NSColor::quaternarySystemFillColor().setFill();
+                rounded(bounds, theme::IMAGE_RADIUS).fill();
+            }
+        }
+        match look.marker {
+            Some(MarkerKind::Bullet) => {
+                let size = theme::BULLET_SIZE;
+                let bounds = rect(left - theme::BULLET_OFFSET, middle - size / 2.0, size, size);
+                NSColor::secondaryLabelColor().setFill();
+                rounded(bounds, size / 2.0).fill();
+            }
+            Some(MarkerKind::Task(checked)) => draw_checkbox(left, middle, checked),
+            _ => {}
+        }
+        self.draw_inline_code(point, theme::text_middle(&look.kind));
+        self.draw_specials(point, theme::text_middle(&look.kind));
+    }
+
+    fn for_each_run(
+        &self,
+        key: &NSString,
+        mut draw: impl FnMut(&AnyObject, &NSTextLineFragment, Range<usize>),
+    ) {
+        let (Some(text), Some(lines)) = (self.text(), self.lines()) else {
+            return;
+        };
+        let mut position = 0;
+        while position < text.length() {
+            let mut run = NSRange::new(0, 0);
+            let rest = NSRange::new(position, text.length() - position);
+            let value = unsafe {
+                text.attribute_atIndex_longestEffectiveRange_inRange(key, position, &mut run, rest)
+            };
+            position = run.end().max(position + 1);
+            let Some(value) = value else {
+                continue;
+            };
+            for line in &lines {
+                let range = line.characterRange();
+                let start = run.location.max(range.location);
+                let end = run.end().min(range.end());
+                if start < end {
+                    draw(&value, &line, start..end);
+                }
+            }
+        }
+    }
+
+    fn draw_inline_code(&self, point: CGPoint, middle: f64) {
+        NSColor::quaternarySystemFillColor().setFill();
+        self.for_each_run(inline_code_key(), |_, line, range| {
+            let from = line.locationForCharacterAtIndex(range.start as isize).x;
+            let to = line.locationForCharacterAtIndex(range.end as isize).x;
+            let padding = theme::INLINE_CODE_PADDING;
+            let height = theme::INLINE_CODE_HEIGHT;
+            let x = point.x + line.typographicBounds().origin.x + from - padding;
+            let y = baseline(line, point) - middle - height / 2.0;
+            let bounds = rect(x, y, to - from + padding * 2.0, height);
+            rounded(bounds, theme::INLINE_CODE_RADIUS).fill();
+        });
+    }
+
+    fn draw_specials(&self, point: CGPoint, middle: f64) {
+        self.for_each_run(special_key(), |label, line, range| {
+            let Some(label) = label.downcast_ref::<NSString>() else {
+                return;
+            };
+            let attributes = special_attributes();
+            let size = unsafe { label.sizeWithAttributes(Some(&attributes)) };
+            let is_pair = label.length() > BASIC_LABEL_LEN;
+            let units = if is_pair { 2 } else { 1 };
+            let start = line.locationForCharacterAtIndex(range.start as isize).x;
+            let end = line.locationForCharacterAtIndex(range.end as isize).x;
+            let count = range.len() / units;
+            for index in 0..count {
+                let from = start + (end - start) * index as f64 / count as f64;
+                let height = theme::SPECIAL_HEIGHT;
+                let x = point.x + line.typographicBounds().origin.x + from + theme::SPECIAL_MARGIN;
+                let y = baseline(line, point) - middle - height / 2.0;
+                NSColor::quaternarySystemFillColor().setFill();
+                let width = size.width + theme::SPECIAL_PADDING * 2.0;
+                rounded(rect(x, y, width, height), theme::INLINE_CODE_RADIUS).fill();
+                let text = CGPoint::new(x + theme::SPECIAL_PADDING, y + (height - size.height) / 2.0);
+                unsafe { label.drawAtPoint_withAttributes(text, Some(&attributes)) };
+            }
+        });
+    }
+}
+
+const BASIC_LABEL_LEN: usize = 9;
+const PLACEHOLDER: &str = "\u{A0}";
+
+pub fn with_visible_specials(storage: &NSTextStorage, range: NSRange) -> Option<Retained<NSTextParagraph>> {
+    if range.length == 0 || range.end() > storage.length() {
+        return None;
+    }
+    let decoration = unsafe {
+        storage.attribute_atIndex_effectiveRange(decoration_key(), range.location, std::ptr::null_mut())
+    };
+    let decoration = decoration?.downcast::<Decoration>().ok()?;
+    if !decoration.details().look.has_specials {
+        return None;
+    }
+    let text =
+        NSMutableAttributedString::from_attributed_nsstring(&storage.attributedSubstringFromRange(range));
+    let mut position = 0;
+    while position < text.length() {
+        let mut run = NSRange::new(0, 0);
+        let special = unsafe { text.attribute_atIndex_effectiveRange(special_key(), position, &mut run) };
+        if special.is_some() {
+            let blank = NSString::from_str(&PLACEHOLDER.repeat(run.length));
+            text.replaceCharactersInRange_withString(run, &blank);
+        }
+        position = run.end().max(position + 1);
+    }
+    let paragraph = NSTextParagraph::initWithAttributedString(NSTextParagraph::alloc(), Some(&text));
+    Some(paragraph)
+}
+
+fn special_attributes() -> Retained<NSDictionary<NSString, AnyObject>> {
+    let font = NSFont::monospacedSystemFontOfSize_weight(theme::SPECIAL_SIZE, unsafe { NSFontWeightRegular });
+    let color = NSColor::secondaryLabelColor();
+    let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+    let values: [&AnyObject; 2] = [font.as_ref(), color.as_ref()];
+    NSDictionary::from_slices(&keys, &values)
+}
+
+pub fn special_label(ch: char) -> Retained<NSString> {
+    NSString::from_str(&format!("⚠\u{FE0E} {}", specials::label(ch)))
+}
+
+pub fn special_width(label: &NSString) -> f64 {
+    let size = unsafe { label.sizeWithAttributes(Some(&special_attributes())) };
+    size.width + (theme::SPECIAL_PADDING + theme::SPECIAL_MARGIN) * 2.0
+}
+
+fn baseline(line: &NSTextLineFragment, point: CGPoint) -> f64 {
+    point.y + line.typographicBounds().origin.y + line.glyphOrigin().y
+}
+
+fn draw_quote_bars(look: &Look, column: f64, top: f64, height: f64) {
+    NSColor::tertiaryLabelColor().setFill();
+    for (index, nesting) in look.nesting.iter().enumerate() {
+        if *nesting != Nesting::Quote {
+            continue;
+        }
+        let x = column + theme::indent(&look.nesting[..index]);
+        let radius = theme::QUOTE_BAR / 2.0;
+        let mut start = top;
+        let mut end = top + height;
+        NSGraphicsContext::saveGraphicsState_class();
+        NSBezierPath::clipRect(rect(x, top, theme::QUOTE_BAR, height));
+        if index < look.joined_above {
+            start -= theme::QUOTE_BAR;
+        } else {
+            start += theme::QUOTE_BAR_INSET;
+        }
+        if index < look.joined_below {
+            end += theme::QUOTE_BAR;
+        }
+        rounded(rect(x, start, theme::QUOTE_BAR, end - start), radius).fill();
+        NSGraphicsContext::restoreGraphicsState_class();
+    }
+}
+
+fn draw_card(look: &Look, bounds: CGRect) {
+    let radius = theme::CARD_RADIUS;
+    let mut shape = bounds;
+    if !look.first {
+        shape.origin.y -= radius;
+        shape.size.height += radius;
+    }
+    if !look.last {
+        shape.size.height += radius;
+    }
+    NSGraphicsContext::saveGraphicsState_class();
+    NSBezierPath::clipRect(bounds);
+    NSColor::quaternarySystemFillColor().setFill();
+    rounded(shape, radius).fill();
+    NSGraphicsContext::restoreGraphicsState_class();
+}
+
+fn draw_image(image: &NSImage, bounds: CGRect) {
+    NSGraphicsContext::saveGraphicsState_class();
+    rounded(bounds, theme::IMAGE_RADIUS).addClip();
+    unsafe {
+        image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
+            bounds,
+            CGRect::ZERO,
+            NSCompositingOperation::SourceOver,
+            1.0,
+            true,
+            None,
+        )
+    };
+    NSGraphicsContext::restoreGraphicsState_class();
+}
+
+fn draw_checkbox(left: f64, middle: f64, checked: bool) {
+    let size = theme::CHECKBOX_SIZE;
+    let x = left - theme::CHECKBOX_OFFSET;
+    let y = middle - size / 2.0;
+    if !checked {
+        NSColor::tertiaryLabelColor().setStroke();
+        rounded(rect(x + 0.5, y + 0.5, size - 1.0, size - 1.0), 3.5).stroke();
+        return;
+    }
+    NSColor::controlAccentColor().setFill();
+    rounded(rect(x, y, size, size), 4.0).fill();
+    let check = NSBezierPath::bezierPath();
+    check.moveToPoint(CGPoint::new(x + 3.5, y + 7.5));
+    check.lineToPoint(CGPoint::new(x + 6.0, y + 10.0));
+    check.lineToPoint(CGPoint::new(x + 10.5, y + 4.5));
+    check.setLineWidth(1.5);
+    check.setLineCapStyle(NSLineCapStyle::Round);
+    check.setLineJoinStyle(NSLineJoinStyle::Round);
+    NSColor::whiteColor().setStroke();
+    check.stroke();
+}
+
+fn rounded(bounds: CGRect, radius: f64) -> Retained<NSBezierPath> {
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, radius, radius)
+}
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> CGRect {
+    CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
+}

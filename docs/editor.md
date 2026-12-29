@@ -8,20 +8,52 @@ Styling must never change characters. That would put formatting into the undo hi
 
 If near-zero fonts cause visual glitches, the alternative is to substitute displayed paragraphs through the `NSTextContentStorage` delegate.
 
+## Drawing
+
+- Bullets, checkboxes, quote bars, cards and images are drawn by a custom `NSTextLayoutFragment`. Each source line carries its description in a text attribute, so drawing needs no lookup into the parsed document.
+- Backgrounds must be translucent: the selection is painted under the text and would disappear behind an opaque fill.
+- Do not center text with `NSBaselineOffsetAttributeName`: together with a fixed line height, it makes lines shorter. Place decorations relative to the baseline instead.
+- Blank source lines are real lines in the text view. They are 12 pt high and serve as the paragraph spacing.
+
+## Caret
+
+- AppKit draws the caret in its own `NSTextInsertionIndicator` subview and stretches it to the line height. `drawInsertionPoint` is not called on TextKit 2, and there is no public height setting.
+- The editor corrects the frame after `updateInsertionPointStateAndRestartTimer` and `layout`. It keeps the position AppKit chose, because only AppKit knows which side of a soft wrap the caret is on. The correction must give the same result when repeated. Check it on every new macOS version.
+- The empty line at the end of a file takes its height from the typing attributes, not from the text.
+- Reading mode is a non-editable text view. A first responder check is not enough: the scroll view passes focus to the editor when the window opens.
+
 ## Restyling
 
-- Restyle only the edited block and the blocks the caret entered or left. Restyling the whole document makes typing slow in large files.
+- Restyle only the lines whose look changed. A whole list is one block, so restyling by block makes typing slow in long lists.
 - An edit can change the blocks after it: an opening code fence affects everything up to its closing fence. Compare the parsed blocks, not just the edited line.
 - Do not restyle while the text view has marked text. It breaks input method composition.
 
 - Undo changes the text without sending `textDidChange`, and selection callbacks can arrive before it. The text storage delegate marks parsed blocks as stale; refresh them before using their ranges, or styling runs out of bounds.
 
+- Loading a text must clear the undo history. Otherwise undo applies edits of the previous document to the new one.
+
+- Restyling text above the screen moves the page: TextKit 2 replaces exact heights of invisible text with estimates. This happens when the caret leaves a heading that is scrolled away. Remember the line at the top edge before restyling, then scroll so that it stays in place and lay out the viewport again. Scroll offsets themselves may change; what matters is the position on screen.
+
 ## TextKit 2
 
 - The text view must stay on TextKit 2, which lays out only the visible part of the document.
 - Accessing `layoutManager` on the text view silently switches it to TextKit 1. Use `textLayoutManager`; if it is nil, the switch has happened.
+- `textLineFragments` can be nil before layout, although the bindings declare it as always present. Read it through `Fragment::lines`, or the app crashes.
 - `NSTextTable` also forces TextKit 1. Draw tables in a custom `NSTextLayoutFragment`.
 
 ## Offsets
 
-The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for any non-ASCII text. Convert only in the offsets module, and test it with Cyrillic and emoji.
+The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for any non-ASCII text. Convert only in the offsets module, and test it with Cyrillic and emoji. Never slice a Rust string with an AppKit offset.
+
+- Read text through `Editor::text`. The standard conversion returns an empty string for the whole document if it contains one broken surrogate.
+- Lines end with `\n`, `\r\n`, `\r` or U+2029, because AppKit starts a paragraph after each of them.
+- For lists indented with tabs, `pulldown-cmark` reports an item from the end of the previous line. Skip to the marker first.
+- Nesting deeper than 64 levels is ignored. Without a limit, a small hostile file freezes the app.
+
+## Hidden characters
+
+AppKit gives control and zero-width characters no width, even with kerning. The `NSTextContentStorage` delegate replaces them with no-break spaces of the same length for display only. The stored text stays as it is.
+
+## Images
+
+Read the size from the file header and decode a thumbnail at the size on screen when the image is drawn. `NSImage` decodes the full picture: a 1 MB file can take 1 GB of memory. Decoded images share a 64 MB cache.

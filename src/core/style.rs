@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use super::markdown::{Block, Span, SpanKind};
+use super::{
+    lines::{Gap, Line, LineKind, MarkerKind, Nesting},
+    markdown::{Block, Span, SpanKind},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Visibility {
@@ -11,21 +14,79 @@ pub enum Visibility {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Face {
+    #[default]
+    Body,
+    Heading(u8),
+    Code,
+    Fence,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Style {
-    pub heading: u8,
-    pub hanging_hashes: u8,
+    pub face: Face,
     pub bold: bool,
     pub italic: bool,
     pub strikethrough: bool,
     pub link: bool,
-    pub code: bool,
-    pub code_block: bool,
+    pub inline_code: bool,
+    pub code_edge: bool,
+    pub special: Option<char>,
     pub visibility: Visibility,
 }
 
-pub type Run = (Range<usize>, Style);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub kind: LineKind,
+    pub nesting: Vec<Nesting>,
+    pub joined_above: usize,
+    pub joined_below: usize,
+    pub marker: Option<MarkerKind>,
+    pub hanging: String,
+    pub revealed: bool,
+    pub gap: Gap,
+    pub first: bool,
+    pub last: bool,
+    pub tabs_before: usize,
+    pub tabs_after: usize,
+    pub has_specials: bool,
+}
 
-pub fn runs(block: &Block, selection: Option<&Range<usize>>) -> Vec<Run> {
+impl Look {
+    pub fn face(&self) -> Face {
+        match self.kind {
+            LineKind::Heading(level) => Face::Heading(level),
+            LineKind::Code | LineKind::Table => Face::Code,
+            LineKind::Fence | LineKind::Underline => Face::Fence,
+            _ => Face::Body,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StyledLine {
+    pub start: usize,
+    pub len: usize,
+    pub fingerprint: u64,
+    pub look: Look,
+    pub runs: Vec<(Range<usize>, Style)>,
+}
+
+impl StyledLine {
+    pub fn looks_like(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self.fingerprint == other.fingerprint
+            && self.look == other.look
+            && self.runs == other.runs
+    }
+}
+
+pub fn style(
+    block: &Block,
+    caret: Option<usize>,
+    edited: bool,
+    can_show_image: &dyn Fn(&str) -> bool,
+) -> Vec<StyledLine> {
     let mut edges = vec![0, block.len];
     for span in &block.spans {
         edges.extend([
@@ -34,60 +95,189 @@ pub fn runs(block: &Block, selection: Option<&Range<usize>>) -> Vec<Run> {
             span.content.end,
             span.range.end,
         ]);
-        if matches!(span.kind, SpanKind::Heading(_)) && span.content.start > span.range.start {
+        if span.content.start > span.range.start {
             edges.extend([span.range.start + 1, span.content.start - 1]);
+        }
+        if span.range.end > span.content.end {
+            edges.push(span.content.end + 1);
+        }
+    }
+    for line in &block.lines {
+        edges.extend([
+            line.range.start,
+            line.range.start + leading_blanks(line),
+            line.prefix.end,
+        ]);
+        edges.extend(line.marker.map(|marker| marker.start));
+        for (range, _) in &line.specials {
+            edges.extend([line.range.start + range.start, line.range.start + range.end]);
         }
     }
     edges.sort_unstable();
     edges.dedup();
 
-    let mut runs: Vec<Run> = Vec::new();
+    let mut styled = Vec::with_capacity(block.lines.len());
+    for line in &block.lines {
+        let mut look = look(line, caret, can_show_image);
+        look.revealed &= edited || look.kind != LineKind::Blank;
+        styled.push(StyledLine {
+            start: line.range.start,
+            len: line.range.len(),
+            fingerprint: line.fingerprint,
+            look,
+            runs: Vec::new(),
+        });
+    }
+
     let mut upcoming = block.spans.iter().peekable();
     let mut active: Vec<&Span> = Vec::new();
+    let mut line_index = 0;
     for pair in edges.windows(2) {
         let segment = pair[0]..pair[1];
+        while block.lines[line_index].range.end <= segment.start {
+            line_index += 1;
+        }
         while let Some(span) = upcoming.next_if(|span| span.range.start <= segment.start) {
             active.push(span);
         }
         active.retain(|span| span.range.end > segment.start);
-        let mut style = Style::default();
+
+        let line = &block.lines[line_index];
+        let mut style = line_style(line, &styled[line_index].look);
         for span in &active {
-            apply(&mut style, span, &segment, is_revealed(span, selection));
+            apply(&mut style, span, &segment, caret);
         }
-        match runs.last_mut() {
-            Some((range, last)) if *last == style => range.end = segment.end,
-            _ => runs.push((segment, style)),
+        if segment.end <= line.prefix.end {
+            style = prefix_style(line, &segment, caret);
+        }
+        let offset = segment.start - line.range.start;
+        let is_covered =
+            matches!(styled[line_index].look.kind, LineKind::Image(_)) && !styled[line_index].look.revealed;
+        if !is_covered
+            && let Ok(index) = line
+                .specials
+                .binary_search_by_key(&offset, |(range, _)| range.start)
+        {
+            style = Style {
+                special: Some(line.specials[index].1),
+                visibility: Visibility::Hidden,
+                ..Style::default()
+            };
+        }
+        let line = &mut styled[line_index];
+        let segment = segment.start - line.start..segment.end - line.start;
+        match line.runs.last_mut() {
+            Some((range, last)) if *last == style && !style.code_edge => range.end = segment.end,
+            _ => line.runs.push((segment, style)),
         }
     }
-    runs
+    styled
 }
 
-fn is_revealed(span: &Span, selection: Option<&Range<usize>>) -> bool {
-    selection.is_some_and(|s| s.start <= span.range.end && s.end >= span.range.start)
-}
-
-fn apply(style: &mut Style, span: &Span, segment: &Range<usize>, revealed: bool) {
-    let in_content = span.content.start <= segment.start && segment.end <= span.content.end;
-    let mut keep = revealed;
-    match span.kind {
-        SpanKind::Heading(level) => {
-            style.heading = level;
-            let prefix = span.content.start - span.range.start;
-            if prefix > 0 {
-                let first = segment.start == span.range.start;
-                let gap = segment.end == span.content.start;
-                keep |= first || gap;
-                if span.range.start == 0 {
-                    style.hanging_hashes = if revealed { level } else { 1 };
-                }
-            }
+fn look(line: &Line, caret: Option<usize>, can_show_image: &dyn Fn(&str) -> bool) -> Look {
+    let kind = match &line.kind {
+        LineKind::Image(path) if !can_show_image(path) => LineKind::Text,
+        kind => kind.clone(),
+    };
+    let revealed = touches(&line.reveal, caret);
+    let prefix_revealed = in_prefix(line, caret);
+    let hanging = match (&line.marker, &kind) {
+        _ if prefix_revealed => line.prefix_text[leading_blanks(line)..].replace('\t', " "),
+        (Some(marker), _) if marker.kind == MarkerKind::Number => {
+            line.prefix_text[marker.lead..].replace('\t', " ")
         }
-        SpanKind::CodeBlock => style.code_block = true,
+        (None, LineKind::Heading(_)) if line.nesting.is_empty() && line.hashes > 0 => {
+            format!("{} ", "#".repeat(if revealed { line.hashes } else { 1 }))
+        }
+        _ => String::new(),
+    };
+    let hidden = match line.marker {
+        _ if prefix_revealed => leading_blanks(line),
+        Some(marker) if marker.kind == MarkerKind::Number => marker.lead,
+        _ => line.prefix_text.len(),
+    };
+    let tabs = |text: &str| text.matches('\t').count();
+    Look {
+        kind,
+        tabs_before: tabs(&line.prefix_text[..hidden]),
+        tabs_after: tabs(&line.prefix_text[hidden..]),
+        has_specials: !line.specials.is_empty(),
+        nesting: line.nesting.clone(),
+        joined_above: line.joined_above,
+        joined_below: line.joined_below,
+        marker: line.marker.map(|marker| marker.kind).filter(|_| !prefix_revealed),
+        hanging,
+        revealed,
+        gap: line.gap,
+        first: line.first,
+        last: line.last,
+    }
+}
+
+fn leading_blanks(line: &Line) -> usize {
+    let text = line.prefix_text.trim_start_matches([' ', '\t']);
+    line.prefix_text.len() - text.len()
+}
+
+fn touches(range: &Range<usize>, caret: Option<usize>) -> bool {
+    caret.is_some_and(|caret| range.start <= caret && caret <= range.end)
+}
+
+fn in_prefix(line: &Line, caret: Option<usize>) -> bool {
+    line.marker
+        .is_some_and(|marker| marker.kind != MarkerKind::Number)
+        | line.nesting.contains(&Nesting::Quote)
+        && caret.is_some_and(|caret| line.prefix.contains(&caret))
+}
+
+fn line_style(line: &Line, look: &Look) -> Style {
+    let is_syntax = matches!(line.kind, LineKind::Fence | LineKind::Rule | LineKind::Underline)
+        || matches!(look.kind, LineKind::Image(_));
+    let visibility = match (is_syntax, look.revealed) {
+        (false, _) => Visibility::Normal,
+        (true, true) => Visibility::Pale,
+        (true, false) => Visibility::Hidden,
+    };
+    Style {
+        face: look.face(),
+        visibility,
+        ..Style::default()
+    }
+}
+
+fn prefix_style(line: &Line, segment: &Range<usize>, caret: Option<usize>) -> Style {
+    let numbered = line
+        .marker
+        .is_some_and(|marker| marker.kind == MarkerKind::Number && segment.start >= marker.start);
+    let visibility = if in_prefix(line, caret) && segment.start >= line.range.start + leading_blanks(line) {
+        Visibility::Pale
+    } else if numbered {
+        Visibility::Normal
+    } else {
+        Visibility::Hidden
+    };
+    Style {
+        visibility,
+        ..Style::default()
+    }
+}
+
+fn apply(style: &mut Style, span: &Span, segment: &Range<usize>, caret: Option<usize>) {
+    let in_content = span.content.start <= segment.start && segment.end <= span.content.end;
+    let mut keep = touches(&span.range, caret);
+    match span.kind {
+        SpanKind::Heading(_) => {
+            keep |= segment.start == span.range.start || segment.end == span.content.start;
+        }
         SpanKind::Strong => style.bold = true,
         SpanKind::Emphasis => style.italic = true,
         SpanKind::Strikethrough => style.strikethrough |= in_content,
-        SpanKind::Code => style.code = true,
+        SpanKind::Code => {
+            style.inline_code = true;
+            style.code_edge = segment.end == span.content.start || segment.start == span.content.end;
+        }
         SpanKind::Link => style.link |= in_content,
+        SpanKind::Image => style.italic = true,
     }
     if !in_content && style.visibility != Visibility::Hidden {
         style.visibility = if keep {
@@ -105,12 +295,36 @@ mod tests {
 
     fn visible(source: &str, caret: Option<usize>) -> String {
         let units: Vec<u16> = source.encode_utf16().collect();
-        let selection = caret.map(|caret| caret..caret);
-        let block = &parse(source)[0];
-        runs(block, selection.as_ref())
-            .into_iter()
-            .filter(|(_, style)| style.visibility != Visibility::Hidden)
-            .map(|(range, _)| String::from_utf16(&units[range]).unwrap())
+        parse(source)
+            .iter()
+            .flat_map(|block| {
+                let local = caret
+                    .and_then(|caret| caret.checked_sub(block.start))
+                    .filter(|&caret| caret <= block.len);
+                style(block, local, false, &|_| true)
+                    .into_iter()
+                    .flat_map(|line| {
+                        let shift =
+                            move |range: Range<usize>| line.start + range.start..line.start + range.end;
+                        line.runs
+                            .into_iter()
+                            .map(move |(range, style)| (shift(range), style))
+                    })
+                    .filter(|(_, style)| style.visibility != Visibility::Hidden)
+                    .map(|(range, _)| {
+                        String::from_utf16(&units[block.start + range.start..block.start + range.end])
+                            .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn looks(source: &str) -> Vec<Look> {
+        parse(source)
+            .iter()
+            .flat_map(|block| style(block, None, false, &|_| true))
+            .map(|line| line.look)
             .collect()
     }
 
@@ -136,13 +350,73 @@ mod tests {
     fn hides_fences_and_keeps_code() {
         assert_eq!(visible("```rust\na\n```", None), "a\n");
         assert_eq!(visible("```rust\na\n```", Some(9)), "```rust\na\n```");
+        assert_eq!(visible("    a\n      b", None), "a\n  b");
     }
 
     #[test]
     fn combines_nested_styles() {
-        let block = &parse("***a***")[0];
-        let content = runs(block, None).into_iter().find(|(range, _)| range.start == 3);
+        let lines = style(&parse("***a***")[0], None, false, &|_| true);
+        let content = lines[0].runs.iter().find(|(range, _)| range.start == 3);
         let style = content.unwrap().1;
         assert!(style.bold && style.italic);
+    }
+
+    #[test]
+    fn replaces_list_markers_and_keeps_numbers() {
+        assert_eq!(visible("- a\n  - b\n- [x] c", None), "a\nb\nc");
+        assert_eq!(visible("- a\n- b", Some(4)), "a\n- b");
+        assert_eq!(visible("1. a\n2. b", None), "1. a\n2. b");
+        let looks = looks("- a\n  - b\n- [x] c");
+        assert_eq!(looks[1].nesting, [Nesting::Item, Nesting::Item]);
+        assert_eq!(looks[1].gap, Gap::Item);
+        assert_eq!(looks[2].marker, Some(MarkerKind::Task(true)));
+    }
+
+    #[test]
+    fn hides_quote_markers_on_every_line() {
+        assert_eq!(visible("> a\n> b\n>> c", None), "a\nb\nc");
+        assert_eq!(looks("> a\n>\n> b")[1].nesting, [Nesting::Quote]);
+    }
+
+    #[test]
+    fn shows_alt_text_when_the_image_is_missing() {
+        let block = &parse("![alt](a.png)")[0];
+        assert_eq!(
+            style(block, None, false, &|_| true)[0].look.kind,
+            LineKind::Image("a.png".into())
+        );
+        assert_eq!(style(block, None, false, &|_| false)[0].look.kind, LineKind::Text);
+    }
+
+    #[test]
+    fn keeps_text_of_lists_indented_with_tabs() {
+        assert_eq!(visible("- item\n\t- nested\n", None), "item\nnested\n");
+        assert_eq!(visible("- a\r\n\t- b\r\n", None), "a\r\nb\r\n");
+        assert_eq!(visible("1. один\n\t- два", None), "1. один\nдва");
+        assert_eq!(visible("- a\r- b\r", None), "a\rb\r");
+    }
+
+    #[test]
+    fn hides_only_the_indent_of_code() {
+        assert_eq!(visible("\tif x:\n\t\ty", None), "if x:\n\ty");
+        assert_eq!(visible("1. ```\n   a\n     b\n   ```", None), "1. a\n  b\n");
+        assert_eq!(visible("10. x\n\n    ```\n    a\n    ```", None), "10. x\n\na\n");
+    }
+
+    #[test]
+    fn underlined_heading_has_no_hash() {
+        let looks = looks("Title\n===\n\ntext");
+        assert_eq!(looks[0].hanging, "");
+        assert_eq!(looks[1].kind, LineKind::Underline);
+        assert_eq!(visible("Title\n===", None), "Title");
+    }
+
+    #[test]
+    fn image_with_a_two_line_description_is_drawn_as_text() {
+        assert!(
+            looks("![alt\ntext](a.png)")
+                .iter()
+                .all(|look| look.kind == LineKind::Text)
+        );
     }
 }

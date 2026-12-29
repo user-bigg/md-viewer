@@ -50,7 +50,7 @@ pub fn run(path: &Path, source: &str) {
 
     let editor = Editor::new(mtm, frame);
     let scroll = editor.in_scroll_view(mtm, frame);
-    editor.load(source);
+    editor.load(source, path.parent().unwrap_or(Path::new("")));
     window.setContentView(Some(&scroll));
     window.center();
     window.makeKeyAndOrderFront(None);

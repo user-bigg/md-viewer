@@ -15,7 +15,7 @@ AppKit through `objc2`, with `NSTextView` as the editor. The system provides inp
 2. `core` parses the source into blocks and style ranges.
 3. `ui` turns the ranges into text attributes for the affected blocks.
 
-The source is the only copy of the text. Saving writes it as is, so opening and saving a file never changes a byte.
+The source is the only copy of the text. Saving writes it as is, so opening and saving a file never changes a byte. AppKit drops a leading byte order mark, so the editor remembers it and `Editor::source` puts it back.
 
 ## Threads
 

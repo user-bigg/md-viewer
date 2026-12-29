@@ -1,0 +1,218 @@
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::NSImage;
+use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CFURL};
+use objc2_core_graphics::CGImage;
+use objc2_foundation::{NSDictionary, NSNumber, NSSize, NSString};
+use objc2_image_io::{
+    CGImageSource, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+    kCGImageSourceShouldCache, kCGImageSourceShouldCacheImmediately, kCGImageSourceThumbnailMaxPixelSize,
+};
+
+use super::theme;
+use crate::core::volumes;
+
+const CACHE_BYTES: usize = 64 << 20;
+const VECTOR_FILE_BYTES: u64 = 5 << 20;
+const RETINA_SCALE: f64 = 2.0;
+
+#[derive(Default)]
+pub struct Images {
+    folder: PathBuf,
+    pictures: RefCell<HashMap<String, Option<Rc<Picture>>>>,
+    cache: Rc<Cache>,
+}
+
+pub struct Picture {
+    path: PathBuf,
+    size: NSSize,
+    is_vector: bool,
+    cache: Rc<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    images: RefCell<VecDeque<Cached>>,
+}
+
+struct Cached {
+    path: PathBuf,
+    image: Retained<NSImage>,
+    bytes: usize,
+}
+
+impl Images {
+    pub fn new(folder: &Path) -> Self {
+        Self {
+            folder: folder.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    pub fn get(&self, source: &str) -> Option<Rc<Picture>> {
+        self.pictures
+            .borrow_mut()
+            .entry(source.to_owned())
+            .or_insert_with(|| self.find(source).map(Rc::new))
+            .clone()
+    }
+
+    fn find(&self, source: &str) -> Option<Picture> {
+        if source.contains("://") || source.contains('\0') {
+            return None;
+        }
+        let source = NSString::from_str(source);
+        let source = source.stringByRemovingPercentEncoding().unwrap_or(source);
+        let path = volumes::local_file(&self.folder, &source.to_string())?;
+        let raster = raster_size(&path);
+        let size = raster.or_else(|| vector_image(&path).map(|image| image.size()))?;
+        (size.width > 0.0 && size.height > 0.0).then(|| Picture {
+            path,
+            size,
+            is_vector: raster.is_none(),
+            cache: self.cache.clone(),
+        })
+    }
+}
+
+impl Picture {
+    pub fn fit(&self, width: f64) -> NSSize {
+        let scale = (width / self.size.width)
+            .min(theme::IMAGE_MAX_HEIGHT / self.size.height)
+            .min(1.0);
+        NSSize::new(
+            (self.size.width * scale).round().max(1.0),
+            (self.size.height * scale).round().max(1.0),
+        )
+    }
+
+    pub fn image(&self) -> Option<Retained<NSImage>> {
+        let mut images = self.cache.images.borrow_mut();
+        if let Some(index) = images.iter().position(|cached| cached.path == self.path) {
+            let cached = images.remove(index)?;
+            let image = cached.image.clone();
+            images.push_back(cached);
+            return Some(image);
+        }
+        let (image, bytes) = if self.is_vector {
+            (vector_image(&self.path)?, 0)
+        } else {
+            self.thumbnail()?
+        };
+        images.push_back(Cached {
+            path: self.path.clone(),
+            image: image.clone(),
+            bytes,
+        });
+        while images.len() > 1 && images.iter().map(|cached| cached.bytes).sum::<usize>() > CACHE_BYTES {
+            images.pop_front();
+        }
+        Some(image)
+    }
+
+    fn thumbnail(&self) -> Option<(Retained<NSImage>, usize)> {
+        let size = self.fit(theme::COLUMN_WIDTH);
+        let pixels = NSNumber::new_f64((size.width.max(size.height) * RETINA_SCALE).ceil());
+        let yes = NSNumber::new_bool(true);
+        let options = unsafe {
+            [
+                (kCGImageSourceCreateThumbnailFromImageAlways, &*yes),
+                (kCGImageSourceCreateThumbnailWithTransform, &*yes),
+                (kCGImageSourceShouldCacheImmediately, &*yes),
+                (kCGImageSourceThumbnailMaxPixelSize, &*pixels),
+            ]
+        };
+        let source = open(&self.path)?;
+        let image = with_options(&options, |options| unsafe {
+            source.thumbnail_at_index(0, Some(options))
+        })?;
+        let bytes = CGImage::bytes_per_row(Some(&image)) * CGImage::height(Some(&image));
+        Some((
+            NSImage::initWithCGImage_size(NSImage::alloc(), &image, size),
+            bytes,
+        ))
+    }
+}
+
+fn open(path: &Path) -> Option<CFRetained<CGImageSource>> {
+    let url = CFURL::from_file_path(path)?;
+    let no = NSNumber::new_bool(false);
+    let options = [(unsafe { kCGImageSourceShouldCache }, &*no)];
+    with_options(&options, |options| unsafe {
+        CGImageSource::with_url(&url, Some(options))
+    })
+}
+
+fn raster_size(path: &Path) -> Option<NSSize> {
+    let properties = unsafe { open(path)?.properties_at_index(0, None) }?;
+    let properties: *const CFDictionary = &*properties;
+    let properties = unsafe { &*properties.cast::<NSDictionary<NSString, AnyObject>>() };
+    let number = |key: &CFString| {
+        let value = properties.objectForKey(as_string(key))?;
+        Some(value.downcast::<NSNumber>().ok()?.as_f64())
+    };
+    let (width, height, orientation) = unsafe {
+        (
+            number(kCGImagePropertyPixelWidth)?,
+            number(kCGImagePropertyPixelHeight)?,
+            number(kCGImagePropertyOrientation).unwrap_or(1.0),
+        )
+    };
+    let is_turned = orientation >= 5.0;
+    Some(if is_turned {
+        NSSize::new(height, width)
+    } else {
+        NSSize::new(width, height)
+    })
+}
+
+fn vector_image(path: &Path) -> Option<Retained<NSImage>> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(extension.as_str(), "svg" | "pdf") || path.metadata().ok()?.len() > VECTOR_FILE_BYTES {
+        return None;
+    }
+    NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path.to_str()?))
+}
+
+fn with_options<T>(options: &[(&CFString, &NSNumber)], call: impl FnOnce(&CFDictionary) -> T) -> T {
+    let keys: Vec<&NSString> = options.iter().map(|(key, _)| as_string(key)).collect();
+    let values: Vec<&NSNumber> = options.iter().map(|(_, value)| *value).collect();
+    let options = NSDictionary::from_slices(&keys, &values);
+    let options: *const NSDictionary<NSString, NSNumber> = &*options;
+    call(unsafe { &*options.cast::<CFDictionary>() })
+}
+
+fn as_string(text: &CFString) -> &NSString {
+    let text: *const CFString = text;
+    unsafe { &*text.cast::<NSString>() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_only_the_pixels_it_shows() {
+        let images = Images::new(Path::new("docs/assets"));
+        let picture = images.get("earthrise.jpg").unwrap();
+        assert_eq!(picture.size, NSSize::new(1280.0, 1280.0));
+        assert_eq!(picture.fit(640.0), NSSize::new(420.0, 420.0));
+        let (_, bytes) = picture.thumbnail().unwrap();
+        assert!(bytes <= 840 * 840 * 4 + 840 * 64, "{bytes} bytes");
+    }
+
+    #[test]
+    fn never_opens_remote_images() {
+        let images = Images::new(Path::new("docs"));
+        assert!(images.get("https://example.com/a.png").is_none());
+        assert!(images.get("file:///etc/hosts").is_none());
+        assert!(images.get("example.md").is_none());
+    }
+}

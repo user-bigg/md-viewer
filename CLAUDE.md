@@ -6,7 +6,7 @@ The app is named "MD Viewer", the package `md-viewer`, the command `mdv`.
 ## Commands
 
 ```sh
-cargo run -- README.md
+cargo run -- docs/example.md
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 git config core.hooksPath .githooks   # once per clone
@@ -14,7 +14,7 @@ git config core.hooksPath .githooks   # once per clone
 
 ## Rules
 
-- Everything in the repository is in English.
+- Everything in the repository is in English, except sample text that tests other scripts.
 - No comments in code, including `///` and `// SAFETY:`. The pre-commit hook deletes them. Use clear names; put non-obvious reasons in `docs/`.
 - Standard Rust layout and naming. `cargo fmt` decides formatting.
 - `src/core` never imports AppKit or `src/ui`.
@@ -34,7 +34,10 @@ Read the relevant file before changing its topic:
 
 - `docs/design.md`: look, behavior, shortcuts
 - `docs/architecture.md`: layers, data flow, resource targets
+- `docs/keys.md`: Enter, Backspace, numbering
 - `docs/editor.md`: marker hiding, TextKit 2, IME, text offsets
+
+`docs/example.md` shows every supported element. Tests read it; extend it when adding an element.
 
 Docs hold only what the code cannot tell: intent, constraints and reasons.
 

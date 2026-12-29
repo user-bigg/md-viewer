@@ -1,16 +1,91 @@
-pub const BODY_SIZE: f64 = 16.0;
-pub const CODE_SIZE: f64 = 14.0;
-pub const LINE_HEIGHT_MULTIPLE: f64 = 1.34;
-pub const COLUMN_WIDTH: f64 = 700.0;
-pub const GUTTER: f64 = 80.0;
-pub const VERTICAL_INSET: f64 = 40.0;
-pub const HEADING_SPACE_ABOVE: f64 = 12.0;
-pub const HIDDEN_SIZE: f64 = 0.01;
+use crate::core::{
+    lines::{Gap, LineKind, Nesting},
+    style::Face,
+};
 
-pub fn heading_size(level: u8) -> f64 {
-    match level {
-        1 => 28.0,
-        2 => 22.0,
-        _ => 18.0,
+pub const COLUMN_WIDTH: f64 = 640.0;
+pub const GUTTER: f64 = 80.0;
+pub const VERTICAL_INSET: f64 = 48.0;
+pub const REVEAL_MARGIN: f64 = 24.0;
+pub const HIDDEN_SIZE: f64 = 0.01;
+pub const HIDDEN_TAB_WIDTH: f64 = 0.05;
+pub const TAB_WIDTH: f64 = 28.0;
+pub const TAB_STOPS: u32 = 20;
+
+pub const LIST_INDENT: f64 = 24.0;
+pub const QUOTE_INDENT: f64 = 20.0;
+pub const QUOTE_BAR: f64 = 2.0;
+pub const QUOTE_BAR_INSET: f64 = 4.0;
+pub const BULLET_SIZE: f64 = 5.0;
+pub const BULLET_OFFSET: f64 = 16.0;
+pub const CHECKBOX_SIZE: f64 = 14.0;
+pub const CHECKBOX_OFFSET: f64 = 22.0;
+
+pub const CARD_PADDING: f64 = 16.0;
+pub const INDENTED_CARD_PADDING: f64 = 12.0;
+pub const CARD_RADIUS: f64 = 8.0;
+pub const INLINE_CODE_PADDING: f64 = 3.0;
+pub const INLINE_CODE_RADIUS: f64 = 4.0;
+pub const INLINE_CODE_HEIGHT: f64 = 20.0;
+
+pub const SPECIAL_SIZE: f64 = 11.0;
+pub const SPECIAL_HEIGHT: f64 = 16.0;
+pub const SPECIAL_PADDING: f64 = 4.0;
+pub const SPECIAL_MARGIN: f64 = 1.0;
+
+pub const IMAGE_MAX_HEIGHT: f64 = 420.0;
+pub const IMAGE_RADIUS: f64 = 8.0;
+pub const IMAGE_GAP: f64 = 12.0;
+
+pub fn font_size(face: Face) -> f64 {
+    match face {
+        Face::Heading(1) => 28.0,
+        Face::Heading(2) => 22.0,
+        Face::Heading(3) => 18.0,
+        Face::Heading(_) | Face::Body => 16.0,
+        Face::Code => 14.0,
+        Face::Fence => 11.0,
     }
+}
+
+pub fn line_height(kind: &LineKind) -> f64 {
+    match kind {
+        LineKind::Heading(1) => 36.0,
+        LineKind::Heading(2) => 28.0,
+        LineKind::Code => 20.0,
+        LineKind::Fence => CARD_PADDING,
+        LineKind::Underline => 12.0,
+        LineKind::Blank => 12.0,
+        _ => 24.0,
+    }
+}
+
+pub fn gap(gap: Gap) -> f64 {
+    match gap {
+        Gap::None => 0.0,
+        Gap::Item => 6.0,
+        Gap::Block => 12.0,
+        Gap::Section => 24.0,
+        Gap::SectionAfterText => 36.0,
+    }
+}
+
+pub fn text_middle(kind: &LineKind) -> f64 {
+    match kind {
+        LineKind::Heading(level) => font_size(Face::Heading(*level)) * 0.35,
+        LineKind::Code | LineKind::Table => 4.5,
+        _ => 5.5,
+    }
+}
+
+pub fn indent(nesting: &[Nesting]) -> f64 {
+    nesting
+        .iter()
+        .enumerate()
+        .map(|(index, nesting)| match nesting {
+            Nesting::Quote => QUOTE_INDENT,
+            Nesting::Item if index == 0 => 0.0,
+            Nesting::Item => LIST_INDENT,
+        })
+        .sum()
 }

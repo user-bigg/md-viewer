@@ -1,0 +1,438 @@
+use std::ops::Range;
+
+use super::{
+    lines::{Line, LineKind, MarkerKind, Nesting, without_newline},
+    markdown::Block,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Enter,
+    ShiftEnter,
+    Backspace,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub range: Range<usize>,
+    pub text: String,
+    pub caret: usize,
+}
+
+impl Edit {
+    fn new(range: Range<usize>, text: String) -> Self {
+        let caret = range.start + utf16_len(&text);
+        Self { range, text, caret }
+    }
+}
+
+pub fn edit(block: &Block, text: &[u16], caret: usize, key: Key, newline: &str) -> Option<Edit> {
+    let index = block.lines.iter().position(|line| line.range.contains(&caret));
+    let index = match index {
+        Some(index) => index,
+        None => {
+            let last = block.lines.last()?;
+            let text = String::from_utf16_lossy(&text[last.range.clone()]);
+            if caret != block.len || without_newline(&text) != text {
+                return None;
+            }
+            block.lines.len() - 1
+        }
+    };
+    let context = Context {
+        block,
+        text,
+        index,
+        newline,
+    };
+    if caret < context.line().prefix.end {
+        return None;
+    }
+    match key {
+        Key::Enter => context.enter(caret),
+        Key::ShiftEnter => context.shift_enter(caret),
+        Key::Backspace => context.backspace(caret),
+    }
+}
+
+struct Context<'a> {
+    block: &'a Block,
+    text: &'a [u16],
+    index: usize,
+    newline: &'a str,
+}
+
+impl Context<'_> {
+    fn line(&self) -> &Line {
+        &self.block.lines[self.index]
+    }
+
+    fn previous(&self) -> Option<&Line> {
+        self.block.lines.get(self.index.checked_sub(1)?)
+    }
+
+    fn slice(&self, range: Range<usize>) -> String {
+        String::from_utf16_lossy(&self.text[range])
+    }
+
+    fn content_end(&self, line: &Line) -> usize {
+        let text = self.slice(line.range.clone());
+        line.range.start + utf16_len(without_newline(&text))
+    }
+
+    fn is_empty(&self) -> bool {
+        let line = self.line();
+        let text = self.slice(line.prefix.end..line.range.end);
+        without_newline(&text).chars().all(|ch| matches!(ch, ' ' | '\t'))
+    }
+
+    fn enter(&self, caret: usize) -> Option<Edit> {
+        let line = self.line();
+        if is_verbatim(&line.kind) {
+            return Some(Edit::new(
+                caret..caret,
+                format!("{}{}", self.newline, continuation(line)),
+            ));
+        }
+        match line.nesting.last() {
+            Some(Nesting::Item) => {
+                let opener = self.opener(line.nesting.len())?;
+                if opener == self.index && self.is_empty() {
+                    return Some(self.leave_item());
+                }
+                Some(self.insert_item(caret..caret, self.newline, opener))
+            }
+            Some(Nesting::Quote) if self.is_empty() => Some(self.leave_quote()),
+            Some(Nesting::Quote) => {
+                let prefix = continuation(line);
+                let text = format!("{0}{1}{0}{prefix}", self.newline, prefix.trim_end());
+                Some(Edit::new(caret..caret, text))
+            }
+            None if line.kind == LineKind::Blank || caret == line.range.start => None,
+            None => Some(Edit::new(caret..caret, self.newline.repeat(2))),
+        }
+    }
+
+    fn shift_enter(&self, caret: usize) -> Option<Edit> {
+        let line = self.line();
+        let before = self.slice(line.prefix.end..caret);
+        let can_break = line.kind == LineKind::Text && !before.trim().is_empty() && !before.ends_with("  ");
+        let hard_break = if can_break { "  " } else { "" };
+        let text = format!("{hard_break}{}{}", self.newline, continuation(line));
+        Some(Edit::new(caret..caret, text))
+    }
+
+    fn backspace(&self, caret: usize) -> Option<Edit> {
+        let line = self.line();
+        if caret != line.prefix.end || line.prefix.is_empty() || line.nesting.is_empty() {
+            return None;
+        }
+        if let Some(marker) = line.marker {
+            return Some(Edit::new(marker.start..caret, String::new()));
+        }
+        match self.previous() {
+            Some(previous) if previous.nesting.len() >= line.nesting.len() => {
+                let text = self.slice(previous.prefix.end..self.content_end(previous));
+                let kept = if is_verbatim(&previous.kind) {
+                    text.as_str()
+                } else {
+                    text.trim_end_matches(' ')
+                };
+                let end = previous.prefix.end + utf16_len(kept);
+                Some(Edit::new(end..caret, String::new()))
+            }
+            _ => {
+                let mark = utf16_len(&line.prefix_text[..line.prefix_text.rfind('>')?]);
+                Some(Edit::new(line.prefix.start + mark..caret, String::new()))
+            }
+        }
+    }
+
+    fn opener(&self, depth: usize) -> Option<usize> {
+        (0..=self.index).rev().find(|&index| {
+            let line = &self.block.lines[index];
+            line.marker.is_some() && line.nesting.len() == depth
+        })
+    }
+
+    fn leave_item(&self) -> Edit {
+        let line = self.line();
+        let depth = line.nesting.len();
+        let parent = (1..depth)
+            .rev()
+            .filter(|&depth| line.nesting[depth - 1] == Nesting::Item)
+            .find_map(|depth| self.opener(depth));
+        if let Some(parent) = parent {
+            return self.insert_item(line.prefix.clone(), "", parent);
+        }
+        let lead = blank_out(marker_lead(line));
+        let text = if self.previous().is_some_and(|line| line.kind != LineKind::Blank) {
+            format!("{}{}{lead}", lead.trim_end(), self.newline)
+        } else {
+            lead
+        };
+        Edit::new(line.prefix.clone(), text)
+    }
+
+    fn leave_quote(&self) -> Edit {
+        let line = self.line();
+        let mark = line.prefix_text.rfind('>').unwrap_or(0);
+        let outer = blank_out(&line.prefix_text[..mark]);
+        let start = match self.previous() {
+            Some(previous) if previous.kind == LineKind::Blank && !previous.nesting.is_empty() => {
+                previous.range.start
+            }
+            Some(_) => line.range.start,
+            None => return Edit::new(line.prefix.clone(), outer),
+        };
+        Edit::new(
+            start..line.prefix.end,
+            format!("{}{}{outer}", outer.trim_end(), self.newline),
+        )
+    }
+
+    fn insert_item(&self, range: Range<usize>, before: &str, opener: usize) -> Edit {
+        let line = &self.block.lines[opener];
+        let depth = line.nesting.len();
+        let lead = marker_lead(line);
+        let marker = &line.prefix_text[lead.len()..];
+        let kind = line.marker.map(|marker| marker.kind);
+        let edit = |marker: String| Edit::new(range.clone(), format!("{before}{}{marker}", blank_out(lead)));
+        match kind {
+            Some(MarkerKind::Task(_)) => edit(marker.replacen("[x]", "[ ]", 1).replacen("[X]", "[ ]", 1)),
+            Some(MarkerKind::Number) => {
+                let (number, rest) = split_number(marker);
+                let siblings = self.numbered_siblings(depth, rest.chars().next());
+                if siblings.first().is_some_and(|(_, next)| *next == number) {
+                    return edit(marker.to_owned());
+                }
+                let mut free = number.saturating_add(1);
+                let mut edit = edit(format!("{free}{rest}"));
+                for (digits, number) in siblings {
+                    if number > free {
+                        break;
+                    }
+                    free = free.saturating_add(1);
+                    edit.text.push_str(&self.slice(edit.range.end..digits.start));
+                    edit.text.push_str(&free.to_string());
+                    edit.range.end = digits.end;
+                }
+                edit
+            }
+            _ => edit(marker.to_owned()),
+        }
+    }
+
+    fn numbered_siblings(&self, depth: usize, delimiter: Option<char>) -> Vec<(Range<usize>, u64)> {
+        let mut siblings = Vec::new();
+        for line in &self.block.lines[self.index + 1..] {
+            if line.kind == LineKind::Blank {
+                continue;
+            }
+            if line.nesting.len() < depth {
+                break;
+            }
+            let Some(marker) = line.marker.filter(|_| line.nesting.len() == depth) else {
+                continue;
+            };
+            let text = &line.prefix_text[marker.lead..];
+            let (number, rest) = split_number(text);
+            if marker.kind != MarkerKind::Number || rest.chars().next() != delimiter {
+                break;
+            }
+            let digits = text.len() - rest.len();
+            siblings.push((marker.start..marker.start + digits, number));
+        }
+        siblings
+    }
+}
+
+fn is_verbatim(kind: &LineKind) -> bool {
+    matches!(kind, LineKind::Code | LineKind::Fence | LineKind::Table)
+}
+
+fn marker_lead(line: &Line) -> &str {
+    &line.prefix_text[..line.marker.map_or(0, |marker| marker.lead)]
+}
+
+fn continuation(line: &Line) -> String {
+    let Some(marker) = line.marker else {
+        return line.prefix_text.clone();
+    };
+    let lead = marker_lead(line);
+    let own = &line.prefix_text[lead.len()..];
+    let width = match marker.kind {
+        MarkerKind::Task(_) => own.find('[').unwrap_or(own.len()),
+        _ => own.len(),
+    };
+    format!("{}{}", blank_out(lead), blank_out(&own[..width]))
+}
+
+fn blank_out(lead: &str) -> String {
+    lead.chars()
+        .map(|ch| if matches!(ch, '>' | '\t') { ch } else { ' ' })
+        .collect()
+}
+
+fn split_number(marker: &str) -> (u64, &str) {
+    let digits = marker.bytes().take_while(u8::is_ascii_digit).count();
+    (marker[..digits].parse().unwrap_or(0), &marker[digits..])
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{lines::newline_of, markdown::parse};
+
+    fn press(source: &str, key: Key) -> String {
+        let newline = newline_of(source);
+        let caret = source[..source.find('|').unwrap()].encode_utf16().count();
+        let source = source.replacen('|', "", 1);
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let blocks = parse(&source);
+        let block = blocks.iter().rev().find(|block| block.start <= caret).unwrap();
+        let text = &units[block.start..block.start + block.len];
+        let default = match key {
+            Key::Backspace => Edit::new(caret - 1..caret, String::new()),
+            _ => Edit::new(caret..caret, newline.to_owned()),
+        };
+        let edit = edit(block, text, caret - block.start, key, newline).map_or(default, |edit| Edit {
+            range: edit.range.start + block.start..edit.range.end + block.start,
+            caret: edit.caret + block.start,
+            ..edit
+        });
+        let mut result = units;
+        result.splice(edit.range, edit.text.encode_utf16());
+        result.insert(edit.caret, u16::from(b'|'));
+        String::from_utf16(&result).unwrap()
+    }
+
+    fn check(key: Key, cases: &[(&str, &str)]) {
+        for (before, after) in cases {
+            assert_eq!(press(before, key), *after, "{key:?} in {before:?}");
+        }
+    }
+
+    #[test]
+    fn enter_starts_the_next_element() {
+        check(
+            Key::Enter,
+            &[
+                ("текст|", "текст\n\n|"),
+                ("# a|\n\nb", "# a\n\n|\n\nb"),
+                ("a\n|\nb", "a\n\n|\nb"),
+                ("- a|", "- a\n- |"),
+                ("- [x] дело|", "- [x] дело\n- [ ] |"),
+                ("- [x] a|b\n- [ ] c", "- [x] a\n- [ ] |b\n- [ ] c"),
+                ("- a\n  - b|", "- a\n  - b\n  - |"),
+                ("- a  \n  b|", "- a  \n  b\n- |"),
+                ("> a|", "> a\n>\n> |"),
+                ("> - a|", "> - a\n> - |"),
+                ("```\na|\n```", "```\na\n|\n```"),
+                ("1. ```\n   a|\n   ```", "1. ```\n   a\n   |\n   ```"),
+                ("- > a|", "- > a\n  >\n  > |"),
+                ("|", "\n|"),
+            ],
+        );
+    }
+
+    #[test]
+    fn keeps_the_newline_style() {
+        check(
+            Key::Enter,
+            &[
+                ("- x|\r\n- y\r\n", "- x\r\n- |\r\n- y\r\n"),
+                ("a|\r\nb", "a\r\n\r\n|\r\nb"),
+                ("- a|\r- b", "- a\r- |\r- b"),
+                ("👋\r- a|", "👋\r- a\r- |"),
+            ],
+        );
+        check(Key::ShiftEnter, &[("|", "\n|"), ("a|\r\n", "a  \r\n|\r\n")]);
+    }
+
+    #[test]
+    fn handles_lists_indented_with_tabs() {
+        check(
+            Key::Enter,
+            &[
+                ("- item|\n\t- nested\n", "- item\n- |\n\t- nested\n"),
+                ("- Пункт|\n\t- Вложенный\n", "- Пункт\n- |\n\t- Вложенный\n"),
+                ("- Пункт\n\t- Вложенный|\n", "- Пункт\n\t- Вложенный\n\t- |\n"),
+                ("- a|\r\n\t- b\r\n", "- a\r\n- |\r\n\t- b\r\n"),
+                ("1. один\n\t- два|", "1. один\n\t- два\n\t- |"),
+            ],
+        );
+    }
+
+    #[test]
+    fn enter_keeps_numbers_in_order() {
+        check(
+            Key::Enter,
+            &[
+                ("1. a|", "1. a\n2. |"),
+                ("1. a|\n2. b\n   1. x\n3. c", "1. a\n2. |\n3. b\n   1. x\n4. c"),
+                ("9. a|\n10. b", "9. a\n10. |\n11. b"),
+                ("1. a|\n1. b", "1. a\n1. |\n1. b"),
+                ("1. a|\n5. b", "1. a\n2. |\n5. b"),
+                (
+                    "- x\n  1. a\n  2. b|\n  1) c",
+                    "- x\n  1. a\n  2. b\n  3. |\n  1) c",
+                ),
+                (
+                    "- x\n  1. a|\n  - y\n  2. z",
+                    "- x\n  1. a\n  2. |\n  - y\n  2. z",
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn enter_on_an_empty_element_leaves_it() {
+        check(
+            Key::Enter,
+            &[
+                ("- a\n- |", "- a\n\n|"),
+                ("- [ ] a\n- [ ] |", "- [ ] a\n\n|"),
+                ("- a\n  - b\n  - |", "- a\n  - b\n- |"),
+                ("> a\n>\n> |", "> a\n\n|"),
+                ("> a\n> > b\n> >\n> > |", "> a\n> > b\n>\n> |"),
+            ],
+        );
+    }
+
+    #[test]
+    fn shift_enter_stays_in_the_element() {
+        check(
+            Key::ShiftEnter,
+            &[
+                ("a|", "a  \n|"),
+                ("- a|", "- a  \n  |"),
+                ("- [ ] a|", "- [ ] a  \n  |"),
+                ("10. a|", "10. a  \n    |"),
+                ("> a|", "> a  \n> |"),
+                ("```\na|\n```", "```\na\n|\n```"),
+            ],
+        );
+    }
+
+    #[test]
+    fn backspace_removes_a_whole_marker() {
+        check(
+            Key::Backspace,
+            &[
+                ("- [ ] |a", "|a"),
+                ("- a\n- |b", "- a\n|b"),
+                ("> |a", "|a"),
+                ("> > |a", "> |a"),
+                ("- a  \n  |b", "- a|b"),
+                ("> a\n> |b", "> a|b"),
+                ("- ab|", "- a|"),
+                ("- ```\n  a  \n  |b\n  ```", "- ```\n  a  |b\n  ```"),
+            ],
+        );
+    }
+}
