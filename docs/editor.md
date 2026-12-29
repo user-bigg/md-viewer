@@ -45,6 +45,8 @@ If near-zero fonts cause visual glitches, the alternative is to substitute displ
 
 - Never edit the text storage or lay out the viewport inside a method that AppKit calls while it resizes the text view, such as `setFrameSize:` or `viewDidEndLiveResize`. AppKit keeps the viewport range across these calls without retaining it, and crashes when a new layout replaces it. The scroll view does this work after AppKit has finished.
 - Do not let the text container track the width of the view. AppKit then keeps the old width while the window is dragged and wraps the text only on release. The scroll view sets the width at every step instead.
+- To keep the page in place, lay out the line at the top edge, scroll to it, and only then lay out the viewport. In the other order, TextKit fills the screen around the old position and what is below the top line lands in the wrong place at every second step. Test this on a short document: a long one hides it.
+- Inside an image, the place at the top edge is kept as a share of its height, because the image changes size with the column.
 - Drawing reads the column width from the text container. Do not store it in attributes: restyling at every step makes resizing slow.
 - With a vertical container inset, TextKit 2 stops drawing before the bottom of the window. The editor extends the viewport bounds by a margin in both directions. The margin also covers fast scrolling.
 

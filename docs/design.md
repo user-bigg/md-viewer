@@ -45,7 +45,7 @@ Spacing shows structure: the distance inside an element is always smaller than t
 
 ## Resizing
 
-The line at the top edge stays in place while the window changes size, and returns exactly when the window gets its old width back. Text wraps to the new width at every step, so nothing changes when the mouse button is released. The window never shows blank areas.
+The line at the top edge stays in place while the window changes size, and returns exactly when the window gets its old width back. Text wraps to the new width at every step, so nothing changes when the mouse button is released. The window never shows blank areas. An image moves only when the text above it wraps differently.
 
 ## Elements
 

@@ -1,11 +1,11 @@
 use std::{path::Path, time::Instant};
 
 use md_viewer::ui::editor::Editor;
-use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
     NSFontAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName, NSStandardKeyBindingResponding,
-    NSTextInputClient, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
+    NSTextInputClient, NSTextRange, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSNotFound, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -91,6 +91,7 @@ fn main() {
     check_random_edits(&window, &editor);
     check_links(&window, &editor);
     check_resizing(&window, &editor);
+    check_image_while_resizing(&window, &editor);
 
     let large = "## Heading\n\nSome **bold** and `code` текст.\n\n".repeat(20_000);
     let started = Instant::now();
@@ -257,7 +258,7 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
                 "the top line moved, round {round}, width {width}"
             );
             let container = unsafe { editor.textContainer() }.unwrap().size().width;
-            let expected = editor.frame().size.width - editor.textContainerInset().width * 2.0;
+            let expected = editor.frame().size.width.min(800.0);
             assert_eq!(
                 container, expected,
                 "text must follow the window while it is dragged"
@@ -278,6 +279,89 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
             "blank after letting go, round {round}"
         );
     }
+    window.setContentSize(original);
+    window.orderOut(None);
+}
+
+fn check_image_while_resizing(window: &NSWindow, editor: &Editor) {
+    let source = include_str!("../docs/example.md");
+    let original = window.frame().size;
+    editor.load(source, Path::new("docs"));
+    window.orderFrontRegardless();
+    let scroll = editor.enclosingScrollView().unwrap();
+    let clip = scroll.contentView();
+    let manager = editor.textLayoutManager().unwrap();
+    let draw = || NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.004));
+    let place = |needle: &str| {
+        let start = editor
+            .string()
+            .rangeOfString(&NSString::from_str(needle))
+            .location;
+        let document = manager.documentRange().location();
+        let location = manager
+            .locationFromLocation_withOffset(&document, start as isize)
+            .unwrap();
+        manager.ensureLayoutForRange(&NSTextRange::initWithLocation(NSTextRange::alloc(), &location));
+        let frame = manager
+            .textLayoutFragmentForLocation(&location)
+            .unwrap()
+            .layoutFragmentFrame();
+        (frame.origin.y + 48.0 - clip.bounds().origin.y, frame.size.height)
+    };
+    let scroll_to = |needle: &str, inside: f64| {
+        for _ in 0..8 {
+            clip.scrollToPoint(NSPoint::new(
+                0.0,
+                clip.bounds().origin.y + place(needle).0 + inside,
+            ));
+            scroll.reflectScrolledClipView(&clip);
+            manager.textViewportLayoutController().layoutViewport();
+            draw();
+        }
+    };
+    let drag = |check: &dyn Fn(f64)| {
+        scroll.viewWillStartLiveResize();
+        editor.viewWillStartLiveResize();
+        for step in (0..=52).chain((0..52).rev()) {
+            let width = 960.0 - 7.0 * f64::from(step);
+            window.setContentSize(NSSize::new(width, 760.0));
+            check(width);
+            draw();
+            check(width);
+        }
+        editor.viewDidEndLiveResize();
+        scroll.viewDidEndLiveResize();
+        draw();
+        check(0.0);
+    };
+
+    window.setContentSize(NSSize::new(960.0, 760.0));
+    scroll_to("## Image", -20.0);
+    let before = place("![Earth").0;
+    drag(&|width| {
+        let now = place("![Earth").0;
+        assert!(
+            (now - before).abs() < 2.0,
+            "the image jumped from {before} to {now} at width {width}"
+        );
+    });
+
+    scroll_to("![Earth", 12.0 + 210.0);
+    let (top, height) = place("![Earth");
+    window.setContentSize(NSSize::new(960.0, 760.0));
+    scroll.viewWillStartLiveResize();
+    editor.viewWillStartLiveResize();
+    window.setContentSize(NSSize::new(420.0, 760.0));
+    let (small_top, small_height) = place("![Earth");
+    assert!(small_height < height, "the image shrinks with the column");
+    let share = |top: f64, height: f64| -top / height;
+    assert!(
+        (share(top, height) - share(small_top, small_height)).abs() < 0.03,
+        "the same part of the image stays"
+    );
+    editor.viewDidEndLiveResize();
+    scroll.viewDidEndLiveResize();
+    draw();
     window.setContentSize(original);
     window.orderOut(None);
 }

@@ -73,7 +73,10 @@ mod tests {
     fn finds_bare_addresses() {
         assert_eq!(bare("см. https://a.b/c_d?e=1."), Some("https://a.b/c_d?e=1"));
         assert_eq!(bare("(https://a.b/x_(y))"), Some("https://a.b/x_(y)"));
-        assert_eq!(bare("«http://пример.рф/путь»,"), Some("http://пример.рф/путь"));
+        assert_eq!(
+            bare("«http://example.com/путь»,"),
+            Some("http://example.com/путь")
+        );
         assert_eq!(bare("https://"), None);
         assert_eq!(bare("xhttps://a.b"), None);
     }

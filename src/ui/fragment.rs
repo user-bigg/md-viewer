@@ -1,4 +1,4 @@
-use std::{ops::Range, rc::Rc};
+use std::{cell::OnceCell, ops::Range, rc::Rc};
 
 use objc2::{
     AnyThread, DefinedClass, define_class, msg_send,
@@ -8,8 +8,8 @@ use objc2::{
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSCompositingOperation, NSFont, NSFontAttributeName, NSFontWeightRegular,
     NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSLineCapStyle,
-    NSLineJoinStyle, NSStringDrawing, NSTextLayoutFragment, NSTextLineFragment, NSTextParagraph,
-    NSTextStorage,
+    NSLineJoinStyle, NSStringDrawing, NSTextElement, NSTextLayoutFragment, NSTextLineFragment,
+    NSTextParagraph, NSTextRange, NSTextStorage,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
@@ -67,6 +67,7 @@ pub fn inline_code_key() -> &'static NSString {
 define_class!(
     #[unsafe(super(NSTextLayoutFragment))]
     #[name = "MDVFragment"]
+    #[ivars = OnceCell<Option<Retained<Decoration>>>]
     pub struct Fragment;
 
     impl Fragment {
@@ -120,7 +121,16 @@ impl Fragment {
         Some(paragraph.attributedString())
     }
 
+    pub fn new(element: &NSTextElement, range: Option<&NSTextRange>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(OnceCell::new());
+        unsafe { msg_send![super(this), initWithTextElement: element, range: range] }
+    }
+
     pub fn decoration(&self) -> Option<Retained<Decoration>> {
+        self.ivars().get_or_init(|| self.find_decoration()).clone()
+    }
+
+    fn find_decoration(&self) -> Option<Retained<Decoration>> {
         let text = self.text().filter(|text| text.length() > 0)?;
         let value =
             unsafe { text.attribute_atIndex_effectiveRange(decoration_key(), 0, std::ptr::null_mut()) };

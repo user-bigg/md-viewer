@@ -68,6 +68,7 @@ enum Pointer {
 struct Anchor {
     location: NSInteger,
     offset: f64,
+    image_height: Option<f64>,
 }
 
 struct Hit {
@@ -299,9 +300,7 @@ define_class!(
             element: &NSTextElement,
         ) -> Retained<NSTextLayoutFragment> {
             let range = element.elementRange();
-            let fragment: Retained<Fragment> =
-                unsafe { msg_send![Fragment::alloc(), initWithTextElement: element, range: range.as_deref()] };
-            fragment.into_super()
+            Fragment::new(element, range.as_deref()).into_super()
         }
     }
 
@@ -695,6 +694,7 @@ impl Editor {
         let line = Anchor {
             location: location as NSInteger,
             offset: self.textContainerOrigin().y - theme::REVEAL_MARGIN,
+            image_height: None,
         };
         if self.line_top(&line).is_some_and(|line_top| line_top < top) {
             self.restore(&line);
@@ -718,9 +718,16 @@ impl Editor {
         let fragment = manager.textLayoutFragmentForPosition(point)?;
         let start = fragment.rangeInElement().location();
         let document = manager.documentRange().location();
+        let frame = fragment.layoutFragmentFrame();
+        let decoration = fragment
+            .downcast::<Fragment>()
+            .ok()
+            .and_then(|fragment| fragment.decoration());
+        let is_image = decoration.is_some_and(|decoration| decoration.details().image.is_some());
         Some(Anchor {
             location: manager.offsetFromLocation_toLocation(&document, &start),
-            offset: top - fragment.layoutFragmentFrame().origin.y,
+            offset: top - frame.origin.y,
+            image_height: is_image.then_some(frame.size.height),
         })
     }
 
@@ -733,22 +740,30 @@ impl Editor {
             return;
         };
         let clip = scroll.contentView();
-        for _ in 0..RESTORE_ATTEMPTS {
+        for attempt in 0..RESTORE_ATTEMPTS {
             let range = NSTextRange::initWithLocation(NSTextRange::alloc(), &location);
             manager.ensureLayoutForRange(&range);
-            manager.textViewportLayoutController().layoutViewport();
             let Some(fragment) = manager.textLayoutFragmentForLocation(&location) else {
                 return;
             };
             let frame = fragment.layoutFragmentFrame();
-            let deepest = self.textContainerOrigin().y + frame.size.height;
-            let top = frame.origin.y + anchor.offset.min(deepest);
+            let inset = self.textContainerOrigin().y;
+            let inside = anchor.offset - inset;
+            let offset = match anchor.image_height {
+                Some(height) if inside > 0.0 => inset + inside * frame.size.height / height,
+                _ => anchor.offset.min(inset + frame.size.height),
+            };
+            let top = frame.origin.y + offset;
             let bounds = clip.bounds();
-            if (top - bounds.origin.y).abs() < 0.5 {
+            let is_in_place = (top - bounds.origin.y).abs() < 0.5;
+            if is_in_place && attempt > 0 {
                 break;
             }
-            clip.scrollToPoint(NSPoint::new(bounds.origin.x, top));
-            scroll.reflectScrolledClipView(&clip);
+            if !is_in_place {
+                clip.scrollToPoint(NSPoint::new(bounds.origin.x, top));
+                scroll.reflectScrolledClipView(&clip);
+            }
+            manager.textViewportLayoutController().layoutViewport();
         }
         let bounds = clip.bounds();
         let last = (self.frame().size.height - bounds.size.height).max(0.0);
@@ -791,7 +806,7 @@ impl Editor {
             .flat_map(|block| state.style(block))
             .collect();
         lines.retain(|line| state.styler.refit(line, old));
-        self.apply(&mut state, &lines);
+        self.set_styles(&mut state, &lines);
     }
 
     fn restyle_changes(&self) {
@@ -917,7 +932,8 @@ impl Editor {
             self.setTextContainerInset(inset);
         }
         if let Some(container) = unsafe { self.textContainer() } {
-            let size = NSSize::new((width - inset.width * 2.0).max(1.0), f64::MAX);
+            let widest = theme::COLUMN_WIDTH + theme::GUTTER * 2.0;
+            let size = NSSize::new((width - inset.width * 2.0).clamp(1.0, widest), f64::MAX);
             if container.size().width != size.width {
                 container.setSize(size);
             }
@@ -926,7 +942,8 @@ impl Editor {
     }
 
     fn column(&self) -> f64 {
-        self.frame().size.width - (self.textContainerInset().width + theme::GUTTER) * 2.0
+        let container = unsafe { self.textContainer() };
+        container.map_or(0.0, |container| container.size().width - theme::GUTTER * 2.0)
     }
 
     fn style_empty_last_line(&self) {
@@ -939,21 +956,25 @@ impl Editor {
     }
 
     fn apply(&self, state: &mut State, lines: &[StyledLine]) {
-        let Some(storage) = (unsafe { self.textStorage() }) else {
-            return;
-        };
         if lines.is_empty() {
             return;
         }
         let anchor = self.anchor();
+        self.set_styles(state, lines);
+        if let Some(anchor) = anchor {
+            self.restore(&anchor);
+        }
+    }
+
+    fn set_styles(&self, state: &mut State, lines: &[StyledLine]) {
+        let Some(storage) = (unsafe { self.textStorage() }).filter(|_| !lines.is_empty()) else {
+            return;
+        };
         storage.beginEditing();
         for line in lines {
             state.styler.apply(&storage, line);
         }
         storage.endEditing();
-        if let Some(anchor) = anchor {
-            self.restore(&anchor);
-        }
     }
 }
 
