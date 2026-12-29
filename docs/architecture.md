@@ -13,26 +13,27 @@ AppKit through `objc2`, with `NSTextView` as the editor. The system provides inp
 
 1. An edit changes the Markdown source in the text view.
 2. `core` parses the source into blocks and style ranges.
-3. `ui` turns the ranges into text attributes for the affected blocks.
+3. `ui` turns the ranges into text attributes, only for the lines whose look changed.
 
 The source is the only copy of the text. Saving writes it as is, so opening and saving a file never changes a byte. AppKit drops a leading byte order mark, so the editor remembers it and `Editor::source` puts it back.
 
 ## Threads
 
 - AppKit objects stay on the main thread.
-- Folder walks and content searches run in the background. A new query cancels the previous one, so typing never waits for results. Matching names is fast enough for the main thread: about 1.5 ms for 10,000 files.
-- File names are kept in memory and read again when the sidebar or the palette opens, when the app becomes active and when the folder of the open file changes. File contents are not indexed: an index costs memory, and scanning Markdown files is fast enough without one.
+- Folder walks and content searches run in the background. A new query cancels the previous one, so typing never waits for results. Matching names is fast enough for the main thread: 2 to 4 ms for 10,000 files.
+- File names are kept in memory and read again when the sidebar or the palette opens and, while one of them is open, when the app becomes active or the folder of the open file changes. File contents are not indexed: an index costs memory, and scanning Markdown files is fast enough without one.
 
 ## Files on disk
 
 - Writes are atomic: the text goes to a temporary file next to the original, which then replaces it. A crash must not leave a half-written file. Permissions, extended attributes and symbolic links survive. If the folder is read-only or the file has hard links, it is overwritten in place, and a failed write puts the old text back.
 - The temporary file gets the current modification time. Copying metadata brings the old one, and other programs would miss the change.
 - Changes are found by comparing a hash of the content, not by time. Many programs touch files without changing them, and our own saves cause events too.
-- `kqueue` watches the file and its folder. The folder is needed because most programs replace the file instead of writing into it.
-- Text must be UTF-8. Anything else is refused: a guessed encoding could damage the file on save.
+- `kqueue` watches the file and its folder. The folder is needed because most programs replace the file instead of writing into it. It waits on a thread of its own, so an idle app does nothing.
+- Text must be UTF-8. Anything else is refused: a guessed encoding could damage the file on save. Files over 256 MB are refused too.
 
 ## App bundle
 
+- `build.rs` puts the same `bundle/Info.plist` into the executable. Without it, macOS shows `mdv` in the menu bar when the app starts from a terminal, and keeps its preferences apart from those of the app.
 - `bundle/build.sh` makes `target/MD Viewer.app`: the same `mdv` executable with an icon and a description. It is signed for this Mac only; giving it to others needs a developer certificate.
 - The app offers itself for Markdown files but does not claim to be the default. Which program opens them is the user's choice.
 - The minimum system is macOS 14: the caret relies on `NSTextInsertionIndicator`.
