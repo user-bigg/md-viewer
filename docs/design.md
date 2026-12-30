@@ -69,7 +69,7 @@ Point at the top of a page and hold `⌘`, and a ruler hangs from the edge of th
 - `⌘` with a click on a tab, or on a file in the sidebar, shows its page beside the current one; the same click on a tab takes it away, and a plain click shows one page again. There is no fixed number of pages: as many as fit at 320 pt, about 40 characters a line. In a narrower window the rest wait and come back when it grows; the current page always shows. Commands go to the page that was clicked last, the one with the strongest plate.
 - Under the pointer a tab gets a fainter plate that glides from tab to tab. This and dragging are the only motion that follows the hand: they can be caught halfway, and are off when the system asks for less motion.
 - Closing a tab returns to the one used before it, not to its neighbor. `⇧⌘T` brings a closed tab back to its old place.
-- `⌘[` and `⌘]` walk through the visited files, because links lead from one document to another. A file comes back at the line where it was left.
+- `⌘[` and `⌘]` walk through the visited files, because links lead from one document to another. A file comes back at the line where it was left. A link to a heading is a step too: `⌘[` returns to the line with the link, and pages beside stay open.
 - Tabs shrink when they do not fit, down to a readable width; then only those around the current one show.
 
 ## History

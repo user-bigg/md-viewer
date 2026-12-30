@@ -159,40 +159,78 @@ pub fn glide(from: f64, to: f64, time: f64, pace: f64) -> f64 {
 
 const LONGEST_TRAIL: usize = 100;
 
-#[derive(Default)]
-pub struct Trail {
-    visits: Vec<PathBuf>,
+pub struct Trail<P> {
+    visits: Vec<Visit<P>>,
     place: usize,
 }
 
-impl Trail {
+struct Visit<P> {
+    path: PathBuf,
+    spot: Option<P>,
+}
+
+impl<P> Default for Trail<P> {
+    fn default() -> Self {
+        Self {
+            visits: Vec::new(),
+            place: 0,
+        }
+    }
+}
+
+impl<P: Copy> Trail<P> {
     pub fn visit(&mut self, path: &Path) {
-        if self.visits.get(self.place).is_some_and(|now| now == path) {
+        if self.visits.get(self.place).is_some_and(|now| now.path == path) {
             return;
         }
+        self.add(path.to_owned(), None);
+    }
+
+    pub fn jump(&mut self, left: P, reached: P) {
+        if let Some(now) = self.visits.get_mut(self.place) {
+            now.spot = Some(left);
+            let path = now.path.clone();
+            self.add(path, Some(reached));
+        }
+    }
+
+    fn add(&mut self, path: PathBuf, spot: Option<P>) {
         self.visits.truncate(self.place + 1);
-        self.visits.push(path.to_owned());
+        self.visits.push(Visit { path, spot });
         if self.visits.len() > LONGEST_TRAIL {
             self.visits.remove(0);
         }
         self.place = self.visits.len() - 1;
     }
 
-    pub fn step(&mut self, is_back: bool, can_open: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-        let now = self.visits.get(self.place)?.clone();
-        let is_wanted = |index: &usize| self.visits[*index] != now && can_open(&self.visits[*index]);
+    pub fn step(
+        &mut self,
+        is_back: bool,
+        left: Option<P>,
+        can_open: impl Fn(&Path) -> bool,
+    ) -> Option<(PathBuf, Option<P>)> {
+        let now = self.visits.get(self.place)?.path.clone();
+        let is_wanted = |index: &usize| {
+            let visit = &self.visits[*index];
+            (visit.path != now || visit.spot.is_some()) && can_open(&visit.path)
+        };
         let found = if is_back {
             (0..self.place).rev().find(is_wanted)
         } else {
             (self.place + 1..self.visits.len()).find(is_wanted)
         };
-        self.place = found?;
-        Some(self.visits[self.place].clone())
+        let found = found?;
+        let before = &mut self.visits[self.place];
+        before.spot = before.spot.and(left);
+        self.place = found;
+        let visit = &self.visits[found];
+        let spot = visit.spot.filter(|_| visit.path == now);
+        Some((visit.path.clone(), spot))
     }
 
     pub fn rename(&mut self, old: &Path, new: &Path) {
-        for visit in self.visits.iter_mut().filter(|visit| *visit == old) {
-            new.clone_into(visit);
+        for visit in self.visits.iter_mut().filter(|visit| visit.path == old) {
+            new.clone_into(&mut visit.path);
         }
     }
 }
@@ -306,30 +344,63 @@ mod tests {
 
     #[test]
     fn walks_back_and_forward() {
-        let mut trail = Trail::default();
+        let mut trail = Trail::<usize>::default();
         let any = |_: &Path| true;
-        assert_eq!(trail.step(true, any), None);
+        let walk = |trail: &mut Trail<usize>, is_back, can_open: fn(&Path) -> bool| {
+            trail.step(is_back, Some(0), can_open).map(|(path, _)| path)
+        };
+        assert_eq!(walk(&mut trail, true, any), None);
         for name in ["a", "b", "b", "c"] {
             trail.visit(Path::new(name));
         }
-        assert_eq!(trail.step(false, any), None);
-        assert_eq!(trail.step(true, any), Some("b".into()));
-        assert_eq!(trail.step(true, any), Some("a".into()));
-        assert_eq!(trail.step(true, any), None);
+        assert_eq!(walk(&mut trail, false, any), None);
+        assert_eq!(walk(&mut trail, true, any), Some("b".into()));
+        assert_eq!(walk(&mut trail, true, any), Some("a".into()));
+        assert_eq!(walk(&mut trail, true, any), None);
         assert_eq!(
-            trail.step(false, |path| path != Path::new("b")),
+            walk(&mut trail, false, |path| path != Path::new("b")),
             Some("c".into()),
             "a lost file is passed over"
         );
-        trail.step(true, any);
+        walk(&mut trail, true, any);
         trail.visit(Path::new("d"));
-        assert_eq!(trail.step(false, any), None, "a new way forgets the old one");
+        assert_eq!(
+            walk(&mut trail, false, any),
+            None,
+            "a new way forgets the old one"
+        );
         trail.rename(Path::new("b"), Path::new("e"));
-        assert_eq!(trail.step(true, any), Some("e".into()));
+        assert_eq!(walk(&mut trail, true, any), Some("e".into()));
         for place in 0..LONGEST_TRAIL * 2 {
             trail.visit(Path::new(&place.to_string()));
         }
-        let steps = std::iter::from_fn(|| trail.step(true, any)).count();
+        let steps = std::iter::from_fn(|| walk(&mut trail, true, any)).count();
         assert_eq!(steps, LONGEST_TRAIL - 1, "old visits are forgotten");
+    }
+
+    #[test]
+    fn walks_through_jumps_in_one_file() {
+        let mut trail = Trail::default();
+        let step = |trail: &mut Trail<i32>, is_back, left| {
+            let step = trail.step(is_back, Some(left), |_| true)?;
+            Some((step.0.to_str().unwrap().to_owned(), step.1))
+        };
+        let at = |path: &str, spot| Some((path.to_owned(), spot));
+        trail.visit(Path::new("a"));
+        trail.jump(10, 500);
+        trail.jump(510, 900);
+        trail.visit(Path::new("a"));
+        assert_eq!(step(&mut trail, true, 920), at("a", Some(510)));
+        assert_eq!(step(&mut trail, true, 515), at("a", Some(10)));
+        assert_eq!(step(&mut trail, true, 0), None);
+        assert_eq!(step(&mut trail, false, 12), at("a", Some(515)));
+        assert_eq!(step(&mut trail, false, 520), at("a", Some(920)));
+        trail.visit(Path::new("b"));
+        assert_eq!(
+            step(&mut trail, true, 7),
+            at("a", None),
+            "a file remembers its place itself"
+        );
+        assert_eq!(step(&mut trail, true, 930), at("a", Some(520)));
     }
 }

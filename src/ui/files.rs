@@ -146,7 +146,7 @@ pub struct Files {
     group: RefCell<Vec<Rc<Tab>>>,
     places: RefCell<HashMap<PathBuf, Place>>,
     closed: RefCell<Vec<Closed>>,
-    trail: RefCell<Trail>,
+    trail: RefCell<Trail<Place>>,
     preview: RefCell<Option<Preview>>,
     preview_page: RefCell<Option<(Retained<Editor>, Retained<NSScrollView>)>>,
     watch: RefCell<Vec<Watch>>,
@@ -971,10 +971,20 @@ impl Files {
     }
 
     pub fn step(&self, is_back: bool) {
-        let path = self.trail.borrow_mut().step(is_back, |path| self.has_page(path));
-        let Some(path) = path else {
+        let left = self.editor().map(|editor| editor.place());
+        let step = self
+            .trail
+            .borrow_mut()
+            .step(is_back, left, |path| self.has_page(path));
+        let Some((path, spot)) = step else {
             return;
         };
+        if let (Some(spot), Some(editor)) = (spot, self.editor()) {
+            self.end_past();
+            editor.come_back(&spot);
+            self.focus_page();
+            return;
+        }
         let tab = self.all().into_iter().find(|tab| *tab.path.borrow() == path);
         match tab {
             Some(tab) => self.activate(&tab),
@@ -1347,9 +1357,15 @@ impl Files {
         let section = links::section(target).map(decoded);
         let Some(document) = links::local_document(target) else {
             let section = section.filter(|_| target.starts_with('#'));
-            if let (Some(section), Some(editor)) = (section, self.front_editor())
-                && !editor.go_to_section(&section)
-            {
+            let (Some(section), Some(editor)) = (section, self.front_editor()) else {
+                return;
+            };
+            let left = editor.place();
+            if editor.go_to_section(&section) {
+                if !self.is_in_past() {
+                    self.trail.borrow_mut().jump(left, editor.place());
+                }
+            } else {
                 let reason = io::Error::other("there is no such heading");
                 self.error("Cannot find", Path::new(&section), &reason);
             }

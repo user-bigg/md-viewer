@@ -28,6 +28,13 @@ impl Editor {
         }
     }
 
+    pub fn come_back(&self, place: &Place) {
+        self.go_to(&Place {
+            is_editing: self.isEditable(),
+            ..*place
+        });
+    }
+
     pub fn go_to(&self, place: &Place) {
         let length = self.string().length();
         let start = place.selection.location.min(length);

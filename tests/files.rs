@@ -233,6 +233,9 @@ fn main() {
     cases.run("own_undo", || own_undo(&Desk::new(mtm, "own-undo")));
     cases.run("closing_tabs", || closing_tabs(&Desk::new(mtm, "tabs")));
     cases.run("walking", || walking(&Desk::new(mtm, "walking")));
+    cases.run("walking_in_a_file", || {
+        walking_in_a_file(&Desk::new(mtm, "headings"))
+    });
     cases.run("new_file", || new_file(&Desk::new(mtm, "new")));
     cases.run("forgetting_closed_pages", || {
         forgetting_closed_pages(&Desk::new(mtm, "memory"))
@@ -1378,6 +1381,39 @@ fn walking(desk: &Desk) {
     fs::remove_file(&b).unwrap();
     desk.files.step(false);
     assert_eq!(desk.tabs(), ["[c]"]);
+}
+
+fn walking_in_a_file(desk: &Desk) {
+    let filler = "a line\n\n".repeat(100);
+    let text = format!("start\n\n{filler}## One\n\n{filler}## Two\n\n{filler}");
+    let (a, b) = (desk.file("a.md", &text), desk.file("b.md", "bbb"));
+    desk.files.open(&b);
+    desk.files.open_beside(&a);
+    desk.editor().scrollRangeToVisible(NSRange::new(600, 0));
+    let left = desk.top_line();
+    desk.editor().open_target("#one");
+    let one = desk.top_line();
+    desk.editor().open_target("#two");
+    let two = desk.top_line();
+    assert!(left.0 < one.0 && one.0 < two.0, "{left:?} {one:?} {two:?}");
+    desk.files.step(true);
+    assert_eq!(desk.top_line(), one);
+    desk.files.step(true);
+    assert_eq!(desk.top_line(), left, "back to the line with the link");
+    assert_eq!(desk.tabs(), ["b", "[a]"]);
+    assert!(desk.editor().window().is_some());
+    desk.files.step(false);
+    desk.files.step(false);
+    assert_eq!(desk.top_line(), two);
+    desk.files.step(false);
+    assert_eq!(desk.top_line(), two, "nothing comes after the last jump");
+
+    desk.editor().setEditable(true);
+    desk.files.step(true);
+    assert!(desk.editor().isEditable(), "going back does not end editing");
+    desk.files.step(true);
+    desk.files.step(true);
+    assert_eq!(desk.tabs(), ["[b]", "a"], "then the walk goes on through files");
 }
 
 fn new_file(desk: &Desk) {
