@@ -8,10 +8,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSFont, NSFontAttributeName, NSKernAttributeName, NSParagraphStyle, NSParagraphStyleAttributeName,
-    NSTextContainer, NSTextContentStorage, NSTextLayoutManager, NSTextLayoutManagerSegmentOptions,
-    NSTextLayoutManagerSegmentType, NSTextLineFragment, NSTextLocation, NSTextRange, NSTextSelection,
-    NSTextSelectionDataSource, NSTextSelectionGranularity, NSTextSelectionNavigation,
-    NSTextSelectionNavigationModifier, NSTextStorageObserving,
+    NSTextContainer, NSTextContentStorage, NSTextLayoutFragment, NSTextLayoutManager,
+    NSTextLayoutManagerSegmentOptions, NSTextLayoutManagerSegmentType, NSTextLineFragment, NSTextLocation,
+    NSTextRange, NSTextSelection, NSTextSelectionDataSource, NSTextSelectionGranularity,
+    NSTextSelectionNavigation, NSTextSelectionNavigationModifier, NSTextStorageObserving,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSNumber, NSRange, NSString};
@@ -19,6 +19,7 @@ use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSNumber, NSRa
 use crate::core::style::TableMode;
 
 use super::{
+    content::search_place,
     fragment::{Decoration, Fragment},
     tables::is_right_to_left,
 };
@@ -36,7 +37,6 @@ const CLOSED_CARET: f64 = -100_000.0;
 #[derive(Default)]
 pub struct LayoutIvars {
     closes_prefixes: Cell<bool>,
-    has_old_heights: Cell<bool>,
 }
 
 define_class!(
@@ -58,8 +58,17 @@ define_class!(
             let end = range.and_then(|range| self.place(&range.endLocation()));
             let has_text = range.is_some_and(|range| !range.isEmpty());
             let is_selection = kind == NSTextLayoutManagerSegmentType::Selection;
+            let seen = self.textViewportLayoutController().viewportBounds();
+            let seen = seen.origin.y..seen.origin.y + seen.size.height;
+            let is_seen = |frame: &CGRect| {
+                let bottom = frame.origin.y + frame.size.height;
+                seen.is_empty() || frame.origin.y < seen.end && bottom > seen.start
+            };
             let fitted = RcBlock::new(
                 |part: *mut NSTextRange, frame: CGRect, baseline: f64, container: NonNull<NSTextContainer>| {
+                    if has_text && !is_seen(&frame) {
+                        return block.call((part, frame, baseline, container));
+                    }
                     let mut left = frame.origin.x;
                     let mut right = left + frame.size.width;
                     if let Some(start) = start.as_ref().filter(|start| start.is_at(left, &frame)) {
@@ -68,13 +77,13 @@ define_class!(
                     if let Some(end) = end.as_ref().filter(|end| end.is_at(right, &frame)) {
                         right += end.shift;
                     } else if has_text
-                        && let Some(end) = self.line_end(&frame).filter(|end| end.is_at(right, &frame))
+                        && let Some(end) = self.line_end(part, &frame).filter(|end| end.is_at(right, &frame))
                     {
                         right += end.shift;
                     }
                     if is_selection
                         && frame.size.width > 0.0
-                        && let Some((first, last)) = self.text_edges(&frame)
+                        && let Some((first, last)) = self.text_edges(part, &frame)
                     {
                         left = left.max(first);
                         right = right.min(last);
@@ -102,19 +111,8 @@ define_class!(
         }
 
         #[unsafe(method(ensureLayoutForBounds:))]
-        fn ensure_layout(&self, mut bounds: CGRect) {
-            if self.ivars().has_old_heights.take() {
-                let whole = self.documentRange();
-                self.invalidateLayoutForRange(&whole);
-                let end = whole.endLocation();
-                let last = self.locationFromLocation_withOffset(&end, -1).unwrap_or(end);
-                let range = NSTextRange::initWithLocation(NSTextRange::alloc(), &last);
-                self.ensureLayoutForRange(&range);
-                if let Some(last) = self.textLayoutFragmentForLocation(&last) {
-                    bounds.origin.y = bounds.origin.y.min(last.layoutFragmentFrame().origin.y);
-                }
-            }
-            let _: () = unsafe { msg_send![super(self), ensureLayoutForBounds: bounds] };
+        fn ensure_layout(&self, bounds: CGRect) {
+            search_place(|| unsafe { msg_send![super(self), ensureLayoutForBounds: bounds] });
         }
 
         #[unsafe(method_id(textRangeForSelectionGranularity:enclosingLocation:))]
@@ -256,10 +254,6 @@ impl Layout {
         Some((line, frame, start))
     }
 
-    pub fn distrust_heights(&self) {
-        self.ivars().has_old_heights.set(true);
-    }
-
     pub fn close_prefixes(&self, is_closed: bool) -> bool {
         let before = self.ivars().closes_prefixes.replace(is_closed);
         if before != is_closed {
@@ -326,9 +320,16 @@ impl Layout {
         place_in(&line, &frame, index)
     }
 
-    fn line_end(&self, frame: &CGRect) -> Option<Place> {
+    fn fragment_of(&self, part: *mut NSTextRange, middle: CGPoint) -> Option<Retained<NSTextLayoutFragment>> {
+        match unsafe { part.as_ref() } {
+            Some(part) => self.textLayoutFragmentForLocation(&part.location()),
+            None => self.textLayoutFragmentForPosition(middle),
+        }
+    }
+
+    fn line_end(&self, part: *mut NSTextRange, frame: &CGRect) -> Option<Place> {
         let middle = frame.origin.y + frame.size.height / 2.0;
-        let fragment = self.textLayoutFragmentForPosition(CGPoint::new(frame.origin.x, middle))?;
+        let fragment = self.fragment_of(part, CGPoint::new(frame.origin.x, middle))?;
         let whole = fragment.layoutFragmentFrame();
         let lines = fragment.downcast::<Fragment>().ok()?.lines()?;
         let is_above = |line: &Retained<NSTextLineFragment>| {
@@ -345,9 +346,9 @@ impl Layout {
         place_in(&line, &whole, end)
     }
 
-    fn text_edges(&self, frame: &CGRect) -> Option<(f64, f64)> {
+    fn text_edges(&self, part: *mut NSTextRange, frame: &CGRect) -> Option<(f64, f64)> {
         let middle = frame.origin.y + frame.size.height / 2.0;
-        let fragment = self.textLayoutFragmentForPosition(CGPoint::new(frame.origin.x, middle))?;
+        let fragment = self.fragment_of(part, CGPoint::new(frame.origin.x, middle))?;
         let top = fragment.layoutFragmentFrame().origin.y;
         let fragment = fragment.downcast::<Fragment>().ok()?;
         let line = fragment.lines()?.firstObject()?;

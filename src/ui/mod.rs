@@ -3,6 +3,7 @@ pub mod app;
 mod background;
 pub mod browser;
 mod colors;
+mod content;
 pub mod desk;
 mod drops;
 pub mod editor;

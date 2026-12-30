@@ -17,14 +17,15 @@ use md_viewer::ui::{
     editor::Editor,
     files::{Ask, Files, SettingsPage, Unsaved},
     menu,
+    palette::Mode,
     settings::Preferences,
     tabs::Side,
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFont,
-    NSFontAttributeName, NSStandardKeyBindingResponding, NSTextInputClient, NSTextSelectionDataSource,
-    NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
+    NSFontAttributeName, NSFontDescriptorSymbolicTraits, NSStandardKeyBindingResponding, NSTextInputClient,
+    NSTextSelectionDataSource, NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSDate, NSNotFound, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
@@ -282,7 +283,42 @@ fn main() {
     });
     cases.run("clicking_versions", || clicking_versions(mtm));
     cases.run("many_tabs", || many_tabs(mtm));
+    cases.run("palette_while_composing", || palette_while_composing(mtm));
     cases.finish("files");
+}
+
+fn palette_while_composing(mtm: MainThreadMarker) {
+    let base = Desk::new(mtm, "composing");
+    let path = base.file("a.md", "**bold** text");
+    let ask = Box::new(base.answers.clone());
+    let desk = desk::Desk::new(mtm, ask, base.folder.join("settings.md"), || {}, None);
+    desk.files.open(&path);
+    let editor = desk.files.editor().unwrap();
+    editor.setEditable(true);
+    desk.window.makeFirstResponder(Some(&editor));
+    editor.setSelectedRange(NSRange::new(8, 0));
+    let nowhere = NSRange::new(NSNotFound as usize, 0);
+    let text = NSString::from_str(" **に**");
+    unsafe {
+        editor.setMarkedText_selectedRange_replacementRange(&text, NSRange::new(6, 0), nowhere);
+    }
+    desk.browser.open_palette(Mode::Names);
+    assert!(!editor.hasMarkedText(), "the palette ends the input");
+    assert_eq!(editor.source(), "**bold** **に** text");
+    let storage = unsafe { editor.textStorage() }.unwrap();
+    let font =
+        unsafe { storage.attribute_atIndex_effectiveRange(NSFontAttributeName, 11, std::ptr::null_mut()) };
+    let traits = font
+        .unwrap()
+        .downcast::<NSFont>()
+        .unwrap()
+        .fontDescriptor()
+        .symbolicTraits();
+    assert!(
+        traits.contains(NSFontDescriptorSymbolicTraits::TraitBold),
+        "the typed text is styled at once"
+    );
+    desk.browser.palette().close();
 }
 
 fn saving_while_composing(desk: &Desk) {

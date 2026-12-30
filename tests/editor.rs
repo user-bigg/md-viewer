@@ -13,7 +13,7 @@ mod common;
 use common::{Cases, grows_evenly, wait};
 use objc2::{
     AnyThread, MainThreadMarker, MainThreadOnly, msg_send,
-    rc::Retained,
+    rc::{Retained, autoreleasepool},
     runtime::{AnyObject, Bool, Sel},
     sel,
 };
@@ -21,7 +21,8 @@ use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSFont, NSFontAttributeName, NSKernAttributeName, NSMenuItem, NSParagraphStyle,
     NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeString,
-    NSStandardKeyBindingResponding, NSTextContainer, NSTextField, NSTextFinderAction, NSTextInputClient,
+    NSStandardKeyBindingResponding, NSTextContainer, NSTextContentManagerEnumerationOptions, NSTextElement,
+    NSTextElementProvider, NSTextField, NSTextFinderAction, NSTextInputClient,
     NSTextLayoutManagerSegmentOptions, NSTextLayoutManagerSegmentType, NSTextParagraph, NSTextRange,
     NSTextSelectionDataSource, NSView, NSWindow, NSWindowStyleMask,
 };
@@ -46,6 +47,11 @@ fn main() {
     cases.run("tables", || check_tables(&window, &editor));
     cases.run("writing_tools", || check_writing_tools(&window, &editor));
     cases.run("shrinking_text", || check_shrinking_text(&window, &editor));
+    cases.run("composing_over_text", || check_composing_over_text(mtm));
+    cases.run("search_back", || check_search_back(&window, &editor));
+    cases.run("undo_while_composing", || {
+        check_undo_while_composing(&window, &editor)
+    });
     cases.run("escaped_pipes", || check_escaped_pipes(&window, &editor));
     cases.run("copy_while_composing", || {
         check_copy_while_composing(&window, &editor)
@@ -1147,6 +1153,92 @@ fn check_shrinking_text(window: &NSWindow, editor: &Editor) {
         NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
         draw(window);
         assert_eq!(editor.string().length(), line.len() * 300);
+    }
+}
+
+fn check_composing_over_text(mtm: MainThreadMarker) {
+    let _done = stop_if_stuck("composing over a selection");
+    let (window, editor) = open(mtm, "");
+    window.setAlphaValue(0.0);
+    window.orderBack(None);
+    window.setContentSize(NSSize::new(635.0, 725.0));
+    let row = "длинный текст в ячейке ".repeat(8);
+    let table = format!("| Имя | Описание |\n|---|---|\n| короткое | {row} |\n| x | да |\n");
+    edit(&window, &editor, &table.repeat(200));
+    let part = |from: usize, to: usize| {
+        let length = editor.string().length();
+        let start = length * from / 1_000;
+        NSRange::new(start, length * to / 1_000 - start)
+    };
+    let compose = |text: &str, range: NSRange| {
+        let text = NSString::from_str(text);
+        let end = NSRange::new(text.length(), 0);
+        unsafe { editor.setMarkedText_selectedRange_replacementRange(&text, end, range) };
+    };
+    let refresh = || {
+        editor.enclosingScrollView().unwrap().displayIfNeeded();
+        window.displayIfNeeded();
+    };
+    let nowhere = NSRange::new(NSNotFound as usize, 0);
+    let steps: [&dyn Fn(); 9] = [
+        &|| compose("n", part(122, 661)),
+        &|| unsafe { msg_send![&*editor, undo: None::<&AnyObject>] },
+        &|| unsafe { msg_send![&*editor, redo: None::<&AnyObject>] },
+        &|| compose("漢", part(580, 908)),
+        &|| NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.0)),
+        &|| unsafe { editor.insertText_replacementRange(&NSString::from_str("語"), nowhere) },
+        &|| compose("", part(577, 937)),
+        &refresh,
+        &|| editor.setSelectedRange(part(678, 984)),
+    ];
+    for step in steps {
+        autoreleasepool(|_| step());
+    }
+    autoreleasepool(|_| refresh());
+    window.orderOut(None);
+}
+
+fn check_search_back(window: &NSWindow, editor: &Editor) {
+    edit(window, editor, "one\n\ntwo\n\nthree");
+    let content = editor.textContentStorage().unwrap();
+    let last = RefCell::new(None);
+    let look = RcBlock::new(|element: NonNull<NSTextElement>| {
+        let paragraph = unsafe { element.as_ref() }.downcast_ref::<NSTextParagraph>();
+        *last.borrow_mut() = paragraph.map(|paragraph| paragraph.attributedString().string().to_string());
+        Bool::NO
+    });
+    let back = NSTextContentManagerEnumerationOptions::Reverse;
+    content.enumerateTextElementsFromLocation_options_usingBlock(None, back, &look);
+    assert_eq!(
+        last.borrow().as_deref(),
+        Some("three"),
+        "a search back starts at the end"
+    );
+}
+
+fn check_undo_while_composing(window: &NSWindow, editor: &Editor) {
+    let nowhere = NSRange::new(NSNotFound as usize, 0);
+    let text = NSString::from_str("に");
+    let source = "a line of text\n".repeat(300);
+    let item = NSMenuItem::new(editor.mtm());
+    unsafe { item.setAction(Some(sel!(undo:))) };
+    let can_undo = || -> bool { unsafe { msg_send![editor, validateMenuItem: &*item] } };
+    edit(window, editor, &source);
+    assert!(!can_undo());
+    for (start, length) in [(200, 4_000), (0, 0), (4_100, 400)] {
+        edit(window, editor, &source);
+        editor.setSelectedRange(NSRange::new(start, length));
+        unsafe { editor.setMarkedText_selectedRange_replacementRange(&text, NSRange::new(1, 0), nowhere) };
+        assert!(can_undo());
+        while editor.undoManager().unwrap().canUndo() {
+            let _: () = unsafe { msg_send![editor, undo: None::<&AnyObject>] };
+            assert!(!editor.hasMarkedText());
+            draw(window);
+        }
+        assert_eq!(editor.source(), source);
+        let _: () = unsafe { msg_send![editor, redo: None::<&AnyObject>] };
+        draw(window);
+        assert!(editor.source().contains('に'));
     }
 }
 

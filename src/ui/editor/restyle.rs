@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use objc2::{DefinedClass, msg_send, runtime::AnyObject, sel};
 use objc2_app_kit::NSTextInputClient;
-use objc2_foundation::{NSInteger, NSRange};
+use objc2_foundation::NSRange;
 
 use super::{BOM, Editor, State};
 use crate::core::{
@@ -11,8 +11,6 @@ use crate::core::{
     style::StyledLine,
 };
 use crate::ui::styler::Styler;
-
-pub(super) const LARGE_CUT: NSInteger = 2_000;
 
 impl Editor {
     pub(super) fn follow_selection(&self) {
@@ -69,8 +67,6 @@ impl Editor {
         let old_range = head..state.blocks.len() - rest;
         let new_range = head..blocks.len() - rest;
 
-        let end = |blocks: &[Block]| blocks.last().map_or(0, |block| block.start + block.len);
-        let is_shorter = end(&blocks) + LARGE_CUT.unsigned_abs() < end(&state.blocks);
         let old = state.style_all(old_range);
         state.blocks = blocks;
         state.caret = caret;
@@ -93,9 +89,6 @@ impl Editor {
         let last = last.max(new.len() - suffix);
         self.apply(&mut state, &new[first..last]);
         drop(state);
-        if is_shorter && let Some(layout) = self.own_layout() {
-            layout.distrust_heights();
-        }
         self.settle();
         if !is_marked && let Some(call) = self.ivars().on_edited.get() {
             call();

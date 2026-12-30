@@ -192,6 +192,9 @@ impl Browser {
 
     pub fn open_palette(&self, mode: Mode) {
         self.files.end_past();
+        if let Some(editor) = self.files.editor() {
+            editor.finish_input();
+        }
         *self.opened_on.borrow_mut() = self.files.current_path();
         self.palette.open(mode, &self.window);
         self.refresh();

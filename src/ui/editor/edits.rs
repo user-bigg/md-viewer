@@ -109,11 +109,7 @@ impl Editor {
     }
 
     pub fn toggle_task(&self, location: usize) -> bool {
-        if self.hasMarkedText() {
-            self.unmarkText();
-            self.ivars().stale.set(true);
-        }
-        self.restyle_changes();
+        self.finish_input();
         let mark = {
             let state = self.ivars().state.borrow();
             let Some(index) = block_at(&state.blocks, location) else {

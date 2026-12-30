@@ -18,9 +18,10 @@ use objc2_app_kit::{
     NSAttributedStringNSExtendedStringDrawing, NSBezierPath, NSColor, NSCompositingOperation, NSFont,
     NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
     NSImageSymbolConfiguration, NSLayoutManager, NSLineCapStyle, NSLineJoinStyle, NSStringDrawing,
-    NSStringDrawingOptions, NSTextContainer, NSTextElement, NSTextLayoutFragment,
-    NSTextLayoutManagerSegmentOptions, NSTextLayoutManagerSegmentType, NSTextLineFragment, NSTextParagraph,
-    NSTextRange, NSTextSelectionDataSource, NSTextStorage,
+    NSStringDrawingOptions, NSTextContainer, NSTextContentStorage, NSTextElement, NSTextElementProvider,
+    NSTextLayoutFragment, NSTextLayoutManagerSegmentOptions, NSTextLayoutManagerSegmentType,
+    NSTextLineFragment, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTextStorage,
+    NSTextStorageObserving,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
@@ -30,6 +31,7 @@ use objc2_foundation::{
 
 use super::{
     colors,
+    content::is_search_lost,
     editor::{Editor, FormNote, meets},
     images::Picture,
     layout::{edge, has_right_to_left},
@@ -91,6 +93,18 @@ define_class!(
     pub struct Fragment;
 
     impl Fragment {
+        #[unsafe(method_id(rangeInElement))]
+        fn range_in_element(&self) -> Retained<NSTextRange> {
+            let end = match is_search_lost() {
+                true => self.textLayoutManager().map(|manager| manager.documentRange().endLocation()),
+                false => None,
+            };
+            match end {
+                Some(end) => NSTextRange::initWithLocation(NSTextRange::alloc(), &end),
+                None => unsafe { msg_send![super(self), rangeInElement] },
+            }
+        }
+
         #[unsafe(method(renderingSurfaceBounds))]
         fn rendering_surface_bounds(&self) -> CGRect {
             let bounds: CGRect = unsafe { msg_send![super(self), renderingSurfaceBounds] };
@@ -142,7 +156,7 @@ impl Fragment {
 
     fn text(&self) -> Option<Retained<NSAttributedString>> {
         let paragraph = self.textElement()?.downcast::<NSTextParagraph>().ok()?;
-        Some(paragraph.attributedString())
+        is_in_text(&paragraph).then(|| paragraph.attributedString())
     }
 
     pub fn new(element: &NSTextElement, range: Option<&NSTextRange>) -> Retained<Self> {
@@ -690,6 +704,18 @@ pub struct Badge {
 
 const BASIC_LABEL_LEN: usize = 6;
 const PLACEHOLDER: &str = "\u{A0}";
+
+fn is_in_text(paragraph: &NSTextParagraph) -> bool {
+    let content = paragraph.textContentManager();
+    let content = content.and_then(|content| content.downcast::<NSTextContentStorage>().ok());
+    let (Some(content), Some(range)) = (content, paragraph.elementRange()) else {
+        return true;
+    };
+    let start = content.documentRange().location();
+    let end = content.offsetFromLocation_toLocation(&start, &range.endLocation());
+    let length = content.textStorage().map_or(0, |storage| storage.length());
+    usize::try_from(end).is_ok_and(|end| end <= length)
+}
 
 pub fn with_visible_specials(storage: &NSTextStorage, range: NSRange) -> Option<Retained<NSTextParagraph>> {
     if range.length == 0 || range.end() > storage.length() {

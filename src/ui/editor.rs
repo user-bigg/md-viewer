@@ -14,7 +14,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSAutoresizingMaskOptions, NSColor, NSDragOperation, NSEvent, NSEventModifierFlags,
-    NSEventType, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSTextContainer,
+    NSEventType, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScrollView, NSTextContainer,
     NSTextContentManagerDelegate, NSTextContentStorage, NSTextContentStorageDelegate, NSTextDelegate,
     NSTextElement, NSTextFinderAction, NSTextInputClient, NSTextLayoutFragment, NSTextLayoutManager,
     NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextStorage, NSTextStorageDelegate,
@@ -29,6 +29,7 @@ use objc2_foundation::{
 };
 
 use super::{
+    content::Content,
     drops,
     finder::Finder,
     fragment::{self, Fragment},
@@ -58,7 +59,7 @@ mod place;
 mod restyle;
 mod width;
 
-use restyle::{LARGE_CUT, block_at};
+use restyle::block_at;
 
 type FilesHandler = Box<dyn Fn(Vec<PathBuf>)>;
 type PressHandler = Box<dyn Fn(&Editor)>;
@@ -98,7 +99,7 @@ pub struct Ivars {
     on_edited: OnceCell<Box<dyn Fn()>>,
     on_link: OnceCell<LinkHandler>,
     finder: OnceCell<Retained<Finder>>,
-    content: OnceCell<Retained<NSTextContentStorage>>,
+    content: OnceCell<Retained<Content>>,
     hints: RefCell<Vec<NSToolTipTag>>,
     hinted: RefCell<Vec<(NSRect, String)>>,
     selects_drawn: Cell<bool>,
@@ -236,6 +237,30 @@ define_class!(
             self.ivars().undo.get().filter(|_| !self.ivars().is_form.get() && !self.ivars().is_reading.get()).cloned()
         }
 
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            self.finish_input();
+            if let Some(undo) = self.undoManager().filter(|undo| undo.canUndo()) {
+                undo.undo();
+            }
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            self.finish_input();
+            if let Some(undo) = self.undoManager().filter(|undo| undo.canRedo()) {
+                undo.redo();
+            }
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            match self.may_undo(item) {
+                Some(is_possible) => is_possible,
+                None => unsafe { msg_send![super(self), validateMenuItem: item] },
+            }
+        }
+
         #[unsafe(method(undoFinished:))]
         fn undo_finished(&self, _notification: &NSNotification) {
             self.restyle_changes();
@@ -250,6 +275,7 @@ define_class!(
 
         #[unsafe(method(resignFirstResponder))]
         fn resign_first_responder(&self) -> bool {
+            self.finish_input();
             let accepted: bool = unsafe { msg_send![super(self), resignFirstResponder] };
             if accepted {
                 self.ivars().focused.set(false);
@@ -597,11 +623,6 @@ define_class!(
                 if let Some(finder) = self.finder() {
                     finder.text_changes();
                 }
-                if delta < -LARGE_CUT
-                    && let Some(layout) = self.own_layout()
-                {
-                    layout.distrust_heights();
-                }
                 let changed = &self.ivars().changed;
                 let moved = |place: usize| {
                     if place > range.location {
@@ -659,7 +680,7 @@ define_class!(
 
 impl Editor {
     pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
-        let content = NSTextContentStorage::new();
+        let content = Content::new();
         let layout = Layout::new();
         let size = NSSize::new(frame.size.width, f64::MAX);
         let container = NSTextContainer::initWithSize(NSTextContainer::alloc(), size);
@@ -784,12 +805,35 @@ impl Editor {
         self.ivars().text_mark.get()
     }
 
+    fn may_undo(&self, item: &NSMenuItem) -> Option<bool> {
+        let is_undo = item.action() == Some(sel!(undo:));
+        if !is_undo && item.action() != Some(sel!(redo:)) {
+            return None;
+        }
+        let Some(undo) = self.undoManager() else {
+            return Some(false);
+        };
+        let (title, is_possible) = match is_undo {
+            true => (undo.undoMenuItemTitle(), undo.canUndo() || self.hasMarkedText()),
+            false => (undo.redoMenuItemTitle(), undo.canRedo()),
+        };
+        item.setTitle(&title);
+        Some(is_possible)
+    }
+
     pub fn finish_input(&self) {
+        self.end_composition();
+        self.restyle_changes();
+    }
+
+    fn end_composition(&self) {
         if self.hasMarkedText() {
             self.unmarkText();
+            if let Some(context) = self.inputContext() {
+                context.discardMarkedText();
+            }
             self.ivars().stale.set(true);
         }
-        self.restyle_changes();
     }
 
     pub fn finder(&self) -> Option<&Finder> {
