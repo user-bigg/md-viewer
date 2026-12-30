@@ -150,7 +150,7 @@ impl TabBar {
         let (start, middle) = self.free_place();
         let room = (self.bounds().size.width - start - theme::TAB_EDGE).max(0.0);
         let natural: Vec<f64> = tabs.iter().map(|tab| tab.natural_width()).collect();
-        let current = tabs.iter().position(|tab| tab.is_current()).unwrap_or(0);
+        let current = tabs.iter().position(|tab| tab.is_current());
         let fit = tabs::fit(
             &natural,
             room,

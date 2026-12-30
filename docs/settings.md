@@ -4,7 +4,7 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 
 ## What belongs there
 
-- Only what a person chooses: the theme and the shortcuts. The size of the text and the place of the window stay in the system preferences, because the app changes them by itself, and a file that changes by itself is hard to edit and to share.
+- Only what a person chooses: the theme, the shortcuts and whether the last tabs come back. The size of the text and the place of the window stay in the system preferences, because the app changes them by itself, and a file that changes by itself is hard to edit and to share.
 - Before adding a setting, try to find the answer in the document or the system. The indent of code, for example, comes from the code.
 
 ## Opening and applying
@@ -19,7 +19,7 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 
 ## Reading
 
-- The file is read line by line, and every line stands alone: a checkbox with the name of a theme, a table row with the name of an action. Order, headings and other text do not matter, so people may add notes, and one mistake does not cost the rest. Lines inside a closed code block are examples and do not count.
+- The file is read line by line, and every line stands alone: a checkbox with the name of a theme or with “Open the last tabs”, a table row with the name of an action. Order, headings and other text do not matter, so people may add notes, and one mistake does not cost the rest. Lines inside a closed code block are examples and do not count.
 - A shortcut needs `⌘` or `⌃`, otherwise it would take a letter away from typing. Function keys may stand alone. Shortcuts that every Mac app shares, such as `⌘C` and `⌘W`, and the numbers of tabs cannot be taken.
 - An action keeps its usual shortcut when its line is missing or wrong. If another action took that shortcut, it stays without one. Mistakes made in the file by hand are explained while the page is open.
 - A file that cannot be recognized at all, for example half written by another program, changes nothing while the app runs.

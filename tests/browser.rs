@@ -137,6 +137,9 @@ fn main() {
     sidebar(&desk);
     palette(&desk);
     content_search(&desk);
+    preview(&desk);
+    commands_during_preview(&desk);
+    changing_projects(&desk);
     fs::remove_dir_all(&desk.folder).unwrap();
     check_window_place(mtm);
     println!("browser test passed");
@@ -190,10 +193,26 @@ fn sidebar(desk: &Desk) {
     assert_eq!(desk.rows()[1], "new", "a folder stays collapsed while typing");
     desk.editor().undoManager().unwrap().undo();
 
-    desk.files.open(&desk.folder.join("other/alone.md"));
-    desk.wait("the other folder", || desk.rows() == ["alone"]);
-    desk.files.open(&desk.folder.join("work/README.md"));
-    desk.wait("the first folder", || desk.rows().len() > 3);
+    desk.files.browse(&desk.folder.join("other/alone.md"));
+    desk.wait("both folders", || {
+        let rows = desk.rows();
+        rows[0] == "work" && rows.ends_with(&["other".to_owned(), "alone".to_owned()])
+    });
+    assert!(desk.rows().contains(&"docs".to_owned()));
+    let last = list.numberOfRows() - 1;
+    assert_eq!(list.selectedRow(), last);
+    list.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(last as usize - 1), false);
+    desk.browser.open_palette(Mode::Names);
+    desk.browser.palette().type_query("other");
+    desk.wait("a file by its folder", || desk.found() == ["other/alone.md"]);
+    desk.press(sel!(cancelOperation:));
+    desk.select("note 10");
+    desk.wait("one folder again", || !desk.rows().contains(&"alone".to_owned()));
+    assert!(
+        !desk.rows().contains(&"work".to_owned()),
+        "a single folder needs no name"
+    );
+    desk.files.browse(&desk.folder.join("work/README.md"));
     desk.browser.toggle_sidebar();
     assert!(!desk.browser.is_sidebar_open());
     assert_eq!(
@@ -208,7 +227,7 @@ fn palette(desk: &Desk) {
     desk.browser.open_palette(Mode::Names);
     assert!(palette.is_open());
     desk.wait("all files", || desk.found().len() == 5);
-    assert_eq!(desk.found()[0], "README.md", "recent files come first");
+    assert_eq!(desk.found()[0], "note 10.md", "the previous file comes first");
     palette.type_query("note");
     assert_eq!(desk.found(), ["note 2.md", "note 10.md"]);
     desk.press(sel!(moveDown:));
@@ -259,8 +278,149 @@ fn content_search(desk: &Desk) {
     assert!(size > 1.0, "the source of the found text is visible");
 }
 
+fn preview(desk: &Desk) {
+    let tabs = || -> Vec<String> {
+        let tabs = desk.files.bar().shown();
+        tabs.iter()
+            .map(|tab| format!("{}{}", if tab.is_current() { ">" } else { "" }, tab.text()))
+            .collect()
+    };
+    let palette = desk.browser.palette();
+    let shown = || desk.files.previewed().map(|editor| editor.source());
+    desk.files.open(&desk.folder.join("work/README.md"));
+    desk.editor().setSelectedRange(NSRange::new(3, 0));
+    let before = (tabs(), desk.editor().source(), desk.files.recent_paths());
+
+    desk.browser.open_palette(Mode::Names);
+    desk.wait("the list", || desk.found().len() > 3);
+    assert_ne!(desk.found()[0], "README.md", "the previous tab comes first");
+    let soon = NSDate::dateWithTimeIntervalSinceNow(0.1);
+    NSRunLoop::currentRunLoop().runUntilDate(&soon);
+    assert_eq!(shown(), None, "opening the list changes nothing");
+    palette.type_query("note 10");
+    desk.wait("the found file", || shown().as_deref() == Some("ten"));
+    assert!(desk.files.previewed().unwrap().window().is_some());
+    palette.type_query("note 2");
+    desk.wait("an open tab", || shown().is_some_and(|text| text.contains("two")));
+    assert!(tabs().contains(&">note 2 •".to_owned()), "{:?}", tabs());
+    palette.type_query("");
+    desk.wait("the old page", || shown().is_none());
+    desk.press(sel!(moveDown:));
+    desk.wait("the next row", || shown().is_some());
+    desk.press(sel!(cancelOperation:));
+    assert_eq!(shown(), None);
+    assert_eq!(
+        (tabs(), desk.editor().source(), desk.files.recent_paths()),
+        before
+    );
+    assert_eq!(desk.editor().selectedRange().location, 3);
+    assert!(desk.editor().window().is_some());
+
+    desk.browser.open_palette(Mode::Contents);
+    palette.type_query("Readme");
+    desk.wait("a match in this page", || {
+        desk.files
+            .previewed()
+            .is_some_and(|editor| editor.selectedRange().length == 6)
+    });
+    desk.press(sel!(cancelOperation:));
+    assert_eq!(
+        desk.editor().selectedRange(),
+        NSRange::new(3, 0),
+        "the caret comes back"
+    );
+
+    desk.browser.open_palette(Mode::Names);
+    palette.type_query("note 10");
+    desk.wait("the found file", || shown().as_deref() == Some("ten"));
+    desk.press(sel!(insertNewline:));
+    assert_eq!(shown(), None);
+    assert_eq!(desk.editor().source(), "ten");
+    assert!(tabs().contains(&">note 10".to_owned()));
+}
+
+fn commands_during_preview(desk: &Desk) {
+    let palette = desk.browser.palette();
+    let shown = || desk.files.previewed().map(|editor| editor.source());
+    let (a, b) = (
+        desk.folder.join("work/README.md"),
+        desk.folder.join("work/note 10.md"),
+    );
+    desk.files.open(&b);
+    desk.files.open(&a);
+    let index = {
+        let tabs = desk.files.bar().shown();
+        tabs.iter().position(|tab| tab.text() == "note 10").unwrap()
+    };
+    desk.browser.open_palette(Mode::Names);
+    palette.type_query("note 10");
+    desk.wait("the preview of a tab", || shown().as_deref() == Some("ten"));
+    desk.files.choose_tab(index);
+    assert!(!palette.is_open(), "another tab closes the palette");
+    assert_eq!(desk.editor().source(), "ten");
+    assert!(desk.editor().window().is_some(), "the page is on screen");
+
+    desk.files.open(&a);
+    fs::write(&b, "new words").unwrap();
+    desk.browser.open_palette(Mode::Contents);
+    palette.type_query("words");
+    desk.wait("the text on disk", || shown().as_deref() == Some("new words"));
+    let zoom = desk.files.zoom();
+    desk.files.set_zoom(1.5);
+    assert_eq!(desk.files.previewed().unwrap().zoom(), 1.5);
+    desk.files.set_zoom(zoom);
+    desk.press(sel!(insertNewline:));
+    assert_eq!(desk.editor().source(), "new words");
+    assert_eq!(desk.editor().selectedRange(), NSRange::new(4, 5));
+
+    let long = "start\n\n".to_owned() + &"a line of text\n".repeat(20_000);
+    fs::write(desk.folder.join("work/long.md"), &long).unwrap();
+    desk.browser.open_palette(Mode::Names);
+    desk.wait("the long file", || desk.found().contains(&"long.md".to_owned()));
+    palette.type_query("long");
+    desk.wait("the start of a long file", || {
+        shown().is_some_and(|text| text.starts_with("start") && text.len() < long.len())
+    });
+    desk.press(sel!(insertNewline:));
+    assert_eq!(desk.editor().source(), long);
+}
+
+fn changing_projects(desk: &Desk) {
+    for (path, text) in [
+        ("p/b/docs/x.md", "from first"),
+        ("q/b/docs/x.md", "from second"),
+        ("q/c/docs/y.md", "yyy"),
+    ] {
+        let path = desk.folder.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fs::write(desk.folder.join("p/b/top.md"), "top").unwrap();
+    while desk.files.tab_count() > 1 {
+        desk.files.close_current();
+    }
+    desk.files.open(&desk.folder.join("p/b/top.md"));
+    desk.browser.open_palette(Mode::Names);
+    desk.press(sel!(cancelOperation:));
+    desk.files.open(&desk.folder.join("q/b/docs/x.md"));
+    desk.files.open(&desk.folder.join("q/c/docs/y.md"));
+    let roots = desk.browser.roots();
+    desk.browser.open_palette(Mode::Contents);
+    desk.browser.palette().type_query("from second");
+    desk.wait("the second file", || desk.found().len() == 1);
+    desk.press(sel!(insertNewline:));
+    assert_eq!(
+        desk.editor().source(),
+        "from second",
+        "equal names do not mix files"
+    );
+    let soon = NSDate::dateWithTimeIntervalSinceNow(0.2);
+    NSRunLoop::currentRunLoop().runUntilDate(&soon);
+    assert_eq!(desk.browser.roots(), roots, "a late scan changes no projects");
+}
+
 fn check_window_place(mtm: MainThreadMarker) {
-    let name = NSString::from_str("MDVTestWindow");
+    let name = NSString::from_str(&format!("MDVTestWindow{}", std::process::id()));
     let open = || {
         let frame = NSRect::new(NSPoint::ZERO, NSSize::new(500.0, 400.0));
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable;

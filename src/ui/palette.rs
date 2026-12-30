@@ -4,26 +4,26 @@ use std::{
 };
 
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel},
+    runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{
-    NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType,
-    NSColor, NSControl, NSControlTextEditingDelegate, NSFocusRingType, NSFont, NSFontAttributeName,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSMutableParagraphStyle, NSPanel,
-    NSParagraphStyleAttributeName, NSScrollView, NSTableCellView, NSTableColumn, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextField, NSTextFieldDelegate,
-    NSTextView, NSTitlePosition, NSUserInterfaceItemIdentification, NSView, NSWindow, NSWindowDelegate,
-    NSWindowOrderingMode, NSWindowStyleMask,
+    NSApplication, NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox,
+    NSBoxType, NSColor, NSControl, NSControlTextEditingDelegate, NSEventType, NSFocusRingType, NSFont,
+    NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode,
+    NSMutableParagraphStyle, NSPanel, NSParagraphStyleAttributeName, NSScrollView, NSTableCellView,
+    NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
+    NSTextField, NSTextFieldDelegate, NSTextView, NSTitlePosition, NSUserInterfaceItemIdentification, NSView,
+    NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSIndexSet, NSInteger, NSMutableAttributedString, NSNotification, NSPoint, NSRange, NSRect, NSSize,
     NSString, ns_string,
 };
 
-use super::{colors, theme};
+use super::{colors, rows::QuietRow, theme};
 use crate::core::search::Found;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +48,7 @@ define_class!(
 
 type QueryHandler = Box<dyn Fn(Mode, &str)>;
 type ChoiceHandler = Box<dyn Fn(&Found)>;
+type PreviewHandler = Box<dyn Fn(Option<&Found>)>;
 
 pub struct Ivars {
     panel: Retained<Panel>,
@@ -61,6 +62,11 @@ pub struct Ivars {
     is_nothing: Cell<bool>,
     on_query: OnceCell<QueryHandler>,
     on_choice: OnceCell<ChoiceHandler>,
+    on_preview: OnceCell<PreviewHandler>,
+    on_close: OnceCell<Box<dyn Fn(bool)>>,
+    is_on_page: OnceCell<Box<dyn Fn(NSPoint) -> bool>>,
+    has_stepped: Cell<bool>,
+    previewed: RefCell<Option<Found>>,
 }
 
 define_class!(
@@ -75,7 +81,12 @@ define_class!(
     unsafe impl NSWindowDelegate for Palette {
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _notification: &NSNotification) {
-            self.close();
+            let is_shown = self.ivars().previewed.borrow().is_some();
+            if self.is_open() && is_shown && self.is_page_clicked() {
+                self.choose(self.ivars().table.selectedRow());
+            } else {
+                self.close();
+            }
         }
     }
 
@@ -84,6 +95,7 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for Palette {
         #[unsafe(method(controlTextDidChange:))]
         fn text_did_change(&self, _notification: &NSNotification) {
+            self.ivars().has_stepped.set(false);
             self.ask();
         }
 
@@ -112,6 +124,11 @@ define_class!(
             self.row_view(table, row)
         }
 
+        #[unsafe(method_id(tableView:rowViewForRow:))]
+        fn row(&self, _table: &NSTableView, _row: NSInteger) -> Option<Retained<NSTableRowView>> {
+            Some(QuietRow::create(self.mtm()))
+        }
+
         #[unsafe(method(tableView:shouldSelectRow:))]
         fn should_select(&self, _table: &NSTableView, row: NSInteger) -> bool {
             (row as usize) < self.ivars().found.borrow().len()
@@ -119,6 +136,11 @@ define_class!(
     }
 
     impl Palette {
+        #[unsafe(method(preview))]
+        fn preview_now(&self) {
+            self.preview();
+        }
+
         #[unsafe(method(clicked:))]
         fn clicked(&self, _sender: Option<&AnyObject>) {
             self.choose(self.ivars().table.clickedRow());
@@ -153,8 +175,8 @@ impl Palette {
         back.setContentViewMargins(NSSize::ZERO);
         back.setCornerRadius(theme::PALETTE_RADIUS);
         back.setBorderWidth(1.0);
-        back.setBorderColor(&NSColor::separatorColor());
-        back.setFillColor(&NSColor::textBackgroundColor());
+        back.setBorderColor(&colors::edge());
+        back.setFillColor(&colors::palette());
         let inside = NSView::initWithFrame(NSView::alloc(mtm), frame);
         back.setContentView(Some(&inside));
 
@@ -200,6 +222,11 @@ impl Palette {
             is_nothing: Cell::new(false),
             on_query: OnceCell::new(),
             on_choice: OnceCell::new(),
+            on_preview: OnceCell::new(),
+            on_close: OnceCell::new(),
+            is_on_page: OnceCell::new(),
+            has_stepped: Cell::new(false),
+            previewed: RefCell::default(),
         });
         let palette: Retained<Self> = unsafe { msg_send![super(this), init] };
         let ivars = palette.ivars();
@@ -222,6 +249,71 @@ impl Palette {
 
     pub fn on_choice(&self, call: impl Fn(&Found) + 'static) {
         let _ = self.ivars().on_choice.set(Box::new(call));
+    }
+
+    pub fn on_preview(&self, call: impl Fn(Option<&Found>) + 'static) {
+        let _ = self.ivars().on_preview.set(Box::new(call));
+    }
+
+    pub fn on_close(&self, call: impl Fn(bool) + 'static) {
+        let _ = self.ivars().on_close.set(Box::new(call));
+    }
+
+    pub fn set_page(&self, contains: impl Fn(NSPoint) -> bool + 'static) {
+        let _ = self.ivars().is_on_page.set(Box::new(contains));
+    }
+
+    fn is_page_clicked(&self) -> bool {
+        let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+        let parent = self
+            .ivars()
+            .panel
+            .parentWindow()
+            .map(|parent| parent.windowNumber());
+        event.is_some_and(|event| {
+            event.r#type() == NSEventType::LeftMouseDown
+                && Some(event.windowNumber()) == parent
+                && self
+                    .ivars()
+                    .is_on_page
+                    .get()
+                    .is_some_and(|contains| contains(event.locationInWindow()))
+        })
+    }
+
+    fn preview_soon(&self) {
+        self.forget_plan();
+        let none = None::<&AnyObject>;
+        let _: () = unsafe {
+            msg_send![self, performSelector: sel!(preview), withObject: none, afterDelay: theme::PREVIEW_DELAY]
+        };
+    }
+
+    fn forget_plan(&self) {
+        let class: &AnyClass = NSObject::class();
+        let none = None::<&AnyObject>;
+        let _: () = unsafe {
+            msg_send![class, cancelPreviousPerformRequestsWithTarget: self, selector: sel!(preview), object: none]
+        };
+    }
+
+    fn preview(&self) {
+        let ivars = self.ivars();
+        if !self.is_open() {
+            return;
+        }
+        let is_wanted = ivars.has_stepped.get() || !self.query().trim().is_empty();
+        let row = usize::try_from(ivars.table.selectedRow())
+            .ok()
+            .filter(|_| is_wanted);
+        let found = row.and_then(|row| ivars.found.borrow().get(row).cloned());
+        if *ivars.previewed.borrow() == found {
+            return;
+        }
+        ivars.previewed.borrow_mut().clone_from(&found);
+        if let Some(call) = ivars.on_preview.get() {
+            call(found.as_ref());
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -252,6 +344,7 @@ impl Palette {
             return;
         }
         ivars.mode.set(mode);
+        ivars.has_stepped.set(false);
         let hint = match mode {
             Mode::Names => ns_string!("Go to file"),
             Mode::Contents => ns_string!("Search in all files"),
@@ -265,10 +358,21 @@ impl Palette {
         self.place();
         ivars.panel.makeKeyAndOrderFront(None);
         ivars.panel.makeFirstResponder(Some(&ivars.field));
+        if let Some(text) = ivars
+            .field
+            .currentEditor()
+            .and_then(|text| text.downcast::<NSTextView>().ok())
+        {
+            text.setInsertionPointColor(Some(&NSColor::labelColor()));
+        }
         self.ask();
     }
 
     pub fn close(&self) {
+        self.close_with(false);
+    }
+
+    fn close_with(&self, is_chosen: bool) {
         let panel = &self.ivars().panel;
         if !panel.isVisible() {
             return;
@@ -281,6 +385,11 @@ impl Palette {
         panel.orderOut(None);
         if let Some(parent) = parent.filter(|_| was_key) {
             parent.makeKeyWindow();
+        }
+        self.forget_plan();
+        self.ivars().previewed.take();
+        if let Some(call) = self.ivars().on_close.get() {
+            call(is_chosen);
         }
     }
 
@@ -361,6 +470,7 @@ impl Palette {
             ivars.table.scrollRowToVisible(row as NSInteger);
         }
         self.place();
+        self.preview_soon();
     }
 
     fn row_height(&self) -> f64 {
@@ -418,6 +528,8 @@ impl Palette {
         let rows = NSIndexSet::indexSetWithIndex(row as usize);
         table.selectRowIndexes_byExtendingSelection(&rows, false);
         table.scrollRowToVisible(row);
+        self.ivars().has_stepped.set(true);
+        self.preview_soon();
     }
 
     fn choose(&self, row: NSInteger) {
@@ -425,7 +537,7 @@ impl Palette {
             .ok()
             .and_then(|row| self.ivars().found.borrow().get(row).cloned());
         if let Some(found) = found {
-            self.close();
+            self.close_with(true);
             if let Some(call) = self.ivars().on_choice.get() {
                 call(&found);
             }
@@ -468,14 +580,14 @@ fn append(text: &NSMutableAttributedString, part: &str, marks: &[Range<usize>], 
     let start = text.length();
     let part = NSMutableAttributedString::from_nsstring(&NSString::from_str(part));
     let whole = NSRange::new(0, part.length());
-    let color = if is_pale {
+    let color = if is_pale || !marks.is_empty() {
         NSColor::secondaryLabelColor()
     } else {
         NSColor::labelColor()
     };
     let font = NSFont::systemFontOfSize(size);
     let bold = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightSemibold });
-    let accent = colors::link();
+    let strong = NSColor::labelColor();
     let paragraph = NSMutableParagraphStyle::new();
     paragraph.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     unsafe {
@@ -485,7 +597,7 @@ fn append(text: &NSMutableAttributedString, part: &str, marks: &[Range<usize>], 
         for mark in marks {
             let range = NSRange::new(mark.start, mark.len());
             part.addAttribute_value_range(NSFontAttributeName, &bold, range);
-            part.addAttribute_value_range(NSForegroundColorAttributeName, &accent, range);
+            part.addAttribute_value_range(NSForegroundColorAttributeName, &strong, range);
         }
     }
     text.insertAttributedString_atIndex(&part, start);

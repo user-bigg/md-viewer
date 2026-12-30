@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, OnceCell},
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -55,9 +55,17 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
+            if !self.files().has_document() {
+                self.open_last_tabs();
+            }
             if !self.files().has_document() && !self.choose_file() {
                 NSApplication::sharedApplication(self.mtm()).terminate(None);
             }
+        }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _notification: &NSNotification) {
+            self.remember_tabs();
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -165,6 +173,7 @@ define_class!(
 
         #[unsafe(method(saveDocument:))]
         fn save_document(&self, _sender: Option<&AnyObject>) {
+            self.browser().palette().close();
             if self.files().save() {
                 self.preferences().reload();
             }
@@ -259,6 +268,46 @@ impl AppDelegate {
         unsafe { msg_send![super(this), init] }
     }
 
+    fn remember_tabs(&self) {
+        let defaults = NSUserDefaults::standardUserDefaults();
+        if !self.preferences().current().opens_last_tabs {
+            defaults.removeObjectForKey(ns_string!("Tabs"));
+            return;
+        }
+        let (paths, current) = self.files().saved_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|path| NSString::from_str(&path.to_string_lossy()))
+            .collect();
+        let paths = NSArray::from_retained_slice(&paths);
+        unsafe { defaults.setObject_forKey(Some(&paths), ns_string!("Tabs")) };
+        defaults.setInteger_forKey(current as isize, ns_string!("Tab"));
+    }
+
+    fn open_last_tabs(&self) {
+        if !self.preferences().current().opens_last_tabs {
+            return;
+        }
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let paths = defaults.stringArrayForKey(ns_string!("Tabs"));
+        let wanted = usize::try_from(defaults.integerForKey(ns_string!("Tab"))).unwrap_or(0);
+        let paths: Vec<PathBuf> = paths
+            .iter()
+            .flatten()
+            .map(|path| PathBuf::from(path.to_string()))
+            .collect();
+        let current = paths.get(wanted).cloned();
+        for path in paths.iter().filter(|path| path.is_file()) {
+            self.files().open(path);
+        }
+        if let Some(current) = current.filter(|path| path.is_file()) {
+            self.files().open(&current);
+        }
+    }
+
     fn files(&self) -> &Files {
         self.ivars()
             .files
@@ -274,6 +323,7 @@ impl AppDelegate {
     }
 
     fn find(&self, action: NSTextFinderAction) {
+        self.browser().palette().close();
         let Some(editor) = self.files().editor() else {
             return;
         };

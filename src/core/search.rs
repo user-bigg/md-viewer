@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -10,7 +10,7 @@ use nucleo_matcher::{
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
-use super::{files, volumes::is_downloaded, workspace::Listing};
+use super::{files, volumes::is_downloaded};
 
 const MAX_FOUND: usize = 200;
 const MAX_FROM_FILE: usize = 20;
@@ -20,23 +20,33 @@ const SNIPPET_LENGTH: usize = 160;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub file: String,
+    pub path: PathBuf,
     pub title: String,
     pub marks: Vec<Range<usize>>,
     pub place: Option<Range<usize>>,
 }
 
-pub fn names(files: &[String], query: &str, decomposed: &str, recent: &[String]) -> Vec<Found> {
+pub fn names(files: &[(String, PathBuf)], query: &str, decomposed: &str, recent: &[PathBuf]) -> Vec<Found> {
     let query = query.trim();
-    let plain = |file: &String| Found {
+    let plain = |(file, path): &(String, PathBuf)| Found {
         file: file.clone(),
+        path: path.clone(),
         title: file.clone(),
         marks: Vec::new(),
         place: None,
     };
     if query.is_empty() {
-        let others = files.iter().filter(|file| !recent.contains(file));
-        let known = recent.iter().filter(|file| files.contains(file));
-        return known.chain(others).take(MAX_FOUND).map(plain).collect();
+        let places: HashMap<&PathBuf, usize> = recent.iter().zip(0..).collect();
+        let place = |file: &&(String, PathBuf)| places.get(&file.1).copied();
+        let mut known: Vec<_> = files.iter().filter(|file| place(file).is_some()).collect();
+        known.sort_by_key(place);
+        let others = files.iter().filter(|file| place(file).is_none());
+        return known
+            .into_iter()
+            .chain(others)
+            .take(MAX_FOUND)
+            .map(plain)
+            .collect();
     }
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut spellings = vec![query];
@@ -46,30 +56,36 @@ pub fn names(files: &[String], query: &str, decomposed: &str, recent: &[String])
         .map(|query| Pattern::new(query, CaseMatching::Smart, Normalization::Smart, AtomKind::Fuzzy))
         .collect();
     let mut buffer = Vec::new();
-    let mut scored: Vec<(u32, &String, &Pattern)> = files
+    let mut scored: Vec<(u32, &(String, PathBuf), &Pattern)> = files
         .iter()
-        .filter_map(|file| {
+        .filter_map(|entry| {
+            let file = &entry.0;
             let name = file.rsplit('/').next().unwrap_or(file);
             let scores = patterns.iter().filter_map(|pattern| {
                 let whole = pattern.score(chars(file, &mut buffer), &mut matcher)?;
                 let name = pattern.score(chars(name, &mut buffer), &mut matcher);
-                Some((whole + name.map_or(0, |score| score + 20), file, pattern))
+                Some((whole + name.map_or(0, |score| score + 20), entry, pattern))
             });
             scores.max_by_key(|(score, ..)| *score)
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.len().cmp(&b.1.len())).then(a.1.cmp(b.1)));
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(a.1.0.len().cmp(&b.1.0.len()))
+            .then(a.1.cmp(b.1))
+    });
     scored.truncate(MAX_FOUND);
     scored
         .into_iter()
-        .map(|(_, file, pattern)| {
+        .map(|(_, entry, pattern)| {
+            let file = &entry.0;
             let mut indices = Vec::new();
             pattern.indices(chars(file, &mut buffer), &mut matcher, &mut indices);
             indices.sort_unstable();
             indices.dedup();
             Found {
                 marks: utf16_marks(file, &indices),
-                ..plain(file)
+                ..plain(entry)
             }
         })
         .collect()
@@ -103,7 +119,7 @@ fn utf16_marks(text: &str, chars: &[u32]) -> Vec<Range<usize>> {
 }
 
 pub fn contents(
-    listing: &Listing,
+    files: &[(String, PathBuf)],
     query: &str,
     unsaved: &HashMap<PathBuf, String>,
     cancel: &AtomicBool,
@@ -114,23 +130,22 @@ pub fn contents(
         return found;
     }
     let needle = Needle::new(query);
-    for file in &listing.files {
+    for (file, path) in files {
         if cancel.load(Ordering::Relaxed) || found.len() >= MAX_FOUND {
             break;
         }
-        let path = listing.root.join(file);
-        let text = match unsaved.get(&path) {
+        let text = match unsaved.get(path) {
             Some(text) => text.clone(),
             None => {
                 let is_here = path.metadata().is_ok_and(|metadata| is_downloaded(&metadata));
-                match is_here.then(|| files::read(&path)) {
+                match is_here.then(|| files::read(path)) {
                     Some(Ok(text)) => text,
                     _ => continue,
                 }
             }
         };
         find_in(
-            file,
+            (file, path),
             text.strip_prefix('\u{feff}').unwrap_or(&text),
             &needle,
             &mut found,
@@ -185,7 +200,7 @@ impl Needle {
     }
 }
 
-fn find_in(file: &str, text: &str, needle: &Needle, found: &mut Vec<Found>) {
+fn find_in((file, path): (&str, &Path), text: &str, needle: &Needle, found: &mut Vec<Found>) {
     let mut line_start = 0;
     let mut count = 0;
     for line in text.split_inclusive(['\n', '\r']) {
@@ -198,6 +213,7 @@ fn find_in(file: &str, text: &str, needle: &Needle, found: &mut Vec<Found>) {
             let length = utf16_len(&line[place.clone()]);
             let (title, mark) = snippet(line, &place);
             found.push(Found {
+                path: path.to_owned(),
                 file: file.to_owned(),
                 title,
                 marks: vec![mark],
@@ -231,11 +247,14 @@ fn utf16_len(text: &str) -> usize {
 mod tests {
     use super::*;
 
-    fn files(names: &[&str]) -> Vec<String> {
-        names.iter().map(|&name| name.to_owned()).collect()
+    fn files(names: &[&str]) -> Vec<(String, PathBuf)> {
+        let names = names.iter();
+        names
+            .map(|&name| (name.to_owned(), PathBuf::from(name)))
+            .collect()
     }
 
-    fn found(files_: &[String], query: &str) -> Vec<String> {
+    fn found(files_: &[(String, PathBuf)], query: &str) -> Vec<String> {
         names(files_, query, query, &[])
             .into_iter()
             .map(|found| found.file)
@@ -266,7 +285,7 @@ mod tests {
         let decomposed = files(&["Мои\u{306} план.md"]);
         let found = names(&decomposed, "мой п", "мои\u{306} п", &[]);
         assert_eq!(found[0].marks[0], 0..4, "Finder stores й as two characters");
-        let recent = files(&["docs/design.md", "gone.md"]);
+        let recent = ["docs/design.md", "gone.md"].map(PathBuf::from);
         let empty = names(&all, " ", " ", &recent);
         assert_eq!(empty[0].file, "docs/design.md");
         assert_eq!(empty.len(), 2);
@@ -279,12 +298,9 @@ mod tests {
         let text = "\u{feff}👋 Привет\r\nsecond ПРИВЕТ line\nother";
         std::fs::write(folder.join("a.md"), text).unwrap();
         std::fs::write(folder.join("b.md"), "nothing").unwrap();
-        let listing = Listing {
-            root: folder.clone(),
-            files: files(&["a.md", "b.md", "gone.md"]),
-        };
+        let listed = ["a.md", "b.md", "gone.md"].map(|name| (name.to_owned(), folder.join(name)));
         let go = AtomicBool::new(false);
-        let search = |query: &str, unsaved: &HashMap<_, _>| contents(&listing, query, unsaved, &go);
+        let search = |query: &str, unsaved: &HashMap<_, _>| contents(&listed, query, unsaved, &go);
         let all = search("привет", &HashMap::new());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].place, Some(3..9));

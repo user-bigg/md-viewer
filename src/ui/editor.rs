@@ -118,6 +118,7 @@ enum Pointer {
     Hand,
 }
 
+#[derive(Clone, Copy)]
 pub struct Place {
     top: Option<Anchor>,
     selection: NSRange,

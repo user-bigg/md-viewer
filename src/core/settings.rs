@@ -100,6 +100,8 @@ const FIXED: [(&str, &str); 18] = [
     ("Select All", "⌘A"),
 ];
 
+const LAST_TABS: &str = "Open the last tabs";
+
 const OFF: [&str; 5] = ["", "-", "—", "none", "off"];
 
 const MODIFIERS: [(&str, Modifier); 12] = [
@@ -296,6 +298,7 @@ impl fmt::Display for Shortcut {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub theme: Theme,
+    pub opens_last_tabs: bool,
     pub problems: Vec<String>,
     pub is_recognized: bool,
     shortcuts: Vec<(Action, Option<Shortcut>)>,
@@ -312,6 +315,7 @@ impl Settings {
         let mut problems = Vec::new();
         let lines = lines(source);
         let has_themes = lines.iter().any(|(_, line)| theme_mark(line).is_some());
+        let has_tabs = lines.iter().any(|(_, line)| tabs_mark(line).is_some());
         let mut checked: Vec<Theme> = lines
             .iter()
             .filter_map(|(_, line)| theme_mark(line))
@@ -332,8 +336,9 @@ impl Settings {
         let shortcuts = resolve(&written, &mut problems);
         Self {
             theme,
+            opens_last_tabs: lines.iter().any(|(_, line)| tabs_mark(line) == Some(true)),
             problems,
-            is_recognized: has_themes || !written.is_empty(),
+            is_recognized: has_themes || has_tabs || !written.is_empty(),
             shortcuts,
         }
     }
@@ -418,7 +423,12 @@ fn plain(text: &str) -> String {
     text.replace(['*', '_', '`'], "").trim().to_lowercase()
 }
 
-fn theme_mark(line: &str) -> Option<(Theme, Range<usize>, bool)> {
+fn tabs_mark(line: &str) -> Option<bool> {
+    let (_, name, is_checked) = checkbox(line)?;
+    (name == LAST_TABS.to_lowercase()).then_some(is_checked)
+}
+
+fn checkbox(line: &str) -> Option<(Range<usize>, String, bool)> {
     let item = line.trim_start();
     let item = item
         .strip_prefix(['-', '*', '+'])?
@@ -426,13 +436,17 @@ fn theme_mark(line: &str) -> Option<(Theme, Range<usize>, bool)> {
         .strip_prefix('[')?;
     let mark = item.chars().next()?;
     let name = plain(item[mark.len_utf8()..].strip_prefix(']')?);
-    let name = name.strip_suffix(" theme").unwrap_or(&name);
-    let theme = Theme::ALL
-        .into_iter()
-        .find(|theme| theme.name().to_lowercase() == name)?;
     let start = line.len() - item.len();
     let is_checked = matches!(mark, 'x' | 'X');
-    (is_checked || mark == ' ').then_some((theme, start..start + mark.len_utf8(), is_checked))
+    (is_checked || mark == ' ').then_some((start..start + mark.len_utf8(), name, is_checked))
+}
+
+fn theme_mark(line: &str) -> Option<(Theme, Range<usize>, bool)> {
+    let (mark, name, is_checked) = checkbox(line)?;
+    let name = name.strip_suffix(" theme").unwrap_or(&name);
+    let mut themes = Theme::ALL.into_iter();
+    let theme = themes.find(|theme| theme.name().to_lowercase() == name)?;
+    Some((theme, mark, is_checked))
 }
 
 enum Written {
@@ -655,7 +669,7 @@ pub fn with_shortcut(source: &str, action: Action, shortcut: Option<Shortcut>) -
 
 pub fn completed(source: &str) -> String {
     let settings = Settings::parse(source);
-    let mut result = with_all_themes(source, settings.theme);
+    let mut result = with_last_tabs(&with_all_themes(source, settings.theme));
     let is_rule = |line: &str| {
         line.contains("--")
             && line.contains('|')
@@ -735,6 +749,34 @@ fn with_all_themes(source: &str, current: Theme) -> String {
     result
 }
 
+fn with_last_tabs(source: &str) -> String {
+    let lines = lines(source);
+    if lines.iter().any(|(_, line)| tabs_mark(line).is_some()) {
+        return source.to_owned();
+    }
+    let mut marks = lines.iter().filter(|(_, line)| theme_mark(line).is_some());
+    let Some((start, line)) = marks.next_back() else {
+        return source.to_owned();
+    };
+    let ending = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    let gap = if line.ends_with(['\n', '\r']) { "" } else { "\n" };
+    let rest = &source[start + line.len()..];
+    let tail = if rest.is_empty() || rest.starts_with(['\n', '\r']) {
+        ""
+    } else {
+        "\n"
+    };
+    let section = format!("{gap}\n{}{tail}", start_section(false)).replace('\n', ending);
+    let mut result = source.to_owned();
+    result.insert_str(start + line.len(), &section);
+    result
+}
+
+fn start_section(opens_last_tabs: bool) -> String {
+    let mark = if opens_last_tabs { 'x' } else { ' ' };
+    format!("## At start\n\n- [{mark}] {LAST_TABS}\n")
+}
+
 fn theme_section(theme: Theme) -> String {
     let items = Theme::ALL.map(|known| {
         let mark = if known == theme { 'x' } else { ' ' };
@@ -751,10 +793,11 @@ impl Settings {
         });
         format!(
             "# Settings\n\nClick what you want to change, it applies at once. Press the same keys again to go back.\n\n\
-            {}\n## Shortcuts\n\n| Action | Shortcut |\n|---|---|\n{}\n\
+            {}\n{}\n## Shortcuts\n\n| Action | Shortcut |\n|---|---|\n{}\n\
             Click a shortcut and press the new keys. `⌫` turns it off, `Esc` leaves it as it was.\n\n\
             This page is a file, `~/.config/md-viewer/settings.md`, so your agent can change it too.\n",
             theme_section(self.theme),
+            start_section(self.opens_last_tabs),
             rows.concat()
         )
     }
@@ -763,6 +806,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_last_tabs() {
+        let only = Settings::parse("- [x] Open the last tabs\n");
+        assert!(only.is_recognized && only.opens_last_tabs);
+        assert!(!Settings::default().opens_last_tabs);
+        let whole = completed("- [x] Auto\r\n- [ ] Light\r\n- [ ] Dark\r\nmy note\r\n");
+        assert!(
+            whole.contains("- [ ] Open the last tabs\r\n\r\nmy note"),
+            "{whole:?}"
+        );
+        assert_eq!(whole.matches('\n').count(), whole.matches("\r\n").count());
+        assert_eq!(completed(&whole), whole);
+    }
 
     fn keys(text: &str) -> Option<String> {
         Shortcut::parse(text).map(|shortcut| shortcut.to_string())

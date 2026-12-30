@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashSet,
+    rc::Rc,
 };
 
 use objc2::{
@@ -10,21 +11,28 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSControlTextEditingDelegate, NSFont, NSLineBreakMode, NSOutlineView,
-    NSOutlineViewDataSource, NSOutlineViewDelegate, NSScrollView, NSSplitView, NSSplitViewDelegate,
-    NSTableCellView, NSTableColumn, NSTableRowView, NSTableViewStyle, NSTextField,
-    NSUserInterfaceItemIdentification, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectView,
+    NSAutoresizingMaskOptions, NSColor, NSControlTextEditingDelegate, NSFont, NSFontWeightSemibold,
+    NSLineBreakMode, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSRectFill, NSScrollView,
+    NSSplitView, NSSplitViewDelegate, NSTableCellView, NSTableColumn, NSTableRowView, NSTableViewStyle,
+    NSTextField, NSUserInterfaceItemIdentification, NSView,
 };
 use objc2_foundation::{NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
 
-use super::theme;
-use crate::core::workspace::{self, Node};
+use super::{colors, rows::QuietRow, theme};
+use crate::core::workspace::{self, Node, Project};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Project,
+    Folder,
+    File,
+}
 
 pub struct Entry {
     path: String,
     name: String,
-    is_folder: bool,
+    kind: Kind,
+    is_first: bool,
     children: Vec<Retained<Item>>,
 }
 
@@ -36,46 +44,85 @@ define_class!(
 );
 
 define_class!(
-    #[unsafe(super(NSTableRowView))]
+    #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "MDVQuietRow"]
-    struct QuietRow;
+    #[name = "MDVSidebarBack"]
+    struct Back;
 
-    impl QuietRow {
-        #[unsafe(method(isEmphasized))]
-        fn is_emphasized(&self) -> bool {
-            false
+    impl Back {
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, area: NSRect) {
+            colors::sidebar().setFill();
+            NSRectFill(area);
         }
     }
 );
 
 impl Item {
-    fn new(node: Node) -> Retained<Self> {
+    fn new(root: &str, node: Node) -> Retained<Self> {
         let name = match node.name.rsplit_once('.') {
             Some((stem, _)) if !node.is_folder => stem.to_owned(),
             _ => node.name,
         };
-        let this = Self::alloc().set_ivars(Entry {
-            path: node.path,
+        Self::with(Entry {
+            path: format!("{root}/{}", node.path),
             name,
-            is_folder: node.is_folder,
-            children: node.children.into_iter().map(Self::new).collect(),
-        });
+            kind: if node.is_folder { Kind::Folder } else { Kind::File },
+            is_first: false,
+            children: node
+                .children
+                .into_iter()
+                .map(|child| Self::new(root, child))
+                .collect(),
+        })
+    }
+
+    fn header(root: &str, title: &str, is_first: bool) -> Retained<Self> {
+        Self::with(Entry {
+            path: root.to_owned(),
+            name: title.to_owned(),
+            kind: Kind::Project,
+            is_first,
+            children: Vec::new(),
+        })
+    }
+
+    fn with(entry: Entry) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(entry);
         unsafe { msg_send![super(this), init] }
     }
+
+    fn is_folder(&self) -> bool {
+        self.ivars().kind == Kind::Folder
+    }
+}
+
+fn items_of(projects: &[Project]) -> Vec<Retained<Item>> {
+    let mut items = Vec::new();
+    for (index, project) in projects.iter().enumerate() {
+        let root = project.listing.root.to_string_lossy();
+        let root = root.trim_end_matches('/');
+        if projects.len() > 1 {
+            items.push(Item::header(root, &project.title, index == 0));
+        }
+        let nodes = workspace::tree(&project.listing.files).into_iter();
+        items.extend(nodes.map(|node| Item::new(root, node)));
+    }
+    items
 }
 
 type OpenHandler = Box<dyn Fn(&str)>;
 
 pub struct Ivars {
-    view: Retained<NSVisualEffectView>,
+    view: Retained<Back>,
     outline: Retained<NSOutlineView>,
     roots: RefCell<Vec<Retained<Item>>>,
-    files: RefCell<Vec<String>>,
+    projects: RefCell<Rc<Vec<Project>>>,
     edited: RefCell<HashSet<String>>,
     current: RefCell<Option<String>>,
     is_updating: Cell<bool>,
     on_open: OnceCell<OpenHandler>,
+    on_keep: OnceCell<OpenHandler>,
 }
 
 define_class!(
@@ -117,7 +164,7 @@ define_class!(
 
         #[unsafe(method(outlineView:isItemExpandable:))]
         fn is_expandable(&self, _outline: &NSOutlineView, item: &AnyObject) -> bool {
-            item.downcast_ref::<Item>().is_some_and(|item| item.ivars().is_folder)
+            item.downcast_ref::<Item>().is_some_and(Item::is_folder)
         }
     }
 
@@ -134,8 +181,19 @@ define_class!(
 
         #[unsafe(method_id(outlineView:rowViewForItem:))]
         fn row(&self, _outline: &NSOutlineView, _item: &AnyObject) -> Option<Retained<NSTableRowView>> {
-            let row: Retained<QuietRow> = unsafe { msg_send![QuietRow::alloc(self.mtm()), init] };
-            Some(row.into_super())
+            Some(QuietRow::create(self.mtm()))
+        }
+
+        #[unsafe(method(outlineView:heightOfRowByItem:))]
+        fn row_height(&self, _outline: &NSOutlineView, item: &AnyObject) -> f64 {
+            let entry = item.downcast_ref::<Item>().map(|item| item.ivars());
+            let is_lower = entry.is_some_and(|entry| entry.kind == Kind::Project && !entry.is_first);
+            theme::SIDEBAR_ROW + if is_lower { theme::SIDEBAR_HEADER_GAP } else { 0.0 }
+        }
+
+        #[unsafe(method(outlineView:shouldSelectItem:))]
+        fn should_select(&self, _outline: &NSOutlineView, item: &AnyObject) -> bool {
+            item.downcast_ref::<Item>().is_some_and(|item| item.ivars().kind != Kind::Project)
         }
 
         #[unsafe(method(outlineViewSelectionDidChange:))]
@@ -144,7 +202,7 @@ define_class!(
                 return;
             }
             let entry = self.item_at(self.ivars().outline.selectedRow());
-            if let Some(entry) = entry.filter(|entry| !entry.ivars().is_folder)
+            if let Some(entry) = entry.filter(|entry| entry.ivars().kind == Kind::File)
                 && let Some(open) = self.ivars().on_open.get()
             {
                 open(&entry.ivars().path);
@@ -153,32 +211,47 @@ define_class!(
     }
 
     impl Sidebar {
+        #[unsafe(method(clickedTwice:))]
+        fn clicked_twice(&self, _sender: Option<&AnyObject>) {
+            let item = self.item_at(self.ivars().outline.clickedRow());
+            match item.filter(|item| item.ivars().kind == Kind::File) {
+                Some(item) => {
+                    if let Some(keep) = self.ivars().on_keep.get() {
+                        keep(&item.ivars().path);
+                    }
+                }
+                None => self.toggle_clicked(),
+            }
+        }
+
         #[unsafe(method(clicked:))]
         fn clicked(&self, _sender: Option<&AnyObject>) {
-            let outline = &self.ivars().outline;
-            let Some(item) = self.item_at(outline.clickedRow()).filter(|item| item.ivars().is_folder) else {
-                return;
-            };
-            let object: &AnyObject = item.as_ref();
-            unsafe {
-                if outline.isItemExpanded(Some(object)) {
-                    outline.collapseItem(Some(object));
-                } else {
-                    outline.expandItem(Some(object));
-                }
-            }
+            self.toggle_clicked();
         }
     }
 );
 
 impl Sidebar {
+    fn toggle_clicked(&self) {
+        let outline = &self.ivars().outline;
+        let Some(item) = self.item_at(outline.clickedRow()).filter(|item| item.is_folder()) else {
+            return;
+        };
+        let object: &AnyObject = item.as_ref();
+        unsafe {
+            if outline.isItemExpanded(Some(object)) {
+                outline.collapseItem(Some(object));
+            } else {
+                outline.expandItem(Some(object));
+            }
+        }
+    }
+
     pub fn new(mtm: MainThreadMarker, height: f64) -> Retained<Self> {
         let frame = NSRect::new(NSPoint::ZERO, NSSize::new(theme::SIDEBAR_WIDTH, height));
         let fills =
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
-        let view = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
-        view.setMaterial(NSVisualEffectMaterial::Sidebar);
-        view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        let view: Retained<Back> = unsafe { msg_send![Back::alloc(mtm), initWithFrame: frame] };
 
         let outline = NSOutlineView::initWithFrame(NSOutlineView::alloc(mtm), frame);
         let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("file"));
@@ -186,7 +259,7 @@ impl Sidebar {
         outline.addTableColumn(&column);
         unsafe { outline.setOutlineTableColumn(Some(&column)) };
         outline.setHeaderView(None);
-        outline.setStyle(NSTableViewStyle::SourceList);
+        outline.setStyle(NSTableViewStyle::Inset);
         outline.setRowHeight(theme::SIDEBAR_ROW);
         outline.setIndentationPerLevel(14.0);
         outline.setBackgroundColor(&NSColor::clearColor());
@@ -205,11 +278,12 @@ impl Sidebar {
             view,
             outline,
             roots: RefCell::default(),
-            files: RefCell::default(),
+            projects: RefCell::default(),
             edited: RefCell::default(),
             current: RefCell::default(),
             is_updating: Cell::new(false),
             on_open: OnceCell::new(),
+            on_keep: OnceCell::new(),
         });
         let sidebar: Retained<Self> = unsafe { msg_send![super(this), init] };
         let outline = &sidebar.ivars().outline;
@@ -218,6 +292,7 @@ impl Sidebar {
             outline.setDelegate(Some(ProtocolObject::from_ref(&*sidebar)));
             outline.setTarget(Some(&sidebar));
             outline.setAction(Some(sel!(clicked:)));
+            outline.setDoubleAction(Some(sel!(clickedTwice:)));
         }
         sidebar
     }
@@ -234,6 +309,10 @@ impl Sidebar {
         let _ = self.ivars().on_open.set(Box::new(call));
     }
 
+    pub fn on_keep(&self, call: impl Fn(&str) + 'static) {
+        let _ = self.ivars().on_keep.set(Box::new(call));
+    }
+
     fn row_view(&self, outline: &NSOutlineView, item: &AnyObject) -> Option<Retained<NSView>> {
         let entry = item.downcast_ref::<Item>()?.ivars();
         let cell = unsafe { outline.makeViewWithIdentifier_owner(ns_string!("file"), None) }
@@ -243,11 +322,17 @@ impl Sidebar {
         let mark = if is_edited { " •" } else { "" };
         let field = unsafe { cell.textField() }?;
         field.setStringValue(&NSString::from_str(&format!("{}{mark}", entry.name)));
-        let color = if entry.is_folder {
-            NSColor::secondaryLabelColor()
-        } else {
-            NSColor::labelColor()
+        let color = match entry.kind {
+            Kind::File => NSColor::labelColor(),
+            _ => NSColor::secondaryLabelColor(),
         };
+        let font = match entry.kind {
+            Kind::Project => {
+                NSFont::systemFontOfSize_weight(theme::SIDEBAR_HEADER_FONT, unsafe { NSFontWeightSemibold })
+            }
+            _ => NSFont::systemFontOfSize(theme::SIDEBAR_FONT),
+        };
+        field.setFont(Some(&font));
         field.setTextColor(Some(&color));
         field.setToolTip(Some(&NSString::from_str(&entry.path)));
         Some(Retained::into_super(cell))
@@ -267,11 +352,11 @@ impl Sidebar {
         self.ivars().outline.itemAtRow(row)?.downcast().ok()
     }
 
-    pub fn show(&self, files: &[String], current: Option<&str>, edited: HashSet<String>) {
+    pub fn show(&self, projects: &Rc<Vec<Project>>, current: Option<&str>, edited: HashSet<String>) {
         let ivars = self.ivars();
         let was_updating = ivars.is_updating.replace(true);
         let outline = &ivars.outline;
-        let is_same = *ivars.files.borrow() == files;
+        let is_same = *ivars.projects.borrow() == *projects;
         let is_marked = *ivars.edited.borrow() == edited;
         *ivars.edited.borrow_mut() = edited;
         let is_moved = ivars.current.borrow().as_deref() != current;
@@ -281,9 +366,9 @@ impl Sidebar {
             .map(|item| item.ivars().path.clone());
         if !is_same {
             let expanded = self.expanded();
-            let roots = workspace::tree(files).into_iter().map(Item::new).collect();
+            let roots = items_of(projects);
             let _old_roots = ivars.roots.replace(roots);
-            files.clone_into(&mut ivars.files.borrow_mut());
+            ivars.projects.borrow_mut().clone_from(projects);
             outline.reloadData();
             self.expand(|path| expanded.contains(path));
             if !is_moved && let Some(selected) = &selected {
@@ -317,7 +402,7 @@ impl Sidebar {
         let mut row = 0;
         while row < outline.numberOfRows() {
             if let Some(item) = self.item_at(row)
-                && item.ivars().is_folder
+                && item.is_folder()
                 && is_wanted(&item.ivars().path)
             {
                 unsafe { outline.expandItem(Some(&item)) };

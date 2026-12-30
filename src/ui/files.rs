@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     ops::Range,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -25,6 +25,8 @@ use crate::core::{
     volumes,
     watch::Watch,
 };
+
+const LARGEST_PREVIEW: u64 = 1 << 17;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsaved {
@@ -50,6 +52,7 @@ struct Tab {
     draft: Cell<Option<Draft>>,
     is_temporary: Cell<bool>,
     is_new: Cell<bool>,
+    is_settings: Cell<bool>,
 }
 
 impl Tab {
@@ -100,6 +103,11 @@ struct Text {
     draft: Option<Draft>,
 }
 
+struct Preview {
+    path: PathBuf,
+    tab: Option<(Rc<Tab>, Place)>,
+}
+
 struct Closed {
     path: PathBuf,
     index: usize,
@@ -124,6 +132,8 @@ pub struct Files {
     places: RefCell<HashMap<PathBuf, Place>>,
     closed: RefCell<Vec<Closed>>,
     trail: RefCell<Trail>,
+    preview: RefCell<Option<Preview>>,
+    preview_page: RefCell<Option<(Retained<Editor>, Retained<NSScrollView>)>>,
     watch: RefCell<Option<Watch>>,
     is_asking: Cell<bool>,
     zoom: Cell<f64>,
@@ -156,6 +166,8 @@ impl Files {
             places: RefCell::default(),
             closed: RefCell::default(),
             trail: RefCell::default(),
+            preview: RefCell::default(),
+            preview_page: RefCell::default(),
             watch: RefCell::default(),
             is_asking: Cell::new(false),
             zoom: Cell::new(1.0),
@@ -242,11 +254,117 @@ impl Files {
 
     fn fit_look(&self) {
         if let Some(tab) = self.current() {
-            if tab.editor.zoom() != self.zoom.get() {
-                tab.editor.set_zoom(self.zoom.get());
-            }
-            tab.editor.set_column_width(self.column.get());
+            self.fit_editor(&tab.editor);
         }
+        if let Some(editor) = self.previewed() {
+            self.fit_editor(&editor);
+        }
+    }
+
+    fn fit_editor(&self, editor: &Editor) {
+        if editor.zoom() != self.zoom.get() {
+            editor.set_zoom(self.zoom.get());
+        }
+        editor.set_column_width(self.column.get());
+    }
+
+    pub fn preview(&self, path: &Path, place: Option<Range<usize>>) {
+        let known = self.preview.take();
+        if let Some((tab, before)) = known.as_ref().and_then(|preview| preview.tab.as_ref()) {
+            tab.editor.go_to(before);
+        }
+        let editor = if let Some(tab) = self.tab_of(path).filter(|tab| self.is_fresh(tab)) {
+            let before = tab.editor.place();
+            self.stage.cover(Some(&tab.scroll));
+            let editor = tab.editor.clone();
+            *self.preview.borrow_mut() = Some(Preview {
+                path: path.to_owned(),
+                tab: Some((tab, before)),
+            });
+            editor
+        } else {
+            let is_shown = known.is_some_and(|preview| preview.tab.is_none() && preview.path == path);
+            let page = self.preview_page.borrow_mut().take();
+            let page = page.unwrap_or_else(|| self.new_page());
+            *self.preview_page.borrow_mut() = Some(page.clone());
+            let (editor, scroll) = page;
+            if !is_shown {
+                let text = preview_text(path);
+                let wanted = place.as_ref().map_or(0, |place| place.end);
+                let text = text.filter(|(text, is_whole)| *is_whole || text.encode_utf16().count() >= wanted);
+                let Some((text, is_whole)) = text else {
+                    self.stage.cover(None);
+                    self.show_state();
+                    return;
+                };
+                self.stage.cover(Some(&scroll));
+                self.fit_editor(&editor);
+                editor.load(&text, &folder_of(path));
+                let before = self.places.borrow().get(&files::real_path(path)).copied();
+                if let Some(before) = before.filter(|_| is_whole) {
+                    editor.go_to(&before);
+                    editor.setEditable(false);
+                }
+            }
+            *self.preview.borrow_mut() = Some(Preview {
+                path: path.to_owned(),
+                tab: None,
+            });
+            editor
+        };
+        self.fit_editor(&editor);
+        if let Some(place) = place {
+            editor.reveal(place);
+        }
+        self.show_state();
+    }
+
+    fn is_fresh(&self, tab: &Rc<Tab>) -> bool {
+        let is_same = |(text, is_whole): (String, bool)| !is_whole || fingerprint(&text) == tab.seen.get();
+        self.is_current(tab) || tab.is_edited() || preview_text(&tab.path.borrow()).is_none_or(is_same)
+    }
+
+    pub fn end_preview(&self, is_chosen: bool) {
+        let page = self.preview_page.take();
+        let Some(preview) = self.preview.take() else {
+            self.stage.cover(None);
+            return;
+        };
+        match (preview.tab, page) {
+            (Some((tab, before)), _) if !is_chosen => tab.editor.go_to(&before),
+            (None, Some((editor, _))) if is_chosen => {
+                let path = files::real_path(&preview.path);
+                self.places.borrow_mut().insert(path, editor.place());
+            }
+            _ => {}
+        }
+        self.stage.cover(None);
+        self.show_state();
+    }
+
+    pub fn previewed(&self) -> Option<Retained<Editor>> {
+        let preview = self.preview.borrow();
+        match &preview.as_ref()?.tab {
+            Some((tab, _)) => Some(tab.editor.clone()),
+            None => self
+                .preview_page
+                .borrow()
+                .as_ref()
+                .map(|(editor, _)| editor.clone()),
+        }
+    }
+
+    pub fn open_paths(&self) -> Vec<PathBuf> {
+        let mut tabs = self.all();
+        tabs.retain(|tab| !tab.is_settings.get());
+        tabs.iter().map(|tab| tab.path()).collect()
+    }
+
+    pub fn saved_paths(&self) -> (Vec<PathBuf>, usize) {
+        let mut tabs = self.all();
+        tabs.retain(|tab| !tab.is_new.get() && !tab.is_settings.get());
+        let current = tabs.iter().position(|tab| self.is_current(tab));
+        (tabs.iter().map(|tab| tab.path()).collect(), current.unwrap_or(0))
     }
 
     fn current(&self) -> Option<Rc<Tab>> {
@@ -292,7 +410,8 @@ impl Files {
     pub fn set_settings_path(&self, path: &Path) {
         let _ = self.settings.set(path.to_owned());
         for tab in self.all() {
-            tab.editor.set_form(self.is_settings(&tab.path()));
+            tab.is_settings.set(self.is_settings(&tab.path()));
+            tab.editor.set_form(tab.is_settings.get());
         }
     }
 
@@ -302,7 +421,7 @@ impl Files {
     }
 
     pub fn is_settings_open(&self) -> bool {
-        self.current_path().is_some_and(|path| self.is_settings(&path))
+        self.current().is_some_and(|tab| tab.is_settings.get())
     }
 
     pub fn show_problem(&self, title: &str, reason: &str) {
@@ -432,6 +551,7 @@ impl Files {
             draft: Cell::new(text.draft),
             is_temporary: Cell::new(is_temporary),
             is_new: Cell::new(false),
+            is_settings: Cell::new(is_form),
         });
         {
             let mut tabs = self.tabs.borrow_mut();
@@ -519,6 +639,7 @@ impl Files {
     }
 
     fn mount(&self, tab: &Rc<Tab>) {
+        self.end_preview(false);
         let before = self.current();
         if let Some(before) = &before {
             before.editor.finish_input();
@@ -536,6 +657,12 @@ impl Files {
         if is_page_focused {
             self.focus_page();
         }
+    }
+
+    pub fn is_on_page(&self, in_window: NSPoint) -> bool {
+        let place = self.stage.convertPoint_fromView(in_window, None);
+        let (page, size) = (self.stage.page_frame(), self.stage.bounds().size);
+        (0.0..size.width).contains(&place.x) && (page.origin.y..size.height).contains(&place.y)
     }
 
     pub fn focus_page(&self) {
@@ -615,7 +742,7 @@ impl Files {
     }
 
     pub fn close_settings(&self) {
-        let is_settings = |tab: &Rc<Tab>| self.is_settings(&tab.path.borrow());
+        let is_settings = |tab: &Rc<Tab>| tab.is_settings.get();
         let tab = self.all().into_iter().find(is_settings);
         if let Some(tab) = tab {
             self.close(&tab);
@@ -623,6 +750,7 @@ impl Files {
     }
 
     fn close(&self, tab: &Rc<Tab>) -> bool {
+        self.end_preview(false);
         tab.editor.finish_input();
         self.find_lost();
         if tab.is_edited() {
@@ -715,9 +843,14 @@ impl Files {
         let tabs = self.all();
         let paths: Vec<PathBuf> = tabs.iter().map(|tab| tab.path()).collect();
         let mut looks = Vec::with_capacity(tabs.len());
+        let preview = self.preview.borrow();
+        let shown = match preview.as_ref() {
+            Some(preview) => preview.tab.as_ref().map(|(tab, _)| tab),
+            None => Some(current),
+        };
         for (tab, mut label) in tabs.iter().zip(tabs::labels(&paths)) {
             let path = tab.path();
-            if self.is_settings(&path) {
+            if tab.is_settings.get() {
                 label = Label {
                     name: "Settings".to_owned(),
                     folder: None,
@@ -726,7 +859,7 @@ impl Files {
             looks.push(TabLook {
                 label,
                 path: path.to_string_lossy().into_owned(),
-                is_current: Rc::ptr_eq(tab, current),
+                is_current: shown.is_some_and(|shown| Rc::ptr_eq(tab, shown)),
                 is_temporary: tab.is_temporary.get(),
                 is_edited: tab.is_edited(),
             });
@@ -923,6 +1056,22 @@ impl Files {
         let title = format!("{title} “{}”", name_of(path));
         self.asking(|ask| ask.show_error(&title, &error.to_string()));
     }
+}
+
+fn preview_text(path: &Path) -> Option<(String, bool)> {
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() || !volumes::is_downloaded(&metadata) {
+        return None;
+    }
+    if metadata.len() <= LARGEST_PREVIEW {
+        return Some((files::read(path).ok()?, true));
+    }
+    let mut start = Vec::new();
+    let file = fs::File::open(path).ok()?;
+    file.take(LARGEST_PREVIEW).read_to_end(&mut start).ok()?;
+    let end = start.iter().rposition(|byte| *byte == b'\n')? + 1;
+    start.truncate(end);
+    Some((String::from_utf8(start).ok()?, false))
 }
 
 fn disk_state(path: &Path) -> u64 {

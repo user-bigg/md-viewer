@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::HashSet,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -7,10 +7,12 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    thread,
+    time::Duration,
 };
 
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::ProtocolObject};
-use objc2_app_kit::{NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowOrderingMode};
+use objc2_app_kit::{NSEvent, NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowOrderingMode};
 use objc2_foundation::{NSRect, NSString};
 
 use super::{
@@ -22,7 +24,7 @@ use super::{
 };
 use crate::core::{
     search,
-    workspace::{self, Listing},
+    workspace::{self, Listing, Project},
 };
 
 pub struct Browser {
@@ -34,10 +36,12 @@ pub struct Browser {
     files: Rc<Files>,
     sidebar: Retained<Sidebar>,
     palette: Retained<Palette>,
-    listing: RefCell<Rc<Listing>>,
+    projects: RefCell<Rc<Vec<Project>>>,
+    open: RefCell<Vec<PathBuf>>,
+    opened_on: RefCell<Option<PathBuf>>,
+    leaving: RefCell<Option<Arc<AtomicBool>>>,
     scanning: RefCell<Option<Arc<AtomicBool>>>,
     searching: RefCell<Option<Arc<AtomicBool>>>,
-    is_listed: Cell<bool>,
 }
 
 impl Browser {
@@ -67,10 +71,12 @@ impl Browser {
             files,
             sidebar,
             palette: Palette::new(mtm),
-            listing: RefCell::default(),
+            projects: RefCell::default(),
+            open: RefCell::default(),
+            opened_on: RefCell::default(),
+            leaving: RefCell::default(),
             scanning: RefCell::default(),
             searching: RefCell::default(),
-            is_listed: Cell::new(false),
         });
         let weak = Rc::downgrade(&browser);
         browser.files.on_change(move || {
@@ -81,13 +87,41 @@ impl Browser {
         let weak = Rc::downgrade(&browser);
         browser.sidebar.on_open(move |file| {
             if let Some(browser) = weak.upgrade() {
-                let path = browser.listing.borrow().root.join(file);
-                if !browser.files.browse(&path) {
+                if !browser.files.browse(Path::new(file)) {
                     browser.sidebar.forget_selection();
                     browser.refresh();
                 }
                 browser.show_files();
             }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.sidebar.on_keep(move |file| {
+            if let Some(browser) = weak.upgrade() {
+                let path = Path::new(file);
+                if browser.files.browse(path) {
+                    browser.files.open(path);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.palette.on_preview(move |found| {
+            if let Some(browser) = weak.upgrade() {
+                match found {
+                    Some(found) => browser.files.preview(&found.path, found.place.clone()),
+                    None => browser.files.end_preview(false),
+                }
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.palette.on_close(move |is_chosen| {
+            if let Some(browser) = weak.upgrade() {
+                browser.files.end_preview(is_chosen);
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.palette.set_page(move |place| {
+            weak.upgrade()
+                .is_some_and(|browser| browser.files.is_on_page(place))
         });
         let weak = Rc::downgrade(&browser);
         browser.palette.on_query(move |mode, query| {
@@ -98,8 +132,7 @@ impl Browser {
         let weak = Rc::downgrade(&browser);
         browser.palette.on_choice(move |found| {
             if let Some(browser) = weak.upgrade() {
-                let path = browser.listing.borrow().root.join(&found.file);
-                let is_open = browser.files.browse(&path);
+                let is_open = browser.files.browse(&found.path);
                 browser.files.focus_page();
                 if is_open && let Some(place) = found.place.clone() {
                     browser.files.reveal(place);
@@ -143,6 +176,7 @@ impl Browser {
     }
 
     pub fn open_palette(&self, mode: Mode) {
+        *self.opened_on.borrow_mut() = self.files.current_path();
         self.palette.open(mode, &self.window);
         self.refresh();
     }
@@ -154,46 +188,88 @@ impl Browser {
     }
 
     fn follow_current(&self) {
-        let Some(path) = self.files.current_path() else {
-            return;
-        };
-        let is_inside = path.starts_with(&self.listing.borrow().root) && self.is_listed.get();
-        let is_side_trip = self.is_listed.get() && self.files.is_settings_open();
-        if !is_inside
-            && !is_side_trip
-            && let Some(folder) = path.parent()
-        {
-            *self.listing.borrow_mut() = Rc::new(Listing {
-                root: folder.to_owned(),
-                files: Vec::new(),
-            });
-            self.is_listed.set(true);
-            if let Some(cancel) = self.searching.borrow_mut().take() {
-                cancel.store(true, Ordering::Relaxed);
+        if self.palette.is_open() && *self.opened_on.borrow() != self.files.current_path() {
+            self.palette.close();
+        }
+        let open = self.files.open_paths();
+        if *self.open.borrow() != open {
+            let before = self.roots();
+            let roots = workspace::roots(&before, &open);
+            let grown = workspace::grown_roots(&before, &open);
+            *self.open.borrow_mut() = open;
+            stop(&self.leaving);
+            if self.is_sidebar_open() && grown != roots {
+                self.set_roots(grown);
+                self.leave_soon();
+            } else {
+                self.set_roots(roots);
             }
-            self.palette.show_found(Vec::new());
-            self.refresh_if_shown();
         }
         self.show_files();
     }
 
-    fn refresh(&self) {
-        if let Some(cancel) = self.scanning.borrow_mut().take() {
-            cancel.store(true, Ordering::Relaxed);
+    fn leave_soon(&self) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.leaving.borrow_mut() = Some(cancel.clone());
+        let pause = Duration::from_secs_f64(NSEvent::doubleClickInterval());
+        self.when_done(
+            move || thread::sleep(pause),
+            cancel,
+            |browser, ()| {
+                let roots = workspace::roots(&browser.roots(), &browser.open.borrow());
+                browser.set_roots(roots);
+                browser.show_files();
+            },
+        );
+    }
+
+    fn set_roots(&self, roots: Vec<PathBuf>) {
+        if roots == self.roots() {
+            return;
         }
-        let root = self.listing.borrow().root.clone();
-        if root.as_os_str().is_empty() {
+        let projects = workspace::projects(roots, &self.projects.borrow());
+        *self.projects.borrow_mut() = Rc::new(projects);
+        stop(&self.scanning);
+        stop(&self.searching);
+        self.refresh_if_shown();
+        if self.palette.is_open() {
+            self.search(self.palette.mode(), &self.palette.query());
+        }
+    }
+
+    pub fn roots(&self) -> Vec<PathBuf> {
+        let projects = self.projects.borrow();
+        projects
+            .iter()
+            .map(|project| project.listing.root.clone())
+            .collect()
+    }
+
+    fn refresh(&self) {
+        stop(&self.scanning);
+        let roots = self.roots();
+        if roots.is_empty() {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
         *self.scanning.borrow_mut() = Some(cancel.clone());
         let job_cancel = cancel.clone();
-        let job = move || workspace::scan(&root, &job_cancel);
-        self.when_done(job, cancel, |browser, listing| {
-            if **browser.listing.borrow() == listing {
+        let job = move || -> Vec<Listing> {
+            let roots = roots.iter();
+            roots.map(|root| workspace::scan(root, &job_cancel)).collect()
+        };
+        self.when_done(job, cancel, |browser, listings| {
+            let mut projects = (**browser.projects.borrow()).clone();
+            for listing in listings {
+                let mut same = projects.iter_mut();
+                if let Some(project) = same.find(|project| project.listing.root == listing.root) {
+                    project.listing = listing;
+                }
+            }
+            if **browser.projects.borrow() == projects {
                 return;
             }
-            *browser.listing.borrow_mut() = Rc::new(listing);
+            *browser.projects.borrow_mut() = Rc::new(projects);
             browser.show_files();
             if browser.palette.is_open() {
                 browser.search(browser.palette.mode(), &browser.palette.query());
@@ -221,37 +297,26 @@ impl Browser {
         if !self.is_sidebar_open() {
             return;
         }
-        let listing = self.listing.borrow().clone();
-        let relative = |path: &Path| -> Option<String> {
-            Some(path.strip_prefix(&listing.root).ok()?.to_str()?.to_owned())
-        };
-        let current = self.files.current_path().and_then(|path| relative(&path));
-        let edited: HashSet<String> = self
-            .files
-            .edited_paths()
-            .iter()
-            .filter_map(|path| relative(path))
-            .collect();
-        self.sidebar.show(&listing.files, current.as_deref(), edited);
+        let text = |path: &Path| path.to_str().map(str::to_owned);
+        let current = self.files.current_path().and_then(|path| text(&path));
+        let edited = self.files.edited_paths();
+        let edited: HashSet<String> = edited.iter().filter_map(|path| text(path)).collect();
+        let projects = self.projects.borrow().clone();
+        self.sidebar.show(&projects, current.as_deref(), edited);
     }
 
     fn search(&self, mode: Mode, query: &str) {
-        if let Some(cancel) = self.searching.borrow_mut().take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        let listing = self.listing.borrow().clone();
+        stop(&self.searching);
+        let projects = self.projects.borrow().clone();
+        let files = projects.iter().flat_map(Project::files);
         if mode == Mode::Names {
-            let recent: Vec<String> = self
-                .files
-                .recent_paths()
-                .iter()
-                .filter_map(|path| Some(path.strip_prefix(&listing.root).ok()?.to_str()?.to_owned()))
-                .collect();
+            let files: Vec<_> = files.collect();
+            let recent = self.recent_paths();
             let decomposed = NSString::from_str(query)
                 .decomposedStringWithCanonicalMapping()
                 .to_string();
             self.palette
-                .show_found(search::names(&listing.files, query, &decomposed, &recent));
+                .show_found(search::names(&files, query, &decomposed, &recent));
             return;
         }
         if query.trim().is_empty() {
@@ -260,10 +325,10 @@ impl Browser {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         *self.searching.borrow_mut() = Some(cancel.clone());
-        let (listing, query) = ((*listing).clone(), query.to_owned());
+        let (files, query): (Vec<_>, _) = (files.collect(), query.to_owned());
         let unsaved = self.files.unsaved_texts();
         let job_cancel = cancel.clone();
-        let job = move || search::contents(&listing, &query, &unsaved, &job_cancel);
+        let job = move || search::contents(&files, &query, &unsaved, &job_cancel);
         self.when_done(job, cancel, |browser, found| {
             if browser.palette.is_open() && browser.palette.mode() == Mode::Contents {
                 browser.palette.show_found(found);
@@ -271,7 +336,20 @@ impl Browser {
         });
     }
 
-    pub fn root(&self) -> PathBuf {
-        self.listing.borrow().root.clone()
+    fn recent_paths(&self) -> Vec<PathBuf> {
+        let (open, current) = (self.files.open_paths(), self.files.current_path());
+        let mut recent = self.files.recent_paths();
+        recent.sort_by_key(|path| match path {
+            path if Some(path) == current.as_ref() => 1,
+            path if open.contains(path) => 0,
+            _ => 2,
+        });
+        recent
+    }
+}
+
+fn stop(job: &RefCell<Option<Arc<AtomicBool>>>) {
+    if let Some(cancel) = job.borrow_mut().take() {
+        cancel.store(true, Ordering::Relaxed);
     }
 }

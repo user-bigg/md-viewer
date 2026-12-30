@@ -11,6 +11,7 @@ use super::{tabs::TabBar, theme};
 pub struct Ivars {
     bar: Retained<TabBar>,
     page: RefCell<Option<Retained<NSScrollView>>>,
+    cover: RefCell<Option<Retained<NSScrollView>>>,
 }
 
 define_class!(
@@ -61,6 +62,7 @@ impl Stage {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             bar: TabBar::new(mtm),
             page: RefCell::default(),
+            cover: RefCell::default(),
         });
         let stage: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         stage.setAutoresizesSubviews(false);
@@ -95,13 +97,30 @@ impl Stage {
         }
     }
 
+    pub fn cover(&self, page: Option<&Retained<NSScrollView>>) {
+        let page = page.filter(|page| self.ivars().page.borrow().as_ref() != Some(page));
+        let before = self.ivars().cover.replace(page.cloned());
+        if before.as_ref() == page {
+            return;
+        }
+        if let Some(page) = page {
+            page.setFrame(self.page_frame());
+            self.addSubview(page);
+        }
+        if let Some(before) = before.filter(|before| self.ivars().page.borrow().as_ref() != Some(before)) {
+            before.removeFromSuperview();
+            forget_drawing(&before);
+        }
+    }
+
     fn arrange(&self) {
         let width = self.bounds().size.width;
         let bar = NSRect::new(NSPoint::ZERO, NSSize::new(width, theme::TAB_BAR));
         self.ivars().bar.setFrame(bar);
         self.ivars().bar.arrange();
         let page = self.ivars().page.borrow().clone();
-        if let Some(page) = page {
+        let cover = self.ivars().cover.borrow().clone();
+        for page in page.into_iter().chain(cover) {
             page.setFrame(self.page_frame());
         }
     }

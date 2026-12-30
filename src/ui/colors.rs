@@ -21,6 +21,22 @@ pub fn found(is_current: bool) -> Retained<NSColor> {
     dynamic(color(MATCH, light), color(DARK_MATCH, dark))
 }
 
+pub fn sidebar() -> Retained<NSColor> {
+    dynamic(hex(0xF6F6F6), hex(0x252525))
+}
+
+pub fn palette() -> Retained<NSColor> {
+    dynamic(hex(0xF4F4F4), hex(0x2A2A2A))
+}
+
+pub fn chosen() -> Retained<NSColor> {
+    dynamic(color([0.0; 3], 0.08), color([1.0; 3], 0.1))
+}
+
+pub fn edge() -> Retained<NSColor> {
+    dynamic(color([0.0; 3], 0.16), color([1.0; 3], 0.14))
+}
+
 pub fn token(token: Token) -> Retained<NSColor> {
     let (light, dark) = match token {
         Token::Comment => (0x59636E, 0x9198A1),

@@ -36,6 +36,11 @@ pub const PAGE_NARROWEST: f64 = 320.0;
 pub const SIDEBAR_ROW: f64 = 26.0;
 pub const SIDEBAR_FONT: f64 = 13.0;
 
+pub const SIDEBAR_HEADER_FONT: f64 = 12.0;
+pub const SIDEBAR_HEADER_GAP: f64 = 14.0;
+pub const ROW_INSET: f64 = 10.0;
+pub const ROW_RADIUS: f64 = 6.0;
+
 pub const PALETTE_WIDTH: f64 = 560.0;
 pub const PALETTE_TOP: f64 = 100.0;
 pub const PALETTE_FIELD: f64 = 52.0;
@@ -43,6 +48,7 @@ pub const PALETTE_ROWS: usize = 9;
 pub const PALETTE_NAME_ROW: f64 = 32.0;
 pub const PALETTE_TEXT_ROW: f64 = 46.0;
 pub const PALETTE_LIST_EDGE: f64 = 10.0;
+pub const PREVIEW_DELAY: f64 = 0.04;
 pub const PALETTE_PADDING: f64 = 10.0;
 pub const PALETTE_RADIUS: f64 = 12.0;
 pub const PALETTE_QUERY_FONT: f64 = 18.0;

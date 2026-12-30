@@ -9,7 +9,18 @@ pub struct Label {
 }
 
 pub fn labels(paths: &[PathBuf]) -> Vec<Label> {
-    let names: Vec<String> = paths.iter().map(|path| short_name(path)).collect();
+    labels_with(paths, short_name)
+}
+
+pub fn folder_labels(folders: &[PathBuf]) -> Vec<Label> {
+    labels_with(folders, |path| {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        name.to_string_lossy().into_owned()
+    })
+}
+
+fn labels_with(paths: &[PathBuf], name_of: impl Fn(&Path) -> String) -> Vec<Label> {
+    let names: Vec<String> = paths.iter().map(|path| name_of(path)).collect();
     let folder = |index: usize| {
         let twins: Vec<Vec<String>> = (0..paths.len())
             .filter(|&other| other != index && names[other] == names[index])
@@ -61,7 +72,7 @@ pub struct Fit {
     pub offset: f64,
 }
 
-pub fn fit(natural: &[f64], room: f64, least: f64, current: usize, before: f64) -> Fit {
+pub fn fit(natural: &[f64], room: f64, least: f64, current: Option<usize>, before: f64) -> Fit {
     let mut left = room;
     let mut sorted = natural.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -76,9 +87,12 @@ pub fn fit(natural: &[f64], room: f64, least: f64, current: usize, before: f64) 
     }
     let widths: Vec<f64> = natural.iter().map(|width| width.min(limit)).collect();
     let total: f64 = widths.iter().sum();
-    let start: f64 = widths.iter().take(current).sum();
-    let end = start + widths.get(current).unwrap_or(&0.0);
-    let offset = before.max(end - room).min(start).min(total - room).max(0.0);
+    let offset = current.map_or(before, |current| {
+        let start: f64 = widths.iter().take(current).sum();
+        let end = start + widths.get(current).unwrap_or(&0.0);
+        before.max(end - room).min(start)
+    });
+    let offset = offset.min(total - room).max(0.0);
     Fit { widths, offset }
 }
 
@@ -159,17 +173,20 @@ mod tests {
 
     #[test]
     fn shortens_only_long_tabs() {
-        assert_eq!(fit(&[50.0, 80.0], 200.0, 40.0, 0, 30.0).widths, [50.0, 80.0]);
-        let tight = fit(&[50.0, 300.0, 200.0], 250.0, 40.0, 0, 0.0);
+        assert_eq!(
+            fit(&[50.0, 80.0], 200.0, 40.0, Some(0), 30.0).widths,
+            [50.0, 80.0]
+        );
+        let tight = fit(&[50.0, 300.0, 200.0], 250.0, 40.0, Some(0), 0.0);
         assert_eq!(tight.widths, [50.0, 100.0, 100.0]);
         assert_eq!(tight.offset, 0.0);
-        assert_eq!(fit(&[], 100.0, 40.0, 0, 0.0).widths, [0.0; 0]);
+        assert_eq!(fit(&[], 100.0, 40.0, None, 0.0).widths, [0.0; 0]);
     }
 
     #[test]
     fn keeps_the_current_tab_in_view() {
         let crowd = [100.0; 10];
-        let at = |current, before| fit(&crowd, 200.0, 50.0, current, before).offset;
+        let at = |current, before| fit(&crowd, 200.0, 50.0, Some(current), before).offset;
         assert_eq!(at(0, 90.0), 0.0);
         assert_eq!(at(5, 0.0), 100.0);
         assert_eq!(at(9, 0.0), 300.0);

@@ -5,6 +5,8 @@ use std::{
     sync::atomic::{self, AtomicBool},
 };
 
+use super::tabs;
+
 const MAX_FILES: usize = 20_000;
 const MAX_FOLDERS: usize = 50_000;
 pub const EXTENSIONS: [&str; 3] = ["md", "markdown", "mdown"];
@@ -15,6 +17,92 @@ const CACHE_MARK: &str = "CACHEDIR.TAG";
 pub struct Listing {
     pub root: PathBuf,
     pub files: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    pub title: String,
+    pub listing: Listing,
+}
+
+impl Project {
+    pub fn files(&self) -> impl Iterator<Item = (String, PathBuf)> {
+        let files = self.listing.files.iter();
+        files.map(|file| (self.name(file), self.listing.root.join(file)))
+    }
+
+    fn name(&self, file: &str) -> String {
+        match self.title.is_empty() {
+            true => file.to_owned(),
+            false => format!("{}/{file}", self.title),
+        }
+    }
+}
+
+pub fn projects(roots: Vec<PathBuf>, known: &[Project]) -> Vec<Project> {
+    let labels = tabs::folder_labels(&roots).into_iter();
+    let is_alone = roots.len() == 1;
+    let titles: Vec<String> = labels
+        .map(|label| match label.folder {
+            _ if is_alone => String::new(),
+            Some(folder) => format!("{folder}/{}", label.name),
+            None => label.name,
+        })
+        .collect();
+    let known_all = known;
+    let listing = |root: PathBuf| {
+        let mut known = known.iter().map(|project| &project.listing);
+        let listing = known.find(|listing| listing.root == root).cloned();
+        listing.unwrap_or_else(|| absorbed(root, known_all))
+    };
+    let pairs = titles.into_iter().zip(roots);
+    pairs
+        .map(|(title, root)| Project {
+            title,
+            listing: listing(root),
+        })
+        .collect()
+}
+
+fn absorbed(root: PathBuf, known: &[Project]) -> Listing {
+    let mut files = Vec::new();
+    for listing in known.iter().map(|project| &project.listing) {
+        if !is_too_broad(&root)
+            && let Ok(inside) = listing.root.strip_prefix(&root)
+            && let Some(inside) = inside.to_str()
+        {
+            files.extend(listing.files.iter().map(|file| format!("{inside}/{file}")));
+        }
+    }
+    files.sort_by(|a, b| compare_paths(a, b));
+    Listing { root, files }
+}
+
+pub fn roots(known: &[PathBuf], open: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = grown_roots(known, open);
+    roots.retain(|root| open.is_empty() || open.iter().any(|path| covers(root, path)));
+    roots
+}
+
+pub fn grown_roots(known: &[PathBuf], open: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = known.to_vec();
+    for path in open {
+        if roots.iter().any(|root| covers(root, path)) {
+            continue;
+        }
+        if let Some(folder) = path.parent() {
+            roots.retain(|root| !covers(folder, root) || is_too_broad(folder));
+            roots.push(folder.to_owned());
+        }
+    }
+    roots
+}
+
+fn covers(root: &Path, path: &Path) -> bool {
+    if is_too_broad(root) {
+        return path.parent() == Some(root);
+    }
+    path.starts_with(root)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +242,45 @@ pub fn tree(files: &[String]) -> Vec<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_open_files() {
+        let paths = |list: &[&str]| -> Vec<PathBuf> { list.iter().map(PathBuf::from).collect() };
+        let one = roots(&[], &paths(&["/x/work/a/one.md"]));
+        assert_eq!(one, paths(&["/x/work/a"]));
+        let both = roots(&one, &paths(&["/x/work/a/one.md", "/x/work/b/two.md"]));
+        assert_eq!(both, paths(&["/x/work/a", "/x/work/b"]));
+        assert_eq!(
+            roots(&both, &paths(&["/x/work/a/deep/one.md", "/x/work/b/two.md"])),
+            both,
+            "a file inside a known folder adds nothing"
+        );
+        assert_eq!(
+            roots(&both, &paths(&["/x/work/b/two.md"])),
+            paths(&["/x/work/b"]),
+            "a folder goes with its last file"
+        );
+        assert_eq!(
+            roots(&both, &paths(&["/x/work/a/one.md", "/x/work/three.md"])),
+            paths(&["/x/work"]),
+            "a folder takes in the folders inside it"
+        );
+        assert_eq!(roots(&both, &[]), both);
+        let home = env::home_dir().unwrap();
+        let open = [home.join("a.md"), home.join("work/b.md")];
+        assert_eq!(roots(&[], &open), [home.clone(), home.join("work")]);
+        let mut known = projects(paths(&["/x/a/docs", "/x/b/docs"]), &[]);
+        let titles: Vec<&str> = known.iter().map(|project| project.title.as_str()).collect();
+        assert_eq!(titles, ["a/docs", "b/docs"]);
+        assert_eq!(projects(paths(&["/x/a"]), &[])[0].title, "");
+        assert_eq!(projects(paths(&["/x/a", "/x/a.md"]), &[])[1].title, "a.md");
+        known[1].listing.files = vec!["one.md".to_owned()];
+        assert_eq!(
+            projects(paths(&["/x/b"]), &known)[0].listing.files,
+            ["docs/one.md"],
+            "files are known before the folder is read again"
+        );
+    }
 
     #[test]
     fn lists_markdown_and_skips_noise() {
