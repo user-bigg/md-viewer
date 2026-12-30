@@ -10,7 +10,7 @@ Good typography is invisible. The reader notices the thought, not the letters, a
 
 Inline styles: **bold**, *italic*, ***bold italic***, ~~strikethrough~~, `inline code`, `` code with a ` backtick ``, [a link](https://example.com) and an automatic link <https://example.com>.
 
-More links: a bare address https://example.com, an email <mail@example.com>, [a file that opens here](design.md) and [a reference][example].
+More links: a bare address https://example.com, an email <mail@example.com>, [a file that opens here](design.md), [a heading below](#tables) and [a reference][example].
 
 [example]: https://example.com
 

@@ -60,6 +60,7 @@ pub const PALETTE_TOP: f64 = 56.0;
 pub const PALETTE_SHARE: f64 = 0.5;
 pub const PALETTE_FEWEST: usize = 3;
 pub const PREVIEW_GAP: f64 = 12.0;
+pub const SECTION_GAP: f64 = 24.0;
 pub const FOUND_SHARE: f64 = 0.66;
 pub const GLIMPSE_TIME: f64 = 0.9;
 pub const GLIMPSE_FADE: f64 = 0.4;

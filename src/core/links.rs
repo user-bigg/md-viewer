@@ -22,6 +22,23 @@ pub fn local_document(target: &str) -> Option<&str> {
     (is_document && !has_scheme && !path.starts_with("//")).then_some(path)
 }
 
+pub fn is_followed(target: &str) -> bool {
+    is_openable(target) || target.starts_with('#') || local_document(target).is_some()
+}
+
+pub fn section(target: &str) -> Option<&str> {
+    target.split_once('#').map(|(_, section)| section)
+}
+
+pub fn heading_name(text: &str) -> String {
+    let kept = text.trim().chars().filter_map(|ch| match ch {
+        ' ' => Some('-'),
+        '-' | '_' => Some(ch),
+        _ => ch.is_alphanumeric().then_some(ch),
+    });
+    kept.flat_map(char::to_lowercase).collect()
+}
+
 pub fn find_bare(source: &str, range: Range<usize>) -> Option<Range<usize>> {
     let text = &source[range.clone()];
     if !text.contains(':') {
@@ -97,6 +114,26 @@ mod tests {
         ] {
             assert_eq!(local_document(target), None, "{target}");
         }
+    }
+
+    #[test]
+    fn names_headings_like_github() {
+        for (text, name) in [
+            ("MCP", "mcp"),
+            ("Build & Deploy", "build--deploy"),
+            ("GET /api/v1/build?id=", "get-apiv1buildid"),
+            ("Первый раздел: snake_case", "первый-раздел-snake_case"),
+        ] {
+            assert_eq!(heading_name(text), name);
+        }
+    }
+
+    #[test]
+    fn follows_sections() {
+        assert!(is_followed("#mcp") && is_followed("a.md#b"));
+        assert!(!is_followed("a.png#b") && !is_followed("file:///a.md#b"));
+        assert_eq!(section("a.md#b"), Some("b"));
+        assert_eq!(section("a.md"), None);
     }
 
     #[test]

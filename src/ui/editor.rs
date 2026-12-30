@@ -887,6 +887,25 @@ impl Editor {
         });
     }
 
+    pub fn go_to_section(&self, name: &str) -> bool {
+        let is_top = name.is_empty() || name.eq_ignore_ascii_case("top");
+        let place = markdown::find_section(&self.string().to_string(), name);
+        let Some(place) = place.or(is_top.then_some(0)) else {
+            return false;
+        };
+        self.setSelectedRange(NSRange::new(place, 0));
+        let above = match place {
+            0 => 0.0,
+            _ => self.textContainerOrigin().y - theme::SECTION_GAP,
+        };
+        self.restore(&Anchor {
+            location: place as NSInteger,
+            offset: above,
+            image_height: None,
+        });
+        true
+    }
+
     pub fn shown_frame(&self) -> Option<NSRect> {
         self.shown_bounds().map(|(_, frame)| frame)
     }

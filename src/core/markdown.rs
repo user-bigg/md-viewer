@@ -1,11 +1,12 @@
 use std::{
     borrow::Cow,
+    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     rc::Rc,
 };
 
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::{
     formats::Format,
@@ -68,8 +69,63 @@ struct Collector {
     tables: usize,
 }
 
+fn options() -> Options {
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
+}
+
+pub fn find_section(source: &str, wanted: &str) -> Option<usize> {
+    let wanted = wanted.to_lowercase();
+    let place = |byte: usize| Some(source[..byte].encode_utf16().count());
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut heading: Option<(usize, String)> = None;
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) => heading = Some((range.start, String::new())),
+            Event::Text(part) | Event::Code(part) => {
+                if let Some((_, text)) = &mut heading {
+                    text.push_str(&part);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((_, text)) = &mut heading {
+                    text.push(' ');
+                }
+            }
+            Event::Html(tag) | Event::InlineHtml(tag) if has_anchor(&tag, &wanted) => {
+                return place(range.start);
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                let (start, text) = heading.take()?;
+                let name = links::heading_name(&text);
+                let count = seen.entry(name.clone()).or_default();
+                let full = match *count {
+                    0 => name,
+                    count => format!("{name}-{count}"),
+                };
+                *count += 1;
+                if full == wanted {
+                    return place(start);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn has_anchor(html: &str, wanted: &str) -> bool {
+    let html = html.to_lowercase();
+    !wanted.is_empty()
+        && [" id=", " name="].iter().any(|key| {
+            html.match_indices(key).any(|(at, _)| {
+                let value = html[at + key.len()..].trim_start_matches(['"', '\'']);
+                let end = value.find(['"', '\'', ' ', '>']).unwrap_or(value.len());
+                value[..end] == *wanted
+            })
+        })
+}
+
 pub fn parse(source: &str) -> Vec<Block> {
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut collector = Collector {
         starts: vec![0],
         ..Collector::default()
@@ -78,7 +134,7 @@ pub fn parse(source: &str) -> Vec<Block> {
     let filled = with_letters(source, &empty);
     let letters: Vec<usize> = empty.iter().enumerate().map(|(order, at)| at + order).collect();
     let place = |byte: usize| byte - letters.partition_point(|letter| *letter < byte);
-    for (event, range) in Parser::new_ext(&filled, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(&filled, options()).into_offset_iter() {
         collector.event(source, event, place(range.start)..place(range.end));
     }
     collector.starts.dedup();
@@ -656,6 +712,23 @@ mod tests {
     fn describes_images_without_markup() {
         assert_eq!(plain_description("A **b** \\[x\\] &amp; `c`"), "A b [x] & c");
         assert_eq!(plain_description(""), "");
+    }
+
+    #[test]
+    fn finds_sections() {
+        let source = "# Я\n\n[MCP](#mcp)\n\n```\n# mcp\n```\n\n## `GET` it\n\n## MCP\n\n## MCP\n\n<a id=\"old\"></a>\n";
+        let at = |name: &str| {
+            let place = find_section(source, name)?;
+            Some(String::from_utf16_lossy(
+                &source.encode_utf16().skip(place).take(6).collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(at("get-it").as_deref(), Some("## `GE"));
+        assert_eq!(at("mcp").as_deref(), Some("## MCP"));
+        assert_eq!(at("MCP"), at("mcp"));
+        assert!(find_section(source, "mcp-1") > find_section(source, "mcp"));
+        assert_eq!(at("old").as_deref(), Some("<a id="));
+        assert_eq!(at("none"), None);
     }
 
     #[test]

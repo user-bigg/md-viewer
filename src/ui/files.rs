@@ -1340,18 +1340,33 @@ impl Files {
     }
 
     fn open_link(&self, target: &str) {
+        let decoded = |part: &str| {
+            let part = NSString::from_str(part);
+            part.stringByRemovingPercentEncoding().unwrap_or(part).to_string()
+        };
+        let section = links::section(target).map(decoded);
         let Some(document) = links::local_document(target) else {
+            let section = section.filter(|_| target.starts_with('#'));
+            if let (Some(section), Some(editor)) = (section, self.front_editor())
+                && !editor.go_to_section(&section)
+            {
+                let reason = io::Error::other("there is no such heading");
+                self.error("Cannot find", Path::new(&section), &reason);
+            }
             return;
         };
-        let document = NSString::from_str(document);
-        let document = document.stringByRemovingPercentEncoding().unwrap_or(document);
+        let document = decoded(document);
         let folder = self.current_folder().unwrap_or_default();
-        match volumes::local_file(&folder, &document.to_string()) {
+        match volumes::local_file(&folder, &document) {
             Some(path) => {
-                self.open_text(&path, true);
+                if self.open_text(&path, true)
+                    && let (Some(section), Some(editor)) = (section, self.editor())
+                {
+                    editor.go_to_section(&section);
+                }
             }
             None => {
-                let path = folder.join(document.to_string());
+                let path = folder.join(&document);
                 let reason = match fs::exists(&path) {
                     Ok(false) => "there is no such file",
                     _ => "it is not a file on this Mac",

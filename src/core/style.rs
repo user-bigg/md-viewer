@@ -242,9 +242,7 @@ pub fn style(
         let line = &mut styled[line_index];
         let segment = segment.start - line.start..segment.end - line.start;
         let target = active.iter().rev().find_map(|span| span.target.as_ref());
-        if let Some(target) =
-            target.filter(|target| links::is_openable(target) || links::local_document(target).is_some())
-        {
+        if let Some(target) = target.filter(|target| links::is_followed(target)) {
             match line.links.last_mut() {
                 Some((range, last)) if range.end == segment.start && last == target => {
                     range.end = segment.end

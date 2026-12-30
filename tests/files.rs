@@ -584,6 +584,30 @@ fn links_and_errors(desk: &Desk) {
     desk.editor().open_target("other%20file.md#part");
     assert_eq!(desk.title(), "other file.md");
 
+    let filler = "a line\n\n".repeat(200);
+    let long = format!("[down](#build--deploy)\n\n{filler}## Build & Deploy\n\n{filler}");
+    let long = desk.file("long.md", &long);
+    let top = || {
+        let scroll = desk.editor().enclosingScrollView().unwrap();
+        scroll.contentView().bounds().origin.y
+    };
+    desk.files.open(&long);
+    assert_eq!(target(5.0).unwrap().1, "#build--deploy");
+    desk.editor().open_target("#build--deploy");
+    let down = top();
+    assert!(down > 1_000.0, "the page went to {down}");
+    let heading = desk.editor().source().find("##").unwrap();
+    assert_eq!(desk.editor().selectedRange().location, heading);
+    desk.editor().open_target("#top");
+    assert_eq!(top(), 0.0);
+    desk.editor().open_target("#none");
+    assert!(desk.answers.take()[0].contains("no such heading"));
+    desk.files.open(&main);
+    desk.editor().open_target("long.md#build--deploy");
+    assert_eq!(desk.title(), "long.md");
+    assert!((top() - down).abs() < 1.0, "from another file to {}", top());
+    desk.files.open(&desk.folder.join("other file.md"));
+
     let binary = desk.folder.join("binary.md");
     fs::write(&binary, [0xFF, 0xFE]).unwrap();
     assert!(!desk.files.open(&binary));
