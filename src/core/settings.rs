@@ -1013,6 +1013,13 @@ mod tests {
         assert_eq!(find(&format!("```x``` text\n{row}")).as_deref(), Some("⌘K"));
         let open = format!("{row}\n```\nnotes\n");
         assert_eq!(find(&open).as_deref(), Some("⌘K"));
+        assert_eq!(
+            find(&format!("```\nnotes\n\n{row}")).as_deref(),
+            Some("⌘K"),
+            "an open fence"
+        );
+        let twice = Settings::parse(&format!("{row}| Find | hello |\n"));
+        assert_eq!(twice.problems.len(), 1, "{:?}", twice.problems);
         let dark = with_theme(&open, Theme::Dark);
         assert_eq!(Settings::parse(&dark).theme, Theme::Dark);
         assert!(dark.find("## Theme") < dark.find("```"));

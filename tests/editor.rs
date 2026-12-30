@@ -8,10 +8,13 @@ use std::{
 
 use block2::RcBlock;
 use md_viewer::ui::editor::Editor;
+
+mod common;
+use common::{Cases, grows_evenly, wait};
 use objc2::{
     AnyThread, MainThreadMarker, MainThreadOnly, msg_send,
     rc::Retained,
-    runtime::{Bool, Sel},
+    runtime::{AnyObject, Bool, Sel},
     sel,
 };
 use objc2_app_kit::{
@@ -23,48 +26,116 @@ use objc2_app_kit::{
     NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSAttributedString, NSDate, NSNotFound, NSNotification, NSPoint, NSProcessInfo, NSRange, NSRect,
-    NSRunLoop, NSSize, NSString,
+    NSArgumentDomain, NSAttributedString, NSDate, NSDictionary, NSNotFound, NSNotification, NSNumber,
+    NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString, NSUserDefaults,
 };
 
 fn main() {
     let mtm = MainThreadMarker::new().unwrap();
+    prefer_substitutions();
     NSApplication::sharedApplication(mtm);
     let (window, editor) = open(mtm, "## Привет\n\nтекст **жирный** 👋\n");
+    let mut cases = Cases::new();
+    cases.run("first_steps", || check_first_steps(&window, &editor));
+    cases.run("caret_height", || check_caret_height(&editor));
+    cases.run("image_clicks", || check_image_clicks(&window, &editor));
+    cases.run("keys", || check_keys(&window, &editor));
+    cases.run("page_stays_still", || check_page_stays_still(&window, &editor));
+    cases.run("unusual_text", || check_unusual_text(&window, &editor));
+    cases.run("long_code", || check_long_code(&window, &editor));
+    cases.run("tables", || check_tables(&window, &editor));
+    cases.run("writing_tools", || check_writing_tools(&window, &editor));
+    cases.run("shrinking_text", || check_shrinking_text(&window, &editor));
+    cases.run("copy_while_composing", || {
+        check_copy_while_composing(&window, &editor)
+    });
+    cases.run("many_hidden_characters", || {
+        check_many_hidden_characters(&window, &editor)
+    });
+    cases.run("broken_cell_text", || check_broken_cell_text(&window, &editor));
+    cases.run("selection", || check_selection(&window, &editor));
+    cases.run("clicks", || check_clicks(&window, &editor));
+    cases.run("hints", || check_hints(&window, &editor));
+    cases.run("wide_table_drags", || check_wide_table_drags(&window, &editor));
+    cases.run("below_table", || check_below_table(&window, &editor));
+    cases.run("ruler", || check_ruler(&window, &editor));
+    cases.run("click_at_the_end", || check_click_at_the_end(&window, &editor));
+    cases.run("nested_items", || check_nested_items(&window, &editor));
+    cases.run("code_indent", || check_code_indent(&window, &editor));
+    cases.run("copied_cells", || check_copied_cells(&window, &editor));
+    cases.run("keyboard_selection", || {
+        check_keyboard_selection(&window, &editor)
+    });
+    cases.run("quote_marks", || check_quote_marks(&window, &editor));
+    cases.run("quoted_blocks", || check_quoted_blocks(&window, &editor));
+    cases.run("margin_clicks", || check_margin_clicks(&window, &editor));
+    cases.run("random_edits", || check_random_edits(&window, &editor));
+    cases.run("links", || check_links(&window, &editor));
+    cases.run("resizing", || check_resizing(&window, &editor));
+    cases.run("image_while_resizing", || {
+        check_image_while_resizing(&window, &editor)
+    });
+    cases.run("zoom", || check_zoom(&window, &editor));
+    cases.run("find", || check_find(mtm, &editor));
+    cases.run("shown_range", || check_shown_range(&editor));
+    cases.run("system_habits", || check_system_habits(&editor));
+    cases.run("text_kit", || {
+        assert!(editor.textLayoutManager().is_some(), "fell back to TextKit 1");
+    });
+    cases.finish("editor");
+}
+
+fn prefer_substitutions() {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let on = NSNumber::new_bool(true);
+    let on: &AnyObject = &on;
+    let keys = [
+        "NSAutomaticQuoteSubstitutionEnabled",
+        "NSAutomaticDashSubstitutionEnabled",
+        "NSAutomaticTextReplacementEnabled",
+        "NSAutomaticSpellingCorrectionEnabled",
+    ]
+    .map(NSString::from_str);
+    let keys = keys.each_ref().map(|key| &**key);
+    let wanted = NSDictionary::from_slices(&keys, &[on; 4]);
+    unsafe { defaults.setVolatileDomain_forName(&wanted, NSArgumentDomain) };
+}
+
+fn check_first_steps(window: &NSWindow, editor: &Editor) {
     assert!(!editor.isEditable(), "a file opens for reading");
     assert_eq!(editor.selectedRange(), NSRange::new(0, 0));
-    window.makeFirstResponder(Some(&editor));
-    assert_eq!(visible(&editor), "# Привет\n\nтекст жирный 👋\n");
+    window.makeFirstResponder(Some(editor));
+    assert_eq!(visible(editor), "# Привет\n\nтекст жирный 👋\n");
     editor.setEditable(true);
 
-    assert_eq!(visible(&editor), "# Привет\n\nтекст жирный 👋\n");
-    window.makeFirstResponder(Some(&editor));
-    select(&editor, 0);
-    assert_eq!(visible(&editor), "## Привет\n\nтекст жирный 👋\n");
-    select(&editor, 20);
-    assert_eq!(visible(&editor), "# Привет\n\nтекст **жирный** 👋\n");
+    assert_eq!(visible(editor), "# Привет\n\nтекст жирный 👋\n");
+    window.makeFirstResponder(Some(editor));
+    select(editor, 0);
+    assert_eq!(visible(editor), "## Привет\n\nтекст жирный 👋\n");
+    select(editor, 20);
+    assert_eq!(visible(editor), "# Привет\n\nтекст **жирный** 👋\n");
 
     let original = editor.string().to_string();
-    insert(&editor, "очень ");
+    insert(editor, "очень ");
     assert_eq!(
         editor.string().to_string(),
         original.replace("**жирный", "**жочень ирный")
     );
     editor.undoManager().unwrap().undo();
     assert_eq!(editor.string().to_string(), original);
-    assert_eq!(visible(&editor), "# Привет\n\nтекст **жирный** 👋\n");
+    assert_eq!(visible(editor), "# Привет\n\nтекст **жирный** 👋\n");
 
     window.makeFirstResponder(None);
-    assert_eq!(visible(&editor), "# Привет\n\nтекст жирный 👋\n");
+    assert_eq!(visible(editor), "# Привет\n\nтекст жирный 👋\n");
 
-    window.makeFirstResponder(Some(&editor));
-    select(&editor, 20);
-    let before = visible(&editor);
+    window.makeFirstResponder(Some(editor));
+    select(editor, 20);
+    let before = visible(editor);
     editor.setSelectedRange(NSRange::new(0, editor.string().length()));
-    assert_eq!(visible(&editor), before, "selecting must not reveal markers");
+    assert_eq!(visible(editor), before, "selecting must not reveal markers");
 
     editor.load("- [ ] дело\n- [x] done", Path::new("docs"));
-    assert_eq!(visible(&editor), "дело\ndone");
+    assert_eq!(visible(editor), "дело\ndone");
     assert!(editor.toggle_task(0));
     assert!(!editor.isEditable(), "a checkbox click keeps reading mode");
     assert!(editor.toggle_task(11));
@@ -77,66 +148,30 @@ fn main() {
     let box_center = NSPoint::new(left - 15.0, 48.0 + 24.0 + 6.0 + 14.0);
     let arrow = NSCursor::arrowCursor();
     NSCursor::IBeamCursor().set();
-    editor.mouseMoved(&mouse(&window, &editor, NSEventType::MouseMoved, box_center, 0));
+    editor.mouseMoved(&mouse(window, editor, NSEventType::MouseMoved, box_center, 0));
     assert_eq!(NSCursor::currentCursor(), arrow, "a checkbox shows the arrow");
     editor.mouseMoved(&mouse(
-        &window,
-        &editor,
+        window,
+        editor,
         NSEventType::MouseMoved,
         NSPoint::new(left + 4.0, 92.0),
         0,
     ));
     assert_ne!(NSCursor::currentCursor(), arrow, "text shows the text cursor");
-    click(&window, &editor, box_center, 1);
+    click(window, editor, box_center, 1);
     assert_eq!(editor.string().to_string(), "- [ ] a\n- [x] b");
 
     editor.load(include_str!("../docs/example.md"), Path::new("docs"));
     assert_eq!(editor.string().to_string(), include_str!("../docs/example.md"));
+}
 
-    check_image_clicks(&window, &editor);
-
+fn check_caret_height(editor: &Editor) {
     editor.load("one\n\ntwo\n", Path::new("docs"));
     for (row, baseline_row) in [(48.0, 0.0), (72.0, 1.0), (84.0, 2.0)] {
         let tall = NSRect::new(NSPoint::new(130.0, row), NSSize::new(2.0, 12.0));
         let caret = editor.fitted_caret(tall).unwrap();
         assert_eq!(caret.size.height, 19.0, "caret height in row {baseline_row}");
     }
-
-    check_keys(&window, &editor);
-    check_page_stays_still(&window, &editor);
-    check_unusual_text(&window, &editor);
-    check_long_code(&window, &editor);
-    check_tables(&window, &editor);
-    check_writing_tools(&window, &editor);
-    check_shrinking_text(&window, &editor);
-    check_copy_while_composing(&window, &editor);
-    check_many_hidden_characters(&window, &editor);
-    check_broken_cell_text(&window, &editor);
-    check_selection(&window, &editor);
-    check_clicks(&window, &editor);
-    check_hints(&window, &editor);
-    check_wide_table_drags(&window, &editor);
-    check_below_table(&window, &editor);
-    check_ruler(&window, &editor);
-    check_click_at_the_end(&window, &editor);
-    check_nested_items(&window, &editor);
-    check_code_indent(&window, &editor);
-    check_copied_cells(&window, &editor);
-    check_keyboard_selection(&window, &editor);
-    check_quote_marks(&window, &editor);
-    check_quoted_blocks(&window, &editor);
-    check_margin_clicks(&window, &editor);
-    check_random_edits(&window, &editor);
-    check_links(&window, &editor);
-    check_resizing(&window, &editor);
-    check_image_while_resizing(&window, &editor);
-    check_zoom(&window, &editor);
-    check_find(mtm, &editor);
-    check_shown_range(&editor);
-    check_system_habits(&editor);
-
-    assert!(editor.textLayoutManager().is_some(), "fell back to TextKit 1");
-    println!("editor test passed");
 }
 
 fn check_keys(window: &NSWindow, editor: &Editor) {
@@ -269,7 +304,7 @@ fn check_resizing(window: &NSWindow, editor: &Editor) {
             while blank_height(editor) >= 1.0 {
                 let blank = blank_height(editor);
                 assert!(
-                    started.elapsed().as_millis() < 300,
+                    started.elapsed() < Duration::from_secs(5),
                     "{blank} pt stay blank after resizing, round {round}, width {width}"
                 );
                 draw();
@@ -422,7 +457,7 @@ fn check_find(mtm: MainThreadMarker, editor: &Editor) {
     editor.load("one two\n\nOne\n", Path::new(""));
     editor.setEditable(true);
     let window = editor.window().unwrap();
-    let wait = || {
+    let pause = || {
         let soon = NSDate::dateWithTimeIntervalSinceNow(0.5);
         NSRunLoop::currentRunLoop().runUntilDate(&soon);
     };
@@ -437,31 +472,26 @@ fn check_find(mtm: MainThreadMarker, editor: &Editor) {
             let _: () = msg_send![&*input, insertText: &*NSString::from_str(text)];
             let _: () = msg_send![&*input, doCommandBySelector: sel!(insertNewline:)];
         }
-        wait();
+        pause();
     };
     perform(NSTextFinderAction::ShowReplaceInterface);
-    wait();
+    pause();
     fill(0, "one");
     fill(1, "1");
     perform(NSTextFinderAction::ReplaceAll);
-    wait();
-    assert_eq!(editor.source(), "1 two\n\n1\n");
+    wait("the replacement", || editor.source() == "1 two\n\n1\n");
     editor.undoManager().unwrap().undo();
-    wait();
-    assert_eq!(
-        editor.source(),
-        "one two\n\nOne\n",
-        "one undo takes all replacements back"
-    );
+    wait("one undo to take all replacements back", || {
+        editor.source() == "one two\n\nOne\n"
+    });
     let table = "one\n\n| one | b |\n|---|---|\n|one|one|\n\none\n";
     for (text, in_cell, last) in [("1|2", "1\\|2", "1\\|2"), ("long\\", "long\\", "long\\ ")] {
         edit(&window, editor, table);
         fill(0, "one");
         fill(1, text);
         perform(NSTextFinderAction::ReplaceAll);
-        wait();
         let expected = format!("{text}\n\n| {in_cell} | b |\n|---|---|\n|{last}|{last}|\n\n{text}\n");
-        assert_eq!(editor.source(), expected, "replacing keeps the cells");
+        wait("replacing to keep the cells", || editor.source() == expected);
     }
     perform(NSTextFinderAction::HideFindInterface);
     pasteboard.clearContents();
@@ -485,18 +515,17 @@ fn edit_fields(view: &NSView) -> Vec<Retained<NSTextField>> {
 
 fn check_long_code(window: &NSWindow, editor: &Editor) {
     let line = "let value = compute(12345);\n";
-    edit(window, editor, &format!("```\n{}```\n", line.repeat(5_000)));
-    select(editor, 4);
-    insert(editor, "x");
-    let started = Instant::now();
-    for _ in 0..3 {
+    grows_evenly(1_500, |lines| {
+        edit(window, editor, &format!("```\n{}```\n", line.repeat(lines)));
+        select(editor, 4);
         insert(editor, "x");
-    }
-    let time = started.elapsed() / 3;
-    assert!(
-        time.as_millis() < 500,
-        "work must not grow as the square of the block"
-    );
+        let keys = (0..5).map(|_| {
+            let started = Instant::now();
+            insert(editor, "x");
+            started.elapsed()
+        });
+        keys.min().unwrap()
+    });
 }
 
 fn check_image_while_resizing(window: &NSWindow, editor: &Editor) {
@@ -1239,9 +1268,7 @@ fn check_clicks(window: &NSWindow, editor: &Editor) {
 }
 
 fn check_hints(window: &NSWindow, editor: &Editor) {
-    let wait = || NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.15));
     let areas = |height: f64| -> Vec<NSRect> {
-        wait();
         let areas = editor.trackingAreas();
         let rects = areas.iter().map(|area| area.rect());
         rects.filter(|rect| rect.size.height == height).collect()
@@ -1252,38 +1279,40 @@ fn check_hints(window: &NSWindow, editor: &Editor) {
     let is_whole = |area: &NSRect, (start, end): (f64, f64)| {
         (area.origin.x - left() - start).abs() < 2.0 && (area.size.width - end + start).abs() < 3.0
     };
-    let shown = areas(20.0);
-    assert_eq!(shown.len(), 2, "both badges have a hint before the pointer comes");
-    assert!(is_whole(&shown[0], badge()), "the hint covers the whole badge");
+    wait("hints of both badges before the pointer comes", || {
+        let shown = areas(20.0);
+        shown.len() == 2 && is_whole(&shown[0], badge())
+    });
     insert(editor, "xx");
     let size = window.contentView().unwrap().frame().size;
     window.setContentSize(NSSize::new(size.width + 200.0, size.height));
     let start = badge().0;
-    let shown = areas(20.0);
-    assert_eq!(shown.len(), 2);
-    assert!(
-        shown[0].origin.x > left() + start,
-        "hints follow edits and resizing"
-    );
+    wait("hints to follow edits and resizing", || {
+        let shown = areas(20.0);
+        shown.len() == 2 && shown[0].origin.x > left() + start
+    });
     window.setContentSize(size);
     edit(window, editor, "plain\n");
-    assert!(areas(20.0).is_empty());
+    wait("old hints to go", || areas(20.0).is_empty());
 
     let wide = format!("| a | b |\n|---|---|\n| x\u{200b}y | {} |\n", "word ".repeat(60));
     edit(window, editor, &wide);
     window.makeFirstResponder(None);
-    let shown = areas(24.0);
-    assert_eq!(shown.len(), 1, "a drawn cell has a hint for its badge only");
-    assert!(shown[0].origin.x > left() + 5.0 && shown[0].size.width < 100.0);
+    wait("one hint for the badge in a drawn cell", || {
+        let shown = areas(24.0);
+        shown.len() == 1 && shown[0].origin.x > left() + 5.0 && shown[0].size.width < 100.0
+    });
 
     edit(
         window,
         editor,
         "text\n\n![Earth **rise**](assets/earthrise.jpg)\n\n![](assets/earthrise.jpg)\n",
     );
-    wait();
+    wait("the hint of the image with a description, and no other", || {
+        let hints = editor.hinted_areas();
+        hints.len() == 1 && hints[0].1 == "Earth rise"
+    });
     let hints = editor.hinted_areas();
-    assert_eq!(hints.len(), 1, "an image without a description has no hint");
     let (area, text) = &hints[0];
     assert_eq!(text, "Earth rise");
     assert!(area.size.height > 300.0 && (area.origin.x - left()).abs() < 1.0);
@@ -2080,6 +2109,7 @@ fn check_page_stays_still(window: &NSWindow, editor: &Editor) {
 }
 
 fn check_image_clicks(window: &NSWindow, editor: &Editor) {
+    editor.load(include_str!("../docs/example.md"), Path::new("docs"));
     let scroll = || {
         editor
             .enclosingScrollView()

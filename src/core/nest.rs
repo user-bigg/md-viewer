@@ -489,6 +489,7 @@ fn difference(old: &[u16], after: &str, caret: usize) -> Edit {
 mod tests {
     use super::*;
     use crate::core::markdown::parse;
+    use crate::core::testing;
 
     fn run(source: &str, direction: Shift) -> Option<String> {
         let places: Vec<usize> = source
@@ -616,19 +617,20 @@ mod tests {
     #[test]
     fn code_inside_keeps_its_spaces() {
         let source = "- a\n\t1. b^\n\t\t```\n\t\tif x:\n\t\t  deep\n\t\t```";
-        let result = run(source, Shift::Out).unwrap();
-        assert!(result.contains("  deep"), "{result:?}");
-        assert!(result == source || result.starts_with("- a\n- b"), "{result:?}");
+        let result = "- a\n- b^\n\t```\n\tif x:\n\t  deep\n\t```";
+        assert_eq!(run(source, Shift::Out).as_deref(), Some(result));
     }
 
     #[test]
     fn long_lists_are_quick() {
-        let source = "- a\n".repeat(20_000);
-        let units: Vec<u16> = source.encode_utf16().collect();
-        let blocks = parse(&source);
-        let started = std::time::Instant::now();
-        assert!(shift(&blocks, &units, &(79_998..79_998), Shift::In).is_some());
-        assert!(started.elapsed().as_millis() < 2_000, "{:?}", started.elapsed());
+        let list = |count| {
+            let source = "- a\n".repeat(count);
+            (parse(&source), source.encode_utf16().collect::<Vec<u16>>())
+        };
+        testing::grows_evenly(5_000, list, |(blocks, units)| {
+            let caret = units.len() - 2;
+            assert!(shift(blocks, units, &(caret..caret), Shift::In).is_some());
+        });
     }
 
     #[test]

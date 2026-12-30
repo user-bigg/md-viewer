@@ -365,6 +365,7 @@ mod tests {
     fn never_walks_the_whole_home_folder() {
         assert!(is_too_broad(Path::new("/")));
         assert!(is_too_broad(Path::new("/Users")));
+        assert!(is_too_broad(Path::new("/opt")), "a top folder of the disk");
         assert!(is_too_broad(&env::home_dir().unwrap()));
         assert!(!is_too_broad(&env::home_dir().unwrap().join("notes")));
     }

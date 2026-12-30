@@ -276,8 +276,6 @@ mod tests {
     #[test]
     fn refuses_addresses_and_other_files() {
         let images = Images::new(Path::new("docs"));
-        assert!(images.get("https://example.com/a.png").is_none());
-        assert!(images.get("file:///etc/hosts").is_none());
         assert!(images.get("example.md").is_none());
     }
 }

@@ -309,7 +309,7 @@ fn columns(units: &[u16]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{languages::LANGUAGES, markdown::parse};
+    use crate::core::markdown::parse;
 
     fn run(source: &str, direction: Shift) -> Option<String> {
         let places: Vec<usize> = source
@@ -368,11 +368,8 @@ mod tests {
         tab("```go\n^\n```", "```go\n\t^\n```");
         tab("```python\n^\n```", "```python\n    ^\n```");
         tab("```\n^\n```", "```\n    ^\n```");
-        for name in ["go", "makefile", "yaml", "html", "css"] {
-            let index = highlight::language(name);
-            assert_ne!(usual(index), Indent::Spaces(4), "{name}");
-        }
-        assert!(LANGUAGES.iter().all(|language| !language.names.is_empty()));
+        tab("```yaml\n^\n```", "```yaml\n  ^\n```");
+        tab("```css\n^\n```", "```css\n  ^\n```");
     }
 
     #[test]

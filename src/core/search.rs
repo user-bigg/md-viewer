@@ -314,6 +314,12 @@ mod tests {
         );
         let unsaved = HashMap::from([(folder.join("b.md"), "мой привет".to_owned())]);
         assert_eq!(search("привет", &unsaved).len(), 3);
+        let many = HashMap::from([(folder.join("b.md"), "новое\n".repeat(50))]);
+        assert_eq!(
+            search("новое", &many).len(),
+            MAX_FROM_FILE,
+            "one file leaves room for others"
+        );
         go.store(true, Ordering::Relaxed);
         assert!(search("привет", &HashMap::new()).is_empty());
         std::fs::remove_dir_all(folder).unwrap();

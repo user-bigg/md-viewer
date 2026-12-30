@@ -217,6 +217,11 @@ mod tests {
         assert_eq!(cells("| a | b |"), [" a ", " b "]);
         assert_eq!(cells("a | b"), ["a ", " b"]);
         assert_eq!(cells(r"| a \| b | c |  "), [r" a \| b ", " c "]);
+        assert_eq!(
+            cells(r"| a \\| b |"),
+            [r" a \\", " b "],
+            "the slash is escaped, not the pipe"
+        );
         assert_eq!(cells("||"), [""]);
         assert_eq!(cells("|  | привет |"), ["  ", " привет "]);
     }

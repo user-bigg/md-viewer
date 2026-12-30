@@ -8,12 +8,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod common;
+use common::{Cases, wait};
 use md_viewer::core::files;
 use md_viewer::core::settings::{Action, Settings, Theme};
 use md_viewer::ui::{
     app, desk,
     editor::Editor,
-    files::{Ask, Files, Unsaved},
+    files::{Ask, Files, SettingsPage, Unsaved},
     menu,
     settings::Preferences,
 };
@@ -190,44 +192,249 @@ impl Drop for Desk {
 fn main() {
     let mtm = MainThreadMarker::new().unwrap();
     NSApplication::sharedApplication(mtm);
-    saving(&Desk::new(mtm, "saving"));
-    switching(&Desk::new(mtm, "switching"));
-    outside_changes(&Desk::new(mtm, "outside"));
-    switching_during_a_question(&Desk::new(mtm, "question"));
-    changing_during_a_question(&Desk::new(mtm, "twice"));
-    keeping_my_version(&Desk::new(mtm, "mine"));
-    deleted_file(&Desk::new(mtm, "deleted"));
-    replaced_file(&Desk::new(mtm, "replaced"));
-    change_during_composition(&Desk::new(mtm, "composition"));
-    missing_choice(&Desk::new(mtm, "missing"));
-    failed_save(&Desk::new(mtm, "failed"));
-    undo_after_reload(&Desk::new(mtm, "undo"));
-    byte_order_mark(&Desk::new(mtm, "mark"));
-    unreadable_file(&Desk::new(mtm, "unreadable"));
-    odd_names(&Desk::new(mtm, "names"));
-    changes_in_other_files(&Desk::new(mtm, "other"));
-    closing(&Desk::new(mtm, "closing"));
-    switching_while_saving(&Desk::new(mtm, "saving2"));
-    closing_during_composition(&Desk::new(mtm, "input"));
-    links_and_errors(&Desk::new(mtm, "links"));
-    temporary_tab(&Desk::new(mtm, "temporary"));
-    own_undo(&Desk::new(mtm, "own-undo"));
-    closing_tabs(&Desk::new(mtm, "tabs"));
-    walking(&Desk::new(mtm, "walking"));
-    new_file(&Desk::new(mtm, "new"));
-    forgetting_closed_pages(&Desk::new(mtm, "memory"));
-    lost_in_background(&Desk::new(mtm, "lost"));
-    cancelled_quit(&Desk::new(mtm, "quit"));
-    settings_anywhere(mtm);
-    clicking_tabs(mtm);
-    pages_beside(mtm);
-    closing_near_a_split(mtm);
-    reading_mode(&Desk::new(mtm, "reading"));
-    other_formats(&Desk::new(mtm, "formats"));
-    walking_through_versions(&Desk::new(mtm, "versions"));
-    separate_windows(mtm);
-    check_settings(mtm);
-    println!("files test passed");
+    let mut cases = Cases::new();
+    cases.run("saving", || saving(&Desk::new(mtm, "saving")));
+    cases.run("switching", || switching(&Desk::new(mtm, "switching")));
+    cases.run("outside_changes", || outside_changes(&Desk::new(mtm, "outside")));
+    cases.run("switching_during_a_question", || {
+        switching_during_a_question(&Desk::new(mtm, "question"))
+    });
+    cases.run("changing_during_a_question", || {
+        changing_during_a_question(&Desk::new(mtm, "twice"))
+    });
+    cases.run("keeping_my_version", || {
+        keeping_my_version(&Desk::new(mtm, "mine"))
+    });
+    cases.run("deleted_file", || deleted_file(&Desk::new(mtm, "deleted")));
+    cases.run("replaced_file", || replaced_file(&Desk::new(mtm, "replaced")));
+    cases.run("change_during_composition", || {
+        change_during_composition(&Desk::new(mtm, "composition"))
+    });
+    cases.run("missing_choice", || missing_choice(&Desk::new(mtm, "missing")));
+    cases.run("failed_save", || failed_save(&Desk::new(mtm, "failed")));
+    cases.run("undo_after_reload", || undo_after_reload(&Desk::new(mtm, "undo")));
+    cases.run("byte_order_mark", || byte_order_mark(&Desk::new(mtm, "mark")));
+    cases.run("unreadable_file", || {
+        unreadable_file(&Desk::new(mtm, "unreadable"))
+    });
+    cases.run("odd_names", || odd_names(&Desk::new(mtm, "names")));
+    cases.run("changes_in_other_files", || {
+        changes_in_other_files(&Desk::new(mtm, "other"))
+    });
+    cases.run("closing", || closing(&Desk::new(mtm, "closing")));
+    cases.run("switching_while_saving", || {
+        switching_while_saving(&Desk::new(mtm, "saving2"))
+    });
+    cases.run("closing_during_composition", || {
+        closing_during_composition(&Desk::new(mtm, "input"))
+    });
+    cases.run("links_and_errors", || links_and_errors(&Desk::new(mtm, "links")));
+    cases.run("temporary_tab", || temporary_tab(&Desk::new(mtm, "temporary")));
+    cases.run("own_undo", || own_undo(&Desk::new(mtm, "own-undo")));
+    cases.run("closing_tabs", || closing_tabs(&Desk::new(mtm, "tabs")));
+    cases.run("walking", || walking(&Desk::new(mtm, "walking")));
+    cases.run("new_file", || new_file(&Desk::new(mtm, "new")));
+    cases.run("forgetting_closed_pages", || {
+        forgetting_closed_pages(&Desk::new(mtm, "memory"))
+    });
+    cases.run("lost_in_background", || {
+        lost_in_background(&Desk::new(mtm, "lost"))
+    });
+    cases.run("cancelled_quit", || cancelled_quit(&Desk::new(mtm, "quit")));
+    cases.run("settings_anywhere", || settings_anywhere(mtm));
+    cases.run("clicking_tabs", || clicking_tabs(mtm));
+    cases.run("pages_beside", || pages_beside(mtm));
+    cases.run("closing_near_a_split", || closing_near_a_split(mtm));
+    cases.run("reading_mode", || reading_mode(&Desk::new(mtm, "reading")));
+    cases.run("other_formats", || other_formats(&Desk::new(mtm, "formats")));
+    cases.run("walking_through_versions", || {
+        walking_through_versions(&Desk::new(mtm, "versions"))
+    });
+    cases.run("separate_windows", || separate_windows(mtm));
+    cases.run("check_settings", || check_settings(mtm));
+    cases.run("saving_while_composing", || {
+        saving_while_composing(&Desk::new(mtm, "saving_while_composing"))
+    });
+    cases.run("overwriting_other_kinds", || {
+        overwriting_other_kinds(&Desk::new(mtm, "overwriting_other_kinds"))
+    });
+    cases.run("unwritable_place", || {
+        unwritable_place(&Desk::new(mtm, "unwritable_place"))
+    });
+    cases.run("neighbour_goes_away", || {
+        neighbour_goes_away(&Desk::new(mtm, "neighbour_goes_away"))
+    });
+    cases.run("settings_changed_elsewhere", || {
+        settings_changed_elsewhere(&Desk::new(mtm, "settings_changed_elsewhere"))
+    });
+    cases.run("undo_before_a_key", || {
+        undo_before_a_key(&Desk::new(mtm, "undo_before_a_key"))
+    });
+    cases.run("cutting_cells", || {
+        cutting_cells(&Desk::new(mtm, "cutting_cells"))
+    });
+    cases.run("marks_in_other_scripts", || {
+        marks_in_other_scripts(&Desk::new(mtm, "marks_in_other_scripts"))
+    });
+    cases.finish("files");
+}
+
+fn saving_while_composing(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "aaa"), desk.file("b.md", "bbb"));
+    desk.files.open(&a);
+    desk.compose("に");
+    assert!(desk.files.save());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "にaaa");
+    assert!(!desk.files.is_edited() && !desk.editor().hasMarkedText());
+    while desk.files.tab_count() > 1 {
+        desk.files.close_current();
+    }
+    let c = desk.file("c.md", "ccc");
+    desk.files.browse(&c);
+    desk.compose("に");
+    let before = desk.files.tab_count();
+    desk.files.browse(&b);
+    assert_eq!(
+        desk.files.tab_count(),
+        before + 1,
+        "a half-typed word keeps its tab"
+    );
+}
+
+fn overwriting_other_kinds(desk: &Desk) {
+    let foreign = [0xFF_u8, 0xFE, 1];
+    let document = desk.file("a.md", "aaa");
+    desk.files.open(&document);
+    desk.type_at(0, "x");
+    fs::write(&document, foreign).unwrap();
+    assert!(!desk.files.save());
+    assert_eq!(desk.answers.take(), ["overwrite a.md"]);
+    assert_eq!(fs::read(&document).unwrap(), foreign);
+
+    let binary = [0_u8, 1, 2, 0xFF, 0];
+    let text = desk.file("a.txt", "aaa");
+    desk.files.open(&text);
+    desk.type_at(0, "x");
+    fs::write(&text, binary).unwrap();
+    desk.answers.overwrite.set(true);
+    assert!(!desk.files.save(), "a binary file is never replaced with text");
+    assert_eq!(fs::read(&text).unwrap(), binary);
+}
+
+fn unwritable_place(desk: &Desk) {
+    desk.files.open(&desk.file("a.md", "aaa"));
+    desk.files.open_new();
+    desk.type_at(0, "text");
+    let closed = desk.folder.join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o555)).unwrap();
+    *desk.answers.place.borrow_mut() = Some(closed.join("x.md"));
+    let is_saved = desk.files.save();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!is_saved);
+    assert_eq!(desk.tabs(), ["a", "[untitled •]"], "the new file keeps its name");
+}
+
+fn neighbour_goes_away(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "aaa"), desk.file("b.md", "bbb"));
+    desk.files.open(&a);
+    desk.files.open_beside(&b);
+    fs::remove_file(&a).unwrap();
+    desk.files.check_disk();
+    assert_eq!(desk.tabs(), ["a •", "[b]"], "every page on screen is watched");
+
+    desk.type_at(0, "mine ");
+    fs::write(&b, "theirs").unwrap();
+    let (files, path) = (desk.files.clone(), b.clone());
+    *desk.answers.meanwhile.borrow_mut() = Some(Box::new(move || {
+        fs::write(&path, "newer").unwrap();
+        files.check_disk();
+    }));
+    desk.files.check_disk();
+    assert_eq!(
+        desk.answers.take(),
+        ["reload b.md", "reload b.md"],
+        "one question at a time"
+    );
+}
+
+fn settings_changed_elsewhere(desk: &Desk) {
+    let path = desk.folder.join("settings.md");
+    desk.files.set_settings_path(&path);
+    desk.files.on_settings_page(|| {
+        Some(SettingsPage {
+            text: "page".to_owned(),
+            keeps_copy: false,
+        })
+    });
+    desk.files.open(&path);
+    fs::write(&path, "theirs").unwrap();
+    assert!(!desk.files.save());
+    assert_eq!(desk.answers.take(), ["overwrite settings.md"]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+}
+
+fn undo_before_a_key(desk: &Desk) {
+    desk.files.open(&desk.file("a.md", "- a"));
+    desk.type_at(3, "b");
+    let editor = desk.editor();
+    unsafe {
+        editor.insertText_replacementRange(&NSString::from_str("c"), NSRange::new(4, 0));
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.05);
+        NSRunLoop::currentRunLoop().runUntilDate(&soon);
+        NSTextInputClient::doCommandBySelector(&**editor, sel!(insertNewline:));
+    }
+    assert_eq!(editor.source(), "- abc\n- ");
+    editor.undoManager().unwrap().undo();
+    assert_eq!(editor.source(), "- abc", "undo takes back the new item only");
+}
+
+fn cutting_cells(desk: &Desk) {
+    desk.files
+        .open(&desk.file("a.md", "| a | b |\n|---|---|\n| c | d |\n"));
+    let editor = desk.editor();
+    editor.setEditable(true);
+    desk.window.makeFirstResponder(Some(&editor));
+    editor.setSelectedRange(NSRange::new(2, 5));
+    unsafe { editor.cut(None) };
+    let first = editor.source().lines().next().unwrap().to_owned();
+    assert_eq!(first.matches('|').count(), 3, "the row keeps its cells: {first}");
+    assert!(!first.contains(['a', 'b']), "{first}");
+}
+
+fn marks_in_other_scripts(desk: &Desk) {
+    git(desk, &["init", "-q"]);
+    let path = desk.file("a.md", "мир 👋 один\n\nдва\n\nтри\n");
+    git(desk, &["add", "-A"]);
+    git(desk, &["commit", "-q", "-m", "first"]);
+    fs::write(&path, "мир 👋 один\n\nдва\n\nновое\n").unwrap();
+    git(desk, &["commit", "-q", "-a", "-m", "second"]);
+    fs::write(&path, "мир\n").unwrap();
+    desk.files.open(&path);
+    desk.files.step_version(true);
+    let front = || desk.files.front_editor().unwrap();
+    wait("the last commit", || front().source().ends_with("новое\n"));
+    let source = front().source();
+    let place = source[..source.find("новое").unwrap()].encode_utf16().count();
+    wait("its marks", || front().marks_in(place, 5).len() == 1);
+    assert!(
+        front().marks_in(0, place - 1).is_empty(),
+        "only the last line changed"
+    );
+}
+
+fn git(desk: &Desk, arguments: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&desk.folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_WORK_TREE")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(arguments)
+        .status();
+    assert!(status.unwrap().success(), "{arguments:?}");
 }
 
 fn unreadable_file(desk: &Desk) {
@@ -348,7 +555,7 @@ fn outside_changes(desk: &Desk) {
     let before = DISK_CHANGES.load(Ordering::Relaxed);
     fs::write(&path, "one 👍\n\nnew\n\ntwo\n").unwrap();
     let started = Instant::now();
-    while DISK_CHANGES.load(Ordering::Relaxed) == before && started.elapsed() < Duration::from_secs(2) {
+    while DISK_CHANGES.load(Ordering::Relaxed) == before && started.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
@@ -899,24 +1106,23 @@ fn check_settings(mtm: MainThreadMarker) {
     click(point_of("Find next"));
     strike("\u{7f}", 51, none);
     assert_eq!(shown(Action::FindNext), "", "the whole row can be clicked");
-    let hint = |text: &str| {
-        let soon = NSDate::dateWithTimeIntervalSinceNow(0.2);
-        NSRunLoop::currentRunLoop().runUntilDate(&soon);
+    let find_hint = |text: &str| {
         let hints = desk.editor().hinted_areas();
-        let area = hints
-            .iter()
-            .find(|(_, hint)| hint == text)
-            .map(|(area, _)| *area)?;
+        let area = hints.iter().find(|(_, hint)| hint == text)?.0;
         let middle = NSPoint::new(
             area.origin.x + area.size.width / 2.0,
             area.origin.y + area.size.height / 2.0,
         );
         Some(desk.editor().convertPoint_toView(middle, None))
     };
-    click(hint("Restore ⌘P").expect("a changed shortcut can be restored"));
+    let hint = |text: &str| {
+        wait(text, || find_hint(text).is_some());
+        find_hint(text).unwrap()
+    };
+    click(hint("Restore ⌘P"));
     assert_eq!(shown(Action::GoToFile), "⌘P");
-    assert!(hint("Restore ⌘P").is_none(), "the button goes away");
-    click(hint("Restore ⌘G").expect("so can one that is off"));
+    wait("the button goes away", || find_hint("Restore ⌘P").is_none());
+    click(hint("Restore ⌘G"));
     assert_eq!(shown(Action::FindNext), "⌘G");
     assert_eq!(desk.answers.take(), Vec::<String>::new());
 
@@ -1038,7 +1244,7 @@ fn check_settings(mtm: MainThreadMarker) {
         let started = Instant::now();
         while DISK_CHANGES.load(Ordering::Relaxed) == last {
             assert!(
-                started.elapsed() < Duration::from_secs(3),
+                started.elapsed() < Duration::from_secs(10),
                 "no news about a new file"
             );
             std::thread::sleep(Duration::from_millis(5));
@@ -1241,7 +1447,7 @@ fn forgetting_closed_pages(desk: &Desk) {
         weak
     });
     let started = Instant::now();
-    while closed.load().is_some() && started.elapsed() < Duration::from_secs(2) {
+    while closed.load().is_some() && started.elapsed() < Duration::from_secs(10) {
         objc2::rc::autoreleasepool(|_| {
             let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
             NSRunLoop::currentRunLoop().runUntilDate(&soon);
@@ -1435,7 +1641,7 @@ fn pages_beside(mtm: MainThreadMarker) {
             fits
         })
     };
-    while !is_even() && started.elapsed() < Duration::from_secs(2) {
+    while !is_even() && started.elapsed() < Duration::from_secs(10) {
         let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
         NSRunLoop::currentRunLoop().runUntilDate(&soon);
     }
@@ -1576,7 +1782,7 @@ fn separate_windows(mtm: MainThreadMarker) {
         (Rc::downgrade(&second), objc2::rc::Weak::from_retained(&editor))
     });
     let started = Instant::now();
-    while window.1.load().is_some() && started.elapsed() < Duration::from_secs(2) {
+    while window.1.load().is_some() && started.elapsed() < Duration::from_secs(10) {
         objc2::rc::autoreleasepool(|_| {
             let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
             NSRunLoop::currentRunLoop().runUntilDate(&soon);
@@ -1590,30 +1796,7 @@ fn separate_windows(mtm: MainThreadMarker) {
 }
 
 fn walking_through_versions(desk: &Desk) {
-    let git = |arguments: &[&str]| {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&desk.folder)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_WORK_TREE")
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-            .args(arguments)
-            .status();
-        assert!(status.unwrap().success(), "{arguments:?}");
-    };
-    let wait = |what: &str, is_done: &dyn Fn() -> bool| {
-        let started = Instant::now();
-        while !is_done() {
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "waited too long for {what}"
-            );
-            let soon = NSDate::dateWithTimeIntervalSinceNow(0.005);
-            NSRunLoop::currentRunLoop().runUntilDate(&soon);
-        }
-    };
+    let git = |arguments: &[&str]| git(desk, arguments);
     let front = || desk.files.front_editor().unwrap().source();
     let title = || desk.files.past_caption().map(|caption| caption.title);
     let body = "text\n\n".repeat(150);
@@ -1632,7 +1815,7 @@ fn walking_through_versions(desk: &Desk) {
     desk.files.step_version(false);
     assert!(!desk.files.is_in_past(), "there is nothing newer than now");
     desk.files.step_version(true);
-    wait("the last commit", &|| front().starts_with("three"));
+    wait("the last commit", || front().starts_with("three"));
     assert_eq!(title().as_deref(), Some("third"));
     assert!(desk.files.is_edited(), "unsaved text waits below");
     assert!(desk.editor().source().starts_with("mine three"));
@@ -1642,7 +1825,7 @@ fn walking_through_versions(desk: &Desk) {
     assert_eq!(marks(20), 0);
 
     desk.files.step_version(true);
-    wait("the second version", &|| {
+    wait("the second version", || {
         front().starts_with("one") && front().ends_with("two\n")
     });
     let editor = desk.files.front_editor().unwrap();
@@ -1652,7 +1835,7 @@ fn walking_through_versions(desk: &Desk) {
         "the page goes to the change: {shown:?}"
     );
     desk.files.step_version(true);
-    wait("the first version", &|| front().ends_with("text\n\n"));
+    wait("the first version", || front().ends_with("text\n\n"));
     assert_eq!(title().as_deref(), Some("first"));
     assert_eq!(
         desk.files.past_caption().unwrap().message,
@@ -1665,7 +1848,7 @@ fn walking_through_versions(desk: &Desk) {
     for _ in 0..3 {
         desk.files.step_version(false);
     }
-    wait("the present", &|| front().starts_with("mine"));
+    wait("the present", || front().starts_with("mine"));
     assert_eq!(title().as_deref(), Some("Changes not in git yet"));
     assert!(!desk.files.is_in_past());
     desk.type_at(0, "more ");
@@ -1674,7 +1857,7 @@ fn walking_through_versions(desk: &Desk) {
     assert!(desk.editor().source().starts_with("mine three"));
 
     desk.files.step_version(true);
-    wait("the last commit", &|| {
+    wait("the last commit", || {
         title().is_some() && front().starts_with("three")
     });
     desk.files.choose_tab(0);
@@ -1687,7 +1870,7 @@ fn walking_through_versions(desk: &Desk) {
     };
     assert!(is_live());
     desk.files.step_version(true);
-    wait("the last commit", &|| {
+    wait("the last commit", || {
         title().is_some() && front().starts_with("three")
     });
     desk.files.focus_page();

@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+mod common;
+
+use std::time::Instant;
 
 use md_viewer::core::{
     keys::{self, Key},
@@ -85,6 +87,7 @@ fn random_documents_keep_their_text() {
             .collect();
         check(&source, &mut random);
     }
+    check(include_str!("../docs/example.md"), &mut random);
 }
 
 fn check(source: &str, random: &mut Random) {
@@ -150,14 +153,24 @@ fn check(source: &str, random: &mut Random) {
 
 #[test]
 fn deep_nesting_does_not_freeze() {
-    let quotes = format!("{}a\n{}", ">".repeat(10_000), "b\n".repeat(10_000));
-    let strong = format!("{}{}", "**a ".repeat(6_000), "a** ".repeat(6_000));
-    for source in [quotes, strong] {
+    let quotes = format!("{}a\n{}", ">".repeat(3_000), "b\n".repeat(100));
+    let deepest = parse(&quotes)
+        .iter()
+        .flat_map(|block| style(block, None, false, &|_| true))
+        .map(|line| line.look.nesting.len())
+        .max();
+    assert!(
+        deepest.is_some_and(|depth| (10..=100).contains(&depth)),
+        "{deepest:?}"
+    );
+
+    let strong = |depth| format!("{}{}", "**a ".repeat(depth), "a** ".repeat(depth));
+    common::grows_evenly(1_500, |depth| {
+        let source = strong(depth);
         let started = Instant::now();
         for block in parse(&source) {
             style(&block, None, false, &|_| true);
         }
-        let limit = Duration::from_millis(if cfg!(debug_assertions) { 10_000 } else { 1_000 });
-        assert!(started.elapsed() < limit, "took {:?}", started.elapsed());
-    }
+        started.elapsed()
+    });
 }

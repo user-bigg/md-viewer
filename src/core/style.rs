@@ -368,7 +368,7 @@ fn apply(style: &mut Style, span: &Span, segment: &Range<usize>, caret: Option<u
     let in_content = span.content.start <= segment.start && segment.end <= span.content.end;
     let mut keep = touches(&span.range, caret);
     match span.kind {
-        SpanKind::Heading(_) => {
+        SpanKind::Heading => {
             keep |= segment.start == span.range.start || segment.end == span.content.start;
         }
         SpanKind::Strong => style.bold = true,
@@ -437,6 +437,15 @@ mod tests {
             assert_eq!(visible(source, None), "# a");
             assert_eq!(visible(source, Some(source.len())), source);
         }
+        assert_eq!(visible("## \n", None), "# \n", "an empty heading");
+    }
+
+    #[test]
+    fn a_blank_line_opens_only_while_editing() {
+        let blocks = parse("a\n\nb\n");
+        let blank = |edited| style(&blocks[0], Some(2), edited, &|_| true)[1].look.revealed;
+        assert!(!blank(false), "a passing caret changes no heights");
+        assert!(blank(true));
     }
 
     #[test]

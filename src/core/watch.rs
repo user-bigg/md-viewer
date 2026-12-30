@@ -112,7 +112,7 @@ mod tests {
         });
         thread::sleep(Duration::from_millis(100));
         let changed = || {
-            let is_changed = receiver.recv_timeout(Duration::from_secs(2)).is_ok();
+            let is_changed = receiver.recv_timeout(Duration::from_secs(10)).is_ok();
             thread::sleep(Duration::from_millis(50));
             while receiver.try_recv().is_ok() {}
             is_changed
@@ -124,8 +124,10 @@ mod tests {
         fs::write(&path, "4444").unwrap();
         assert!(changed(), "a write after the file was replaced");
         drop(watch);
-        assert!(
-            receiver.recv_timeout(Duration::from_secs(2)).is_err(),
+        let ended = receiver.recv_timeout(Duration::from_secs(10));
+        assert_eq!(
+            ended,
+            Err(mpsc::RecvTimeoutError::Disconnected),
             "the thread ends"
         );
         fs::remove_dir_all(folder).unwrap();

@@ -55,7 +55,7 @@ impl Desk {
         let started = Instant::now();
         while !is_done() {
             assert!(
-                started.elapsed() < Duration::from_secs(3),
+                started.elapsed() < Duration::from_secs(10),
                 "waited too long for {what}"
             );
             let soon = NSDate::dateWithTimeIntervalSinceNow(0.005);
@@ -141,6 +141,7 @@ fn main() {
     page_under_palette(&desk);
     commands_during_preview(&desk);
     changing_projects(&desk);
+    paging_to_the_end(&desk);
     fs::remove_dir_all(&desk.folder).unwrap();
     check_window_place(mtm);
     println!("browser test passed");
@@ -494,6 +495,22 @@ fn changing_projects(desk: &Desk) {
     assert_eq!(desk.browser.roots(), roots, "a late scan changes no projects");
 }
 
+fn paging_to_the_end(desk: &Desk) {
+    for name in ["paging one", "paging two"] {
+        fs::write(desk.folder.join(format!("q/c/docs/{name}.md")), name).unwrap();
+    }
+    desk.files.open(&desk.folder.join("q/c/docs/y.md"));
+    desk.browser.open_palette(Mode::Names);
+    desk.browser.palette().type_query("paging");
+    desk.wait("both files", || desk.found().len() == 2);
+    let last = desk.found()[1].clone();
+    desk.press(sel!(scrollPageDown:));
+    desk.press(sel!(scrollPageDown:));
+    desk.press(sel!(insertNewline:));
+    let chosen = format!("{}.md", desk.editor().source());
+    assert!(last.ends_with(&chosen), "{chosen} is chosen, not {last}");
+}
+
 fn check_window_place(mtm: MainThreadMarker) {
     let name = NSString::from_str(&format!("MDVTestWindow{}", std::process::id()));
     let open = || {
@@ -514,7 +531,10 @@ fn check_window_place(mtm: MainThreadMarker) {
     };
     NSWindow::removeFrameUsingName(&name, mtm);
     let first = open();
-    assert_ne!(first.frame().origin, NSPoint::ZERO, "a new window is centered");
+    let middle = |frame: NSRect| frame.origin.x + frame.size.width / 2.0;
+    let screen = first.screen().unwrap().visibleFrame();
+    let off = middle(first.frame()) - middle(screen);
+    assert!(off.abs() < 2.0, "a new window is {off} pt off the center");
     let mut place = first.frame();
     place.origin.x += 30.0;
     place.size.width += 70.0;

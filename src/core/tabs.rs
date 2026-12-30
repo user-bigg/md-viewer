@@ -326,5 +326,10 @@ mod tests {
         assert_eq!(trail.step(false, any), None, "a new way forgets the old one");
         trail.rename(Path::new("b"), Path::new("e"));
         assert_eq!(trail.step(true, any), Some("e".into()));
+        for place in 0..LONGEST_TRAIL * 2 {
+            trail.visit(Path::new(&place.to_string()));
+        }
+        let steps = std::iter::from_fn(|| trail.step(true, any)).count();
+        assert_eq!(steps, LONGEST_TRAIL - 1, "old visits are forgotten");
     }
 }

@@ -20,6 +20,8 @@ pub mod svg;
 pub mod table;
 pub mod table_keys;
 pub mod tabs;
+#[cfg(test)]
+mod testing;
 pub mod timeline;
 pub mod volumes;
 pub mod watch;

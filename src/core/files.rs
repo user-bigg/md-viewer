@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn saves_under_the_longest_name() {
         let folder = folder("long");
-        let path = folder.join(format!("{}.md", "я".repeat(120)));
+        let path = folder.join(format!("{}.md", "я".repeat(252)));
         fs::write(&path, "old").unwrap();
         write(&path, "new").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
@@ -275,6 +275,56 @@ mod tests {
         assert!(read(&path).unwrap_err().to_string().contains("UTF-8"));
         assert!(read(&folder).unwrap_err().to_string().contains("folder"));
         assert!(read(Path::new("/dev/null")).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn does_not_wait_for_a_pipe() {
+        let folder = folder("pipe");
+        let path = folder.join("a.md");
+        let status = process::Command::new("/usr/bin/mkfifo").arg(&path).status();
+        assert!(status.unwrap().success());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(read(&path).is_err()));
+        let refused = receiver.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(refused, Ok(true));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_full_disk_leaves_the_old_text() {
+        const FOLDER: &str = "MDV_FULL_DISK";
+        let new = "new text ".repeat(1_000);
+        if let Some(folder) = std::env::var_os(FOLDER).map(PathBuf::from) {
+            for name in ["alone.md", "linked.md"] {
+                assert!(write(&folder.join(name), &new).is_err(), "{name}");
+            }
+            return;
+        }
+        let folder = folder("full");
+        for name in ["alone.md", "linked.md"] {
+            fs::write(folder.join(name), "old text").unwrap();
+        }
+        fs::hard_link(folder.join("linked.md"), folder.join("twin.md")).unwrap();
+        let limited = "trap '' XFSZ; ulimit -f 4; exec \"$0\" --exact \"$1\"";
+        let output = process::Command::new("/bin/sh")
+            .args(["-c", limited])
+            .arg(std::env::current_exe().unwrap())
+            .arg("core::files::tests::a_full_disk_leaves_the_old_text")
+            .env(FOLDER, &folder)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{said}");
+        for name in ["alone.md", "linked.md"] {
+            assert_eq!(
+                fs::read_to_string(folder.join(name)).unwrap(),
+                "old text",
+                "{name}"
+            );
+        }
+        let left = fs::read_dir(&folder).unwrap().count();
+        assert_eq!(left, 3, "no temporary files stay behind");
         fs::remove_dir_all(folder).unwrap();
     }
 }

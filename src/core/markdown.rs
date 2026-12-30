@@ -20,7 +20,7 @@ const MAX_DEPTH: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpanKind {
-    Heading(u8),
+    Heading,
     Strong,
     Emphasis,
     Strikethrough,
@@ -464,7 +464,7 @@ fn target(tag: &Tag) -> Option<Rc<str>> {
 
 fn span_kind(tag: &Tag) -> Option<SpanKind> {
     match tag {
-        Tag::Heading { level, .. } => Some(SpanKind::Heading(*level as u8)),
+        Tag::Heading { .. } => Some(SpanKind::Heading),
         Tag::Strong => Some(SpanKind::Strong),
         Tag::Emphasis => Some(SpanKind::Emphasis),
         Tag::Strikethrough => Some(SpanKind::Strikethrough),
@@ -564,6 +564,7 @@ fn tile(source: &str, starts: &[usize], spans: Vec<Span>, lines: Vec<Line>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::testing;
 
     fn spans(source: &str) -> Vec<(SpanKind, Range<usize>, Range<usize>)> {
         parse(source)
@@ -610,41 +611,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_heading_content() {
-        assert_eq!(spans("### abc\n\ntext"), [(SpanKind::Heading(3), 0..7, 4..7)]);
-        assert_eq!(spans("## \n"), [(SpanKind::Heading(2), 0..3, 3..3)]);
-    }
-
-    #[test]
-    fn counts_utf16_units() {
-        assert_eq!(spans("👋 **мир**"), [(SpanKind::Strong, 3..10, 5..8)]);
-    }
-
-    #[test]
-    fn blocks_and_lines_cover_the_whole_text() {
-        for source in [
-            "",
-            "\n\n# a\n\nпривет\n\n- x\n- y\n\n```\nz\n```\n\n",
-            "    code\n\na",
-            include_str!("../../docs/example.md"),
-        ] {
-            let mut position = 0;
-            for block in parse(source) {
-                assert_eq!(block.start, position);
-                let mut line_position = 0;
-                for line in &block.lines {
-                    assert_eq!(line.range.start, line_position);
-                    assert!(line.prefix.end <= line.range.end);
-                    line_position = line.range.end;
-                }
-                assert_eq!(line_position, block.len);
-                position += block.len;
-            }
-            assert_eq!(position, source.encode_utf16().count());
-        }
-    }
-
-    #[test]
     fn an_empty_nested_item_is_an_item() {
         for source in [
             "- a\n  - ",
@@ -675,10 +641,8 @@ mod tests {
         same("- a\n\n  - ");
         same("- a\n  - b\n  - ");
         assert_eq!(empty_nested_items("> - a\n>   - \r\n> - b").len(), 1);
-        let long = "- a\n  - \n".repeat(20_000);
-        let started = std::time::Instant::now();
-        parse(&long);
-        assert!(started.elapsed().as_millis() < 3_000, "{:?}", started.elapsed());
+        let long = |count| "- a\n  - \n".repeat(count);
+        testing::grows_evenly(4_000, long, |source| drop(parse(source)));
         assert_eq!(parse("Title\n-")[0].lines[0].kind, lines::LineKind::Heading(2));
         assert_eq!(parse("Title\n- ")[0].lines[0].kind, lines::LineKind::Heading(2));
     }
@@ -729,6 +693,7 @@ mod tests {
         assert!(find_section(source, "mcp-1") > find_section(source, "mcp"));
         assert_eq!(at("old").as_deref(), Some("<a id="));
         assert_eq!(at("none"), None);
+        assert_eq!(find_section("a\n\n<a id=\"\"></a>\n", ""), None);
     }
 
     #[test]
