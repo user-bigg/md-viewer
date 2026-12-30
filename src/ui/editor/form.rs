@@ -4,7 +4,7 @@ use objc2::{DefinedClass, msg_send, rc::Retained};
 use objc2_app_kit::{NSBeep, NSEvent, NSEventModifierFlags};
 use objc2_foundation::{NSPoint, NSRange, NSRect, NSString};
 
-use super::{Editor, FormEvent, FormNote, contains};
+use super::{Editor, FormEvent, FormNote, mouse::contains};
 use crate::core::settings::{self, Action, Shortcut};
 use crate::ui::{fragment::Fragment, theme};
 
