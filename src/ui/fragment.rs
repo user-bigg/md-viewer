@@ -249,7 +249,7 @@ impl Fragment {
             bottom += theme::INDENTED_CARD_PADDING;
         }
 
-        draw_quote_bars(look, column, point.y, frame.size.height);
+        draw_quote_bars(look, column, top, point.y..point.y + frame.size.height);
         match look.kind {
             LineKind::Code | LineKind::Fence if self.is_all_code() => {}
             LineKind::Code | LineKind::Fence => draw_card(look, rect(left, top, right - left, bottom - top)),
@@ -330,7 +330,8 @@ impl Fragment {
         match look.marker {
             Some(MarkerKind::Bullet) => {
                 let size = theme::BULLET_SIZE;
-                let bounds = rect(left - theme::BULLET_OFFSET, middle - size / 2.0, size, size);
+                let text = column + theme::marker_indent(&look.nesting);
+                let bounds = rect(text - theme::BULLET_OFFSET, middle - size / 2.0, size, size);
                 NSColor::secondaryLabelColor().setFill();
                 rounded(bounds, size / 2.0).fill();
             }
@@ -948,7 +949,7 @@ fn baseline(line: &NSTextLineFragment, point: CGPoint) -> f64 {
     point.y + line.typographicBounds().origin.y + line.glyphOrigin().y
 }
 
-fn draw_quote_bars(look: &Look, column: f64, top: f64, height: f64) {
+fn draw_quote_bars(look: &Look, column: f64, letters: f64, line: Range<f64>) {
     NSColor::tertiaryLabelColor().setFill();
     for (index, nesting) in look.nesting.iter().enumerate() {
         if *nesting != Nesting::Quote {
@@ -956,15 +957,14 @@ fn draw_quote_bars(look: &Look, column: f64, top: f64, height: f64) {
         }
         let x = column + theme::indent(&look.nesting[..index]);
         let radius = theme::QUOTE_BAR / 2.0;
-        let mut start = top;
-        let mut end = top + height;
+        let mut end = line.end;
         NSGraphicsContext::saveGraphicsState_class();
-        NSBezierPath::clipRect(rect(x, top, theme::QUOTE_BAR, height));
-        if index < look.joined_above {
-            start -= theme::QUOTE_BAR;
+        NSBezierPath::clipRect(rect(x, line.start, theme::QUOTE_BAR, line.end - line.start));
+        let start = if index < look.joined_above {
+            line.start - theme::QUOTE_BAR
         } else {
-            start += theme::QUOTE_BAR_INSET;
-        }
+            letters + theme::QUOTE_BAR_INSET
+        };
         if index < look.joined_below {
             end += theme::QUOTE_BAR;
         }

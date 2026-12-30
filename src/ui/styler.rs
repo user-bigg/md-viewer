@@ -21,7 +21,7 @@ use super::{
     theme,
 };
 use crate::core::{
-    lines::{LineKind, Nesting},
+    lines::{LineKind, MarkerKind, Nesting},
     markdown::Block,
     style::{self, Face, Look, Style, StyledLine, TableMode, Visibility},
     table::RowKind,
@@ -86,6 +86,13 @@ impl Styler {
                 let kerns = marks.kerns.into_iter();
                 line.kerns
                     .extend(kerns.map(|(index, width)| (start + index, width)));
+            }
+            if let Some(marker) = source.marker {
+                let space = marker.lead + line.look.hanging.len();
+                let room = room_after_number(&line.look);
+                if room > 0.0 && source.prefix_text[..space].ends_with(' ') {
+                    line.kerns.push((space - 1, room));
+                }
             }
         }
         lines
@@ -306,7 +313,7 @@ fn look_attributes(details: Details) -> Retained<Attributes> {
     paragraph.setMinimumLineHeight(height);
     paragraph.setMaximumLineHeight(height);
     paragraph.setHeadIndent(left);
-    let hanging = left - text_width(&look.hanging, look);
+    let hanging = left - room_after_number(look) - text_width(&look.hanging, look);
     let marks = quote_marks(look);
     let first = marks
         .as_ref()
@@ -436,8 +443,12 @@ fn quote_marks(look: &Look) -> Option<QuoteMarks> {
         .filter(|(_, nesting)| **nesting == Nesting::Quote)
         .map(|(index, _)| theme::indent(&look.nesting[..index]) + theme::QUOTE_MARK_OFFSET);
     let mut position = bars.next()?;
-    let mut start = position - text_width(&text[..first], look);
+    let mut start = position;
     let mut kerns = Vec::new();
+    if first > 0 {
+        start -= theme::QUOTE_MARK_OFFSET + text_width(&text[..first], look);
+        kerns.push((first - 1, theme::QUOTE_MARK_OFFSET));
+    }
     while let Some(mark) = marks.next() {
         let (end, target) = match marks.peek() {
             Some(&next) => (next, bars.next()?),
@@ -457,6 +468,17 @@ fn quote_marks(look: &Look) -> Option<QuoteMarks> {
         position = target;
     }
     Some(QuoteMarks { start, kerns })
+}
+
+fn room_after_number(look: &Look) -> f64 {
+    let quotes = theme::indent(&look.nesting) - theme::marker_indent(&look.nesting);
+    let is_card = matches!(look.kind, LineKind::Code | LineKind::Fence);
+    match look.marker {
+        Some(MarkerKind::Number) if look.table.is_none() && quotes > 0.0 => {
+            quotes + if is_card { theme::CARD_PADDING } else { 0.0 }
+        }
+        _ => 0.0,
+    }
 }
 
 fn text_width(text: &str, look: &Look) -> f64 {

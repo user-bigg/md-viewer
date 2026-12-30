@@ -220,6 +220,11 @@ pub fn text_middle(kind: &LineKind) -> f64 {
     }
 }
 
+pub fn marker_indent(nesting: &[Nesting]) -> f64 {
+    let item = nesting.iter().rposition(|nesting| *nesting == Nesting::Item);
+    indent(&nesting[..item.map_or(nesting.len(), |item| item + 1)])
+}
+
 pub fn indent(nesting: &[Nesting]) -> f64 {
     nesting
         .iter()
@@ -230,4 +235,17 @@ pub fn indent(nesting: &[Nesting]) -> f64 {
             Nesting::Item => LIST_INDENT,
         })
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn puts_markers_before_quotes_in_an_item() {
+        let (item, quote) = (Nesting::Item, Nesting::Quote);
+        assert_eq!(marker_indent(&[item, quote, quote]), 0.0);
+        assert_eq!(marker_indent(&[item, item, quote]), LIST_INDENT);
+        assert_eq!(marker_indent(&[quote, item]), indent(&[quote, item]));
+    }
 }

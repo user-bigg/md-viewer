@@ -77,6 +77,7 @@ fn main() {
         check_keyboard_selection(&window, &editor)
     });
     cases.run("quote_marks", || check_quote_marks(&window, &editor));
+    cases.run("quotes_in_items", || check_quotes_in_items(&window, &editor));
     cases.run("quoted_blocks", || check_quoted_blocks(&window, &editor));
     cases.run("margin_clicks", || check_margin_clicks(&window, &editor));
     cases.run("random_edits", || check_random_edits(&window, &editor));
@@ -1883,6 +1884,10 @@ fn check_quote_marks(window: &NSWindow, editor: &Editor) {
         ("> text\n", vec![0.0]),
         ("> - text\n", vec![0.0]),
         ("- > text\n", vec![0.0]),
+        ("- >> text\n", vec![0.0, 20.0]),
+        ("> - > text\n", vec![0.0, 44.0]),
+        ("10. > text\n", vec![0.0]),
+        ("10. >> text\n", vec![0.0, 20.0]),
     ] {
         edit(window, editor, source);
         let glyph = |at: usize| segments(editor, at..at + 1, NSTextLayoutManagerSegmentType::Standard)[0].0;
@@ -1915,6 +1920,25 @@ fn check_quote_marks(window: &NSWindow, editor: &Editor) {
             assert!(
                 (8.0..=20.5).contains(&after),
                 "{source:?}: the caret after {mark} is at {after}"
+            );
+        }
+    }
+}
+
+fn check_quotes_in_items(window: &NSWindow, editor: &Editor) {
+    for source in [
+        "10. > text\n",
+        "10. >> text\n",
+        "10.\t> text\n",
+        "10. > ```\n    > text\n    > ```\n",
+    ] {
+        edit(window, editor, source);
+        for caret in [source.len(), 4] {
+            select(editor, caret);
+            let (_, end) = segments(editor, 0..3, NSTextLayoutManagerSegmentType::Standard)[0];
+            assert!(
+                (-8.0..=0.0).contains(&end),
+                "{source:?}: with the caret at {caret} the number ends {end} from the bar"
             );
         }
     }
