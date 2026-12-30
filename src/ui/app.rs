@@ -13,9 +13,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
-    NSBackingStoreType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSMenuItem,
-    NSModalResponseOK, NSOpenPanel, NSTextFinderAction, NSTextView, NSTitlebarSeparatorStyle, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSBackingStoreType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSDragOperation, NSMenuItem,
+    NSModalResponseOK, NSOpenPanel, NSPasteboardTypeFileURL, NSTextFinderAction, NSTextView,
+    NSTitlebarSeparatorStyle, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSUndoManager, NSUserDefaults,
@@ -25,6 +25,7 @@ use objc2_foundation::{
 use super::{
     alerts::Alerts,
     browser::Browser,
+    drops,
     files::Files,
     palette::Mode,
     settings::{self, Preferences},
@@ -115,6 +116,18 @@ define_class!(
     }
 
     impl AppDelegate {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &AnyObject) -> NSDragOperation {
+            drops::answer(&drops::files_in(info).unwrap_or_default())
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &AnyObject) -> bool {
+            let files = drops::files_in(info).unwrap_or_default();
+            self.files().open_dropped(&files);
+            !files.is_empty()
+        }
+
         #[unsafe(method(openDocument:))]
         fn open_document(&self, _sender: Option<&AnyObject>) {
             self.choose_file();
@@ -343,7 +356,7 @@ impl AppDelegate {
 
     fn find(&self, action: NSTextFinderAction) {
         self.browser().palette().close();
-        let Some(editor) = self.files().editor() else {
+        let Some(editor) = self.files().editor().filter(|editor| !editor.is_covered()) else {
             return;
         };
         let is_typing = editor
@@ -419,6 +432,7 @@ pub fn run(path: Option<&Path>) -> bool {
     let _ = delegate.ivars().preferences.set(preferences);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    window.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
     if path.is_some_and(|path| !files.open(path)) {
         return false;
     }

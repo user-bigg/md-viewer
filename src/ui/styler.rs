@@ -202,13 +202,17 @@ pub fn font_metrics(face: Face) -> (f64, f64) {
     (font.ascender(), font.descender())
 }
 
-pub fn letter_width(text: &str) -> f64 {
+pub fn letter_width(text: &str, is_code: bool) -> f64 {
     let sample = if text.chars().count() < SHORTEST_SAMPLE {
         USUAL_SAMPLE
     } else {
         text
     };
-    let font = font(Style::default());
+    let face = if is_code { Face::Code } else { Face::Body };
+    let font = font(Style {
+        face,
+        ..Style::default()
+    });
     let attributes: Retained<Attributes> =
         NSDictionary::from_slices(&[unsafe { NSFontAttributeName }], &[font.as_ref()]);
     let average = |sample: &str| {

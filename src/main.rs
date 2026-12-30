@@ -1,11 +1,11 @@
 use std::{env, path::PathBuf, process::ExitCode};
 
-use md_viewer::{core::files, ui::app};
+use md_viewer::{core::formats, ui::app};
 
 fn main() -> ExitCode {
     let path = env::args_os().nth(1).map(PathBuf::from);
     if let Some(path) = &path
-        && let Err(error) = files::read(path)
+        && let Err(error) = formats::check(path)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         eprintln!("mdv: {}: {error}", path.display());

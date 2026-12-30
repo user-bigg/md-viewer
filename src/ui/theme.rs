@@ -129,6 +129,12 @@ pub const TABLE_GAP: f64 = 28.0;
 pub const TABLE_MIN_COLUMN: f64 = 24.0;
 pub const TABLE_RULE: f64 = 1.0;
 
+pub const EXHIBIT_MARGIN: f64 = 48.0;
+pub const EXHIBIT_GAP: f64 = 12.0;
+pub const EXHIBIT_LINE: f64 = 18.0;
+pub const EXHIBIT_TITLE: f64 = 16.0;
+pub const EXHIBIT_FONT: f64 = 12.0;
+
 pub const IMAGE_MAX_HEIGHT: f64 = 420.0;
 pub const IMAGE_RADIUS: f64 = 8.0;
 pub const IMAGE_GAP: f64 = 12.0;

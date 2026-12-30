@@ -8,6 +8,7 @@ use std::{
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag};
 
 use super::{
+    formats::Format,
     highlight,
     lines::{self, Container, ContainerKind, Line, Region, RegionKind},
     links,
@@ -83,6 +84,35 @@ pub fn parse(source: &str) -> Vec<Block> {
     collector.starts.dedup();
     let lines = lines::split(source, &collector.regions, &collector.containers);
     tile(source, &collector.starts, collector.spans, lines)
+}
+
+pub fn parse_as(source: &str, format: Format) -> Vec<Block> {
+    let regions = match format {
+        Format::Markdown => return parse(source),
+        Format::Code(language) if !source.is_empty() => vec![Region {
+            range: 0..source.len(),
+            kind: RegionKind::Code {
+                fenced: false,
+                language,
+            },
+        }],
+        _ => Vec::new(),
+    };
+    let mut lines = lines::split(source, &regions, &[]);
+    for line in &mut lines {
+        line.reveal = line.range.clone();
+        let shift = line.prefix.len();
+        for (range, _) in &mut line.tokens {
+            *range = range.start + shift..range.end + shift;
+        }
+        line.prefix = line.range.start..line.range.start;
+        line.prefix_text.clear();
+    }
+    let mut starts: Vec<usize> = lines.iter().map(|line| line.range.start).collect();
+    if starts.is_empty() {
+        starts.push(0);
+    }
+    tile(source, &starts, Vec::new(), lines)
 }
 
 fn empty_nested_items(source: &str) -> Vec<usize> {
@@ -485,6 +515,34 @@ mod tests {
             .flat_map(|block| block.spans)
             .map(|span| (span.kind, span.range, span.content))
             .collect()
+    }
+
+    #[test]
+    fn leaves_other_formats_plain() {
+        let text = "# not a heading\n\n- [ ] *x*\r\nlast";
+        let blocks = parse_as(text, Format::Text);
+        let kinds: Vec<_> = blocks.iter().flat_map(|block| &block.lines).collect();
+        assert!(blocks.iter().all(|block| block.spans.is_empty()));
+        assert!(
+            kinds
+                .iter()
+                .all(|line| line.marker.is_none() && line.prefix.is_empty())
+        );
+        assert_eq!(kinds.len(), 4);
+        let rust = Format::Code(highlight::language("rs"));
+        let inner = "fn a() {\n        let x = 1;\n}\n";
+        let blocks = parse_as(inner, rust);
+        let line = blocks.iter().flat_map(|block| &block.lines).nth(1).unwrap();
+        assert!(line.prefix.is_empty(), "indents are part of the text");
+        assert_eq!(line.tokens[0].0, 8..11);
+        let blocks = parse_as("/* a\n b */ fn main() {}\n", rust);
+        let lines: Vec<_> = blocks.iter().flat_map(|block| &block.lines).collect();
+        assert!(lines[0].first && !lines[1].first);
+        assert!(lines[1].tokens.len() > 1, "a comment goes on over lines");
+        for format in [Format::Text, rust, Format::Code(None)] {
+            let total: usize = parse_as("", format).iter().map(|block| block.len).sum();
+            assert_eq!(total, 0);
+        }
     }
 
     #[test]

@@ -263,7 +263,9 @@ impl Ruler {
         };
         let clip = scroll.contentView();
         let has_room = editor.widest_column() > theme::NARROW_COLUMN + theme::RULER_MAGNET;
-        let is_busy = editor.waiting_cell().is_some() || unsafe { msg_send![&*scroll, isFindBarVisible] };
+        let is_busy = editor.is_covered()
+            || editor.waiting_cell().is_some()
+            || unsafe { msg_send![&*scroll, isFindBarVisible] };
         if clip.bounds().origin.y > 1.0 || !has_room || is_busy {
             return;
         }

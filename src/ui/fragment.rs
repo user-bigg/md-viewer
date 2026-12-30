@@ -159,6 +159,11 @@ impl Fragment {
         value?.downcast().ok()
     }
 
+    fn is_all_code(&self) -> bool {
+        self.editor_and_start()
+            .is_some_and(|(editor, _)| editor.is_all_code())
+    }
+
     fn decorate(&self, details: &Details, point: CGPoint) {
         let frame = self.layoutFragmentFrame();
         let Some(lines) = self.lines() else {
@@ -186,6 +191,7 @@ impl Fragment {
 
         draw_quote_bars(look, column, point.y, frame.size.height);
         match look.kind {
+            LineKind::Code | LineKind::Fence if self.is_all_code() => {}
             LineKind::Code | LineKind::Fence => draw_card(look, rect(left, top, right - left, bottom - top)),
             LineKind::Underline if !look.revealed => {
                 NSColor::separatorColor().setFill();
@@ -862,7 +868,7 @@ fn draw_image(image: &NSImage, bounds: CGRect) {
     NSGraphicsContext::restoreGraphicsState_class();
 }
 
-fn draw_scaled(image: &NSImage, bounds: CGRect) {
+pub fn draw_scaled(image: &NSImage, bounds: CGRect) {
     unsafe {
         image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
             bounds,

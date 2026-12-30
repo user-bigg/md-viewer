@@ -320,7 +320,10 @@ impl Browser {
         let projects = self.projects.borrow().clone();
         let files = projects.iter().flat_map(Project::files);
         if mode == Mode::Names {
-            let files: Vec<_> = files.collect();
+            let others = self.files.other_paths().into_iter();
+            let others =
+                others.filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path.clone())));
+            let files: Vec<_> = files.chain(others).collect();
             let recent = self.recent_paths();
             let decomposed = NSString::from_str(query)
                 .decomposedStringWithCanonicalMapping()
@@ -348,10 +351,11 @@ impl Browser {
 
     fn recent_paths(&self) -> Vec<PathBuf> {
         let (open, current) = (self.files.open_paths(), self.files.current_path());
+        let others = self.files.other_paths();
         let mut recent = self.files.recent_paths();
         recent.sort_by_key(|path| match path {
             path if Some(path) == current.as_ref() => 1,
-            path if open.contains(path) => 0,
+            path if open.contains(path) || others.contains(path) => 0,
             _ => 2,
         });
         recent

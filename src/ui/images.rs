@@ -21,6 +21,7 @@ use crate::core::volumes;
 
 const CACHE_BYTES: usize = 64 << 20;
 const VECTOR_FILE_BYTES: u64 = 5 << 20;
+const VECTOR_PAGE_BYTES: u64 = 100 << 20;
 const RETINA_SCALE: f64 = 2.0;
 const PIXEL_STEP: f64 = 512.0;
 
@@ -72,9 +73,20 @@ impl Images {
         }
         let source = NSString::from_str(source);
         let source = source.stringByRemovingPercentEncoding().unwrap_or(source);
-        let path = volumes::local_file(&self.folder, &source.to_string())?;
+        self.open(
+            &volumes::local_file(&self.folder, &source.to_string())?,
+            VECTOR_FILE_BYTES,
+        )
+    }
+
+    pub fn page(path: &Path) -> Option<Picture> {
+        Self::default().open(path, VECTOR_PAGE_BYTES)
+    }
+
+    fn open(&self, path: &Path, limit: u64) -> Option<Picture> {
+        let path = path.to_owned();
         let raster = raster_size(&path);
-        let size = raster.or_else(|| vector_image(&path).map(|image| image.size()))?;
+        let size = raster.or_else(|| vector_image(&path, limit).map(|image| image.size()))?;
         (size.width > 0.0 && size.height > 0.0).then(|| Picture {
             path,
             size,
@@ -85,6 +97,14 @@ impl Images {
 }
 
 impl Picture {
+    pub fn forget(&self) {
+        self.cache.images.borrow_mut().clear();
+    }
+
+    pub fn size(&self) -> NSSize {
+        self.size
+    }
+
     pub fn fit(&self, width: f64) -> NSSize {
         let scale = (width / self.size.width)
             .min(theme::IMAGE_MAX_HEIGHT / self.size.height)
@@ -121,7 +141,7 @@ impl Picture {
             }
         }
         let (image, bytes) = if self.is_vector {
-            (vector_image(&self.path)?, 0)
+            (vector_image(&self.path, VECTOR_PAGE_BYTES)?, 0)
         } else {
             self.thumbnail(pixels)?
         };
@@ -193,9 +213,9 @@ fn raster_size(path: &Path) -> Option<NSSize> {
     })
 }
 
-fn vector_image(path: &Path) -> Option<Retained<NSImage>> {
+fn vector_image(path: &Path, limit: u64) -> Option<Retained<NSImage>> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !matches!(extension.as_str(), "svg" | "pdf") || path.metadata().ok()?.len() > VECTOR_FILE_BYTES {
+    if !matches!(extension.as_str(), "svg" | "pdf") || path.metadata().ok()?.len() > limit {
         return None;
     }
     NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path.to_str()?))

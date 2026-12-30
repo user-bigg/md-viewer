@@ -20,8 +20,8 @@ use md_viewer::ui::{
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFont,
-    NSFontAttributeName, NSTextInputClient, NSTextSelectionDataSource, NSView, NSWindow, NSWindowButton,
-    NSWindowStyleMask,
+    NSFontAttributeName, NSStandardKeyBindingResponding, NSTextInputClient, NSTextSelectionDataSource,
+    NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSDate, NSNotFound, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
@@ -221,6 +221,7 @@ fn main() {
     pages_beside(mtm);
     closing_near_a_split(mtm);
     reading_mode(&Desk::new(mtm, "reading"));
+    other_formats(&Desk::new(mtm, "formats"));
     check_settings(mtm);
     println!("files test passed");
 }
@@ -1432,6 +1433,119 @@ fn closing_near_a_split(mtm: MainThreadMarker) {
     step(60.0);
     assert_eq!(desk.tabs(), ["[a]", "c"], "a closed tab moves nothing");
     send(&desk, NSEventType::LeftMouseUp, from, none, 1);
+}
+
+fn other_formats(desk: &Desk) {
+    let page = desk.file("page.md", "page");
+    let picture = desk.folder.join("earth.jpg");
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/assets/earthrise.jpg");
+    fs::copy(&sample, &picture).unwrap();
+    let packed = desk.folder.join("empty.gz");
+    fs::write(
+        &packed,
+        [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
+    let notes = desk.file("notes.txt", "# not a heading\n- item\n");
+    let code = desk.file("main.rs", "fn main() {\n    run();\n}\n");
+    desk.files.open(&page);
+    desk.files
+        .open_dropped(&[picture.clone(), packed.clone(), notes.clone(), code.clone()]);
+    assert_eq!(desk.answers.take(), Vec::<String>::new());
+    assert_eq!(
+        desk.tabs(),
+        ["page", "earth.jpg", "empty.gz", "notes.txt", "[main.rs]"]
+    );
+    assert_eq!(desk.files.open_paths().len(), 1, "only Markdown makes a project");
+    let size_at = |place: usize| {
+        let storage = unsafe { desk.editor().textStorage() }.unwrap();
+        let key = unsafe { NSFontAttributeName };
+        let font = unsafe { storage.attribute_atIndex_effectiveRange(key, place, std::ptr::null_mut()) };
+        font.unwrap().downcast::<NSFont>().unwrap().pointSize()
+    };
+    assert_eq!(size_at(3), 14.0, "code looks like code");
+    desk.type_at(12, "let x = 1;");
+    assert!(desk.files.save());
+    assert!(
+        fs::read_to_string(&code)
+            .unwrap()
+            .contains("let x = 1;    run();")
+    );
+
+    desk.files.choose_tab(3);
+    assert_eq!(size_at(0), 16.0, "the # is a letter here");
+    desk.editor().setEditable(true);
+    desk.window.makeFirstResponder(Some(&desk.editor()));
+    desk.editor().setSelectedRange(NSRange::new(22, 0));
+    unsafe { desk.editor().insertNewline(None) };
+    assert_eq!(
+        desk.editor().source(),
+        "# not a heading\n- item\n\n",
+        "no new list item"
+    );
+    desk.editor().undoManager().unwrap().undo();
+
+    desk.files.choose_tab(1);
+    let shown = desk.files.exhibited().unwrap();
+    assert!(shown.contains(" × "), "{shown}");
+    assert!(desk.files.save() && !desk.files.is_edited());
+    let bytes = fs::read(&picture).unwrap();
+    assert_eq!(bytes, fs::read(&sample).unwrap(), "a picture is never written");
+    desk.files.choose_tab(2);
+    let shown = desk.files.exhibited().unwrap();
+    assert!(
+        shown.starts_with("Binary file") && shown.ends_with("20 bytes"),
+        "{shown}"
+    );
+    fs::write(&packed, [0; 3000]).unwrap();
+    desk.files.check_disk();
+    assert!(desk.files.exhibited().unwrap().ends_with("3.0 KB"));
+    fs::write(&packed, "now it is text").unwrap();
+    desk.files.check_disk();
+    assert_eq!(
+        desk.files.exhibited(),
+        None,
+        "the page follows the kind of the file"
+    );
+    assert_eq!(desk.editor().source(), "now it is text");
+    desk.type_at(0, "my ");
+    fs::copy(&sample, &packed).unwrap();
+    assert!(!desk.files.save(), "text is never written over a picture");
+    assert_eq!(fs::read(&packed).unwrap(), bytes);
+    desk.answers.take();
+    desk.editor().undoManager().unwrap().undo();
+    desk.files.check_disk();
+    assert!(desk.files.exhibited().unwrap().contains(" × "));
+    desk.editor().setEditable(true);
+    assert!(
+        !desk.editor().isEditable(),
+        "nothing can be typed under a picture"
+    );
+    let scroll = desk.editor().enclosingScrollView().unwrap();
+    let mut frame = desk.window.frame();
+    frame.size.width += 170.0;
+    desk.window.setFrame_display(frame, true);
+    let covers = scroll.subviews().iter().any(|view| {
+        view.class().name().to_bytes() == b"MDVExhibit"
+            && view.frame() == scroll.bounds()
+            && view.clipsToBounds()
+    });
+    assert!(covers, "the picture fills its page after a resize");
+    fs::remove_file(&packed).unwrap();
+    desk.files.check_disk();
+    assert!(desk.files.may_close(), "there is nothing to save");
+    assert!(desk.files.close_current());
+    assert_eq!(desk.answers.take(), Vec::<String>::new());
+
+    let secret = desk.file("secret.txt", "mine");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(!desk.files.open(&secret), "a locked file is not a binary one");
+    assert!(desk.answers.take()[0].contains("Cannot open"));
+
+    let markdown = desk.folder.join("bad.md");
+    fs::write(&markdown, [0xFF, 0xFE]).unwrap();
+    assert!(!desk.files.open(&markdown));
+    desk.answers.take();
 }
 
 fn reading_mode(desk: &Desk) {

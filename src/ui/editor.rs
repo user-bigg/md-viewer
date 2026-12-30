@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     ffi::c_void,
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{NonNull, null_mut},
 };
 
@@ -14,8 +14,8 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSBeep, NSColor, NSCursor, NSEvent, NSEventMask,
-    NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypeString, NSScrollView,
+    NSApplication, NSAutoresizingMaskOptions, NSBeep, NSColor, NSCursor, NSDragOperation, NSEvent,
+    NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypeString, NSScrollView,
     NSSelectionAffinity, NSTextContainer, NSTextContentManagerDelegate, NSTextContentStorage,
     NSTextContentStorageDelegate, NSTextDelegate, NSTextElement, NSTextFinderAction, NSTextInputClient,
     NSTextInsertionIndicator, NSTextLayoutFragment, NSTextLayoutFragmentEnumerationOptions,
@@ -31,6 +31,7 @@ use objc2_foundation::{
 };
 
 use super::{
+    drops,
     finder::Finder,
     fragment::{self, Decoration, Fragment},
     layout::{Layout, edge, has_right_to_left},
@@ -43,6 +44,7 @@ use super::{
 use crate::core::{
     cells::{self, CopiedCells},
     files,
+    formats::Format,
     indent::{self, Shift},
     keys::{self, Edit, Key},
     lines::{self, LineKind, MarkerKind},
@@ -55,6 +57,7 @@ use crate::core::{
     table_keys,
 };
 
+type FilesHandler = Box<dyn Fn(Vec<PathBuf>)>;
 type PressHandler = Box<dyn Fn(&Editor)>;
 type LinkHandler = Box<dyn Fn(&str)>;
 type ShiftLines = fn(&[Block], &[u16], &Range<usize>, Shift) -> Option<(Edit, Range<usize>)>;
@@ -92,6 +95,9 @@ pub struct Ivars {
     is_dragging: Cell<bool>,
     is_form: Cell<bool>,
     is_reading: Cell<bool>,
+    is_covered: Cell<bool>,
+    format: Cell<Format>,
+    on_files: OnceCell<FilesHandler>,
     shown_place: RefCell<Option<Range<usize>>>,
     was_editable: Cell<bool>,
     on_press: OnceCell<PressHandler>,
@@ -280,7 +286,7 @@ define_class!(
 
         #[unsafe(method(setEditable:))]
         fn allow_edits(&self, is_wanted: bool) {
-            let is_allowed = is_wanted && !self.is_reading();
+            let is_allowed = is_wanted && !self.is_covered() && !self.is_reading();
             let _: () = unsafe { msg_send![super(self), setEditable: is_allowed] };
         }
 
@@ -290,10 +296,28 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), rightMouseDown: event] };
         }
 
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &AnyObject) -> NSDragOperation {
+            match drops::files_in(info) {
+                None => unsafe { msg_send![super(self), draggingEntered: info] },
+                Some(files) => drops::answer(&files),
+            }
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &AnyObject) -> NSDragOperation {
+            match drops::files_in(info) {
+                None => unsafe { msg_send![super(self), draggingUpdated: info] },
+                Some(files) => drops::answer(&files),
+            }
+        }
+
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &AnyObject) -> bool {
-            self.tell_press();
-            unsafe { msg_send![super(self), performDragOperation: info] }
+            self.open_files_in(info) || {
+                self.tell_press();
+                unsafe { msg_send![super(self), performDragOperation: info] }
+            }
         }
 
         #[unsafe(method(performKeyEquivalent:))]
@@ -1350,6 +1374,9 @@ impl Editor {
     }
 
     fn press(&self, key: Key) -> bool {
+        if self.ivars().format.get() != Format::Markdown {
+            return false;
+        }
         if matches!(key, Key::Enter | Key::ShiftEnter)
             && self.selectedRange().length > 0
             && self.edit_selection(|block, text, selection, newline| {
@@ -1483,7 +1510,7 @@ impl Editor {
     fn edit_selection(&self, change: impl Fn(&Block, &[u16], Range<usize>, &str) -> Option<Edit>) -> bool {
         self.restyle_changes();
         let selection = self.selectedRange();
-        if !self.isEditable() || self.hasMarkedText() {
+        if !self.isEditable() || self.hasMarkedText() || self.ivars().format.get() != Format::Markdown {
             return false;
         }
         let edit = {
@@ -1511,7 +1538,7 @@ impl Editor {
 
     fn shift_with(&self, shift: ShiftLines, direction: Shift) -> bool {
         self.restyle_changes();
-        if !self.isEditable() || self.hasMarkedText() {
+        if !self.isEditable() || self.hasMarkedText() || self.ivars().format.get() != Format::Markdown {
             return false;
         }
         let selection = self.selectedRange();
@@ -2268,7 +2295,37 @@ impl Editor {
         self.fit_caret();
     }
 
-    fn tell_press(&self) {
+    pub fn set_format(&self, format: Format) {
+        self.ivars().format.set(format);
+    }
+
+    pub fn is_all_code(&self) -> bool {
+        matches!(self.ivars().format.get(), Format::Code(_))
+    }
+
+    pub fn set_covered(&self, is_covered: bool) {
+        self.ivars().is_covered.set(is_covered);
+    }
+
+    pub fn is_covered(&self) -> bool {
+        self.ivars().is_covered.get()
+    }
+
+    pub fn on_files(&self, call: impl Fn(Vec<PathBuf>) + 'static) {
+        let _ = self.ivars().on_files.set(Box::new(call));
+    }
+
+    fn open_files_in(&self, info: &AnyObject) -> bool {
+        let Some(files) = drops::files_in(info) else {
+            return false;
+        };
+        if let Some(call) = self.ivars().on_files.get() {
+            call(files);
+        }
+        true
+    }
+
+    pub fn tell_press(&self) {
         if let Some(call) = self.ivars().on_press.get() {
             call(self);
         }
@@ -2412,7 +2469,7 @@ impl Editor {
         let bom = if self.ivars().bom.get() { BOM } else { "" };
         let mark = files::fingerprint(&format!("{bom}{text}"));
         let is_marked = self.ivars().text_mark.replace(mark) == mark;
-        let blocks = markdown::parse(&text);
+        let blocks = markdown::parse_as(&text, self.ivars().format.get());
         state.newline = lines::newline_of(&text);
         let is_editing = self.is_editing();
         let caret = if is_editing {
@@ -2623,7 +2680,7 @@ impl Editor {
         let length = self.string().length().min(LETTERS_MEASURED);
         let sample = self.text(NSRange::new(0, length));
         let words: String = sample.split_whitespace().collect::<Vec<_>>().join(" ");
-        let width = styler::letter_width(&words);
+        let width = styler::letter_width(&words, self.is_all_code());
         self.ivars().letter_width.set(Some((mark, width)));
         width
     }

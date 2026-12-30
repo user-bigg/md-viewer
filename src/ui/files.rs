@@ -9,17 +9,21 @@ use std::{
 };
 
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSResponder, NSScrollView, NSTextInputClient, NSView, NSWindow};
+use objc2_app_kit::{
+    NSResponder, NSScrollView, NSTextFinderBarContainer, NSTextInputClient, NSView, NSWindow,
+};
 use objc2_foundation::{NSPoint, NSRect, NSString};
 
 use super::{
     editor::{Editor, FormEvent, Place},
+    exhibit::{Exhibit, ExhibitView},
     stage::Stage,
     tabs::{TabBar, TabEvent, TabLook},
     theme,
 };
 use crate::core::{
     files::{self, fingerprint},
+    formats::{self, Format},
     links,
     tabs::{self, Label, Trail},
     volumes,
@@ -53,6 +57,9 @@ struct Tab {
     is_temporary: Cell<bool>,
     is_new: Cell<bool>,
     is_settings: Cell<bool>,
+    is_document: bool,
+    exhibit: RefCell<Option<Retained<ExhibitView>>>,
+    stamp: Cell<u64>,
 }
 
 impl Tab {
@@ -80,8 +87,12 @@ impl Tab {
         }
     }
 
+    fn is_exhibit(&self) -> bool {
+        self.exhibit.borrow().is_some()
+    }
+
     fn is_edited(&self) -> bool {
-        self.differs(self.editor.text_mark())
+        !self.is_exhibit() && self.differs(self.editor.text_mark())
     }
 
     fn see(&self, mark: u64) {
@@ -101,6 +112,7 @@ struct Text {
     source: String,
     is_on_disk: bool,
     draft: Option<Draft>,
+    exhibit: Option<Exhibit>,
 }
 
 struct Preview {
@@ -301,7 +313,10 @@ impl Files {
     }
 
     pub fn toggle_reading(&self) {
-        let Some(tab) = self.current().filter(|tab| !tab.is_settings.get()) else {
+        let Some(tab) = self
+            .current()
+            .filter(|tab| !tab.is_settings.get() && !tab.is_exhibit())
+        else {
             return;
         };
         tab.editor.set_reading(!tab.editor.is_reading());
@@ -396,6 +411,7 @@ impl Files {
                 };
                 self.stage.cover(Some(&scroll));
                 self.fit_editor(&editor);
+                editor.set_format(Format::of(path));
                 editor.load(&text, &folder_of(path));
                 let before = self.places.borrow().get(&files::real_path(path)).copied();
                 if let Some(before) = before.filter(|_| is_whole) {
@@ -419,7 +435,10 @@ impl Files {
 
     fn is_fresh(&self, tab: &Rc<Tab>) -> bool {
         let is_same = |(text, is_whole): (String, bool)| !is_whole || fingerprint(&text) == tab.seen.get();
-        self.is_current(tab) || tab.is_edited() || preview_text(&tab.path.borrow()).is_none_or(is_same)
+        self.is_current(tab)
+            || tab.is_exhibit()
+            || tab.is_edited()
+            || preview_text(&tab.path.borrow()).is_none_or(is_same)
     }
 
     pub fn end_preview(&self, is_chosen: bool) {
@@ -456,9 +475,15 @@ impl Files {
         }
     }
 
+    pub fn other_paths(&self) -> Vec<PathBuf> {
+        let mut tabs = self.all();
+        tabs.retain(|tab| !tab.is_document);
+        tabs.iter().map(|tab| tab.path()).collect()
+    }
+
     pub fn open_paths(&self) -> Vec<PathBuf> {
         let mut tabs = self.all();
-        tabs.retain(|tab| !tab.is_settings.get());
+        tabs.retain(|tab| tab.is_document && !tab.is_settings.get());
         tabs.iter().map(|tab| tab.path()).collect()
     }
 
@@ -489,7 +514,7 @@ impl Files {
 
     fn find_lost(&self) {
         for tab in self.all() {
-            let is_kept = tab.is_new.get() || tab.draft.get().is_some();
+            let is_kept = tab.is_new.get() || tab.draft.get().is_some() || tab.is_exhibit();
             if tab.is_on_disk.get() && !is_kept && !tab.path.borrow().exists() {
                 tab.is_on_disk.set(false);
                 tab.is_temporary.set(false);
@@ -599,6 +624,16 @@ impl Files {
         }
     }
 
+    pub fn open_dropped(&self, paths: &[PathBuf]) {
+        for path in paths {
+            self.open(path);
+        }
+    }
+
+    pub fn exhibited(&self) -> Option<String> {
+        self.current()?.exhibit.borrow().as_ref().map(|view| view.text())
+    }
+
     pub fn open_beside(&self, path: &Path) -> bool {
         if let Some(tab) = self.tab_of(path) {
             if self.is_beside(&tab) {
@@ -630,6 +665,7 @@ impl Files {
                     disk: disk_state(path),
                     keeps_copy,
                 }),
+                exhibit: None,
             },
             None => match read_page(path) {
                 Ok(text) => text,
@@ -658,7 +694,11 @@ impl Files {
         };
         let place = self.places.borrow_mut().remove(&path);
         let is_form = self.is_settings(&path);
+        if let Some(view) = replaced.and_then(|tab| tab.exhibit.take()) {
+            view.removeFromSuperview();
+        }
         let tab = Rc::new(Tab {
+            is_document: Format::of(&path) == Format::Markdown,
             path: RefCell::new(path),
             editor,
             scroll,
@@ -668,6 +708,8 @@ impl Files {
             is_temporary: Cell::new(is_temporary),
             is_new: Cell::new(false),
             is_settings: Cell::new(is_form),
+            exhibit: RefCell::default(),
+            stamp: Cell::new(0),
         });
         {
             let mut tabs = self.tabs.borrow_mut();
@@ -679,13 +721,54 @@ impl Files {
         }
         self.group.borrow_mut().push(tab.clone());
         self.mount(&tab);
-        tab.editor.load(&text.source, &folder_of(&tab.path()));
+        self.fill(&tab, text);
         tab.editor.set_form(is_form);
-        if let Some(place) = place {
+        if let Some(place) = place.filter(|_| !tab.is_exhibit()) {
             tab.editor.go_to(&place);
         }
         self.settle();
         tab
+    }
+
+    fn fill(&self, tab: &Tab, text: &Text) {
+        if let Some(view) = tab.exhibit.take() {
+            view.removeFromSuperview();
+        }
+        let path = tab.path();
+        tab.stamp.set(stamp(&path));
+        tab.seen.set(fingerprint(&text.source));
+        tab.is_on_disk.set(text.is_on_disk);
+        tab.draft.set(text.draft);
+        let exhibit = text.exhibit.clone().map(|exhibit| {
+            let editor = tab.editor.clone();
+            let view = ExhibitView::new(self.mtm, exhibit, move || editor.tell_press());
+            view.setFrame(tab.scroll.bounds());
+            tab.scroll.setFindBarVisible(false);
+            tab.scroll.addSubview(&view);
+            view
+        });
+        tab.editor.set_covered(exhibit.is_some());
+        *tab.exhibit.borrow_mut() = exhibit;
+        tab.editor.set_format(Format::of(&path));
+        tab.editor.load(&text.source, &folder_of(&path));
+    }
+
+    fn follow_kind(&self, tab: &Rc<Tab>) -> bool {
+        let path = tab.path();
+        let now = stamp(&path);
+        if !path.is_file() || tab.stamp.replace(now) == now {
+            return tab.is_exhibit();
+        }
+        let page = read_page(&path).ok().filter(|_| !tab.is_edited());
+        let is_new_kind = |page: &Text| page.exhibit.is_some() || tab.is_exhibit();
+        match page.filter(is_new_kind) {
+            Some(page) => {
+                self.fill(tab, &page);
+                self.show_state();
+                true
+            }
+            None => tab.is_exhibit(),
+        }
     }
 
     fn new_page(&self) -> (Retained<Editor>, Retained<NSScrollView>) {
@@ -702,6 +785,12 @@ impl Files {
         editor.on_press(move |editor| {
             if let Some(files) = this.upgrade() {
                 files.follow_press(editor);
+            }
+        });
+        let this = self.this.clone();
+        editor.on_files(move |paths| {
+            if let Some(files) = this.upgrade() {
+                files.open_dropped(&paths);
             }
         });
         let this = self.this.clone();
@@ -740,6 +829,7 @@ impl Files {
             source: String::new(),
             is_on_disk: false,
             draft: None,
+            exhibit: None,
         };
         let tab = self.add(path, &text, None, false);
         tab.is_new.set(true);
@@ -1023,6 +1113,9 @@ impl Files {
     }
 
     fn save_tab(&self, tab: &Rc<Tab>) -> bool {
+        if tab.is_exhibit() {
+            return true;
+        }
         tab.editor.finish_input();
         if !tab.is_new.get() {
             return self.write(tab);
@@ -1073,6 +1166,12 @@ impl Files {
 
     fn write(&self, tab: &Rc<Tab>) -> bool {
         let path = tab.path();
+        let is_exhibit = |page: io::Result<Text>| page.is_ok_and(|page| page.exhibit.is_some());
+        if !tab.is_document && path.is_file() && is_exhibit(read_page(&path)) {
+            let reason = io::Error::other("another program put a file there that is not text");
+            self.error("Cannot save", &path, &reason);
+            return false;
+        }
         let text = tab.editor.source();
         let now = files::read(&path).ok().map(|text| fingerprint(&text));
         let draft = tab.draft.get();
@@ -1111,6 +1210,9 @@ impl Files {
             return;
         }
         let path = tab.path();
+        if !tab.is_document && self.follow_kind(tab) {
+            return;
+        }
         if let Some(Draft { disk, .. }) = tab.draft.get() {
             if disk == disk_state(&path) || files::read(&path).is_err() {
                 return;
@@ -1207,18 +1309,39 @@ impl Files {
 }
 
 fn read_page(path: &Path) -> io::Result<Text> {
-    let page = |source: String, is_on_disk: bool| Text {
+    let page = |source: String, is_on_disk: bool, exhibit: Option<Exhibit>| Text {
         source,
         is_on_disk,
         draft: None,
+        exhibit,
     };
+    let is_document = Format::of(path) == Format::Markdown;
+    if !is_document && path.is_file() {
+        fs::File::open(path)?;
+        let is_text = formats::is_text_name(path) && files::read(path).is_ok_and(|text| !text.contains('\0'));
+        let picture = if is_text { None } else { Exhibit::picture(path) };
+        let is_binary = || formats::is_picture_name(path) || formats::is_binary(path);
+        let shown = picture.or_else(|| is_binary().then(|| Exhibit::binary(path)));
+        if shown.is_some() {
+            return Ok(page(String::new(), true, shown));
+        }
+    }
     match files::read(path) {
-        Ok(source) => Ok(page(source, true)),
+        Ok(source) => Ok(page(source, true, None)),
         Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
-            Ok(page(String::new(), false))
+            Ok(page(String::new(), false, None))
+        }
+        Err(error) if error.kind() == io::ErrorKind::Other && !is_document && path.is_file() => {
+            Ok(page(String::new(), true, Some(Exhibit::binary(path))))
         }
         Err(error) => Err(error),
     }
+}
+
+fn stamp(path: &Path) -> u64 {
+    let metadata = path.metadata().ok();
+    let state = metadata.map(|metadata| (metadata.len(), metadata.modified().ok()));
+    fingerprint(&format!("{state:?}"))
 }
 
 fn below_palette(bottom: f64) -> f64 {

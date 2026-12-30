@@ -1,5 +1,6 @@
 pub mod cells;
 pub mod files;
+pub mod formats;
 pub mod highlight;
 pub mod indent;
 pub mod keys;

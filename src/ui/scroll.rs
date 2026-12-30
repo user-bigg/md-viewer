@@ -4,7 +4,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSClipView, NSScrollView};
 use objc2_foundation::{NSRect, NSSize};
 
-use super::{editor::Editor, ruler::Ruler};
+use super::{editor::Editor, exhibit::ExhibitView, ruler::Ruler};
 
 define_class!(
     #[unsafe(super(NSClipView))]
@@ -80,6 +80,11 @@ impl Scroll {
         }
         if let Some(ruler) = self.ruler() {
             ruler.follow_size();
+        }
+        for view in self.subviews() {
+            if let Ok(exhibit) = view.downcast::<ExhibitView>() {
+                exhibit.setFrame(self.bounds());
+            }
         }
     }
 }

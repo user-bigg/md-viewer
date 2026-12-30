@@ -38,7 +38,7 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 - The temporary file gets the current modification time. Copying metadata brings the old one, and other programs would miss the change.
 - Changes are found by comparing a hash of the content, not by time. Many programs touch files without changing them, and our own saves cause events too.
 - `kqueue` watches the file and its folder. The folder is needed because most programs replace the file instead of writing into it. It waits on a thread of its own, so an idle app does nothing.
-- Text must be UTF-8. Anything else is refused: a guessed encoding could damage the file on save. Files over 256 MB are refused too.
+- Text must be UTF-8. A Markdown file in anything else is refused, and other files are shown as binary: a guessed encoding could damage the file on save. Files over 256 MB are refused too.
 
 ## App bundle
 
