@@ -16,6 +16,7 @@ use crate::ui::{
     fragment::{self, Decoration, Fragment},
     ruler,
     scroll::Scroll,
+    strip::Strip,
     tables::DrawnCell,
     theme,
 };
@@ -63,6 +64,10 @@ impl Editor {
             ruler::cursor().set();
             return true;
         }
+        if self.is_under_other_view(location) {
+            self.ivars().pointer.set(Pointer::Arrow);
+            return true;
+        }
         let point = self.convertPoint_fromView(location, None);
         let is_inside = contains(self.visibleRect(), point);
         let is_command = event.modifierFlags().contains(NSEventModifierFlags::Command);
@@ -86,6 +91,12 @@ impl Editor {
             Pointer::Text => {}
         }
         pointer != Pointer::Text
+    }
+
+    fn is_under_other_view(&self, location: NSPoint) -> bool {
+        let page = self.window().and_then(|window| window.contentView());
+        let top = page.and_then(|page| page.hitTest(location));
+        top.is_some_and(|top| top.downcast_ref::<Strip>().is_some())
     }
 
     pub fn link_at(&self, point: NSPoint) -> Option<(NSRange, String)> {

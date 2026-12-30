@@ -279,6 +279,7 @@ fn main() {
     cases.run("marks_in_other_scripts", || {
         marks_in_other_scripts(&Desk::new(mtm, "marks_in_other_scripts"))
     });
+    cases.run("clicking_versions", || clicking_versions(mtm));
     cases.finish("files");
 }
 
@@ -1748,6 +1749,50 @@ fn closing_near_a_split(mtm: MainThreadMarker) {
     step(60.0);
     assert_eq!(desk.tabs(), ["[a]", "c"], "a closed tab moves nothing");
     send(&desk, NSEventType::LeftMouseUp, from, none, 1);
+}
+
+fn clicking_versions(mtm: MainThreadMarker) {
+    let desk = shown_desk(mtm, "strip");
+    git(&desk, &["init", "-q"]);
+    let path = desk.file("a.md", "0");
+    for index in 1..=5 {
+        fs::write(&path, format!("text {index}\n")).unwrap();
+        git(&desk, &["add", "-A"]);
+        git(&desk, &["commit", "-q", "-m", &format!("commit {index}")]);
+    }
+    desk.files.open(&path);
+    desk.files.step_version(true);
+    let title = || desk.files.past_caption().map(|caption| caption.title);
+    wait("the versions", || title().is_some());
+    let shown = title();
+    let none = NSEventModifierFlags::empty();
+    let start = {
+        let editor = desk.files.front_editor().unwrap();
+        let left = editor.textContainerOrigin().x + 80.0;
+        editor.convertPoint_toView(NSPoint::new(left, 0.0), None).x
+    };
+    let click = |x: f64, y: f64| {
+        let place = NSPoint::new(start + x, y);
+        send(&desk, NSEventType::LeftMouseDown, place, none, 1);
+        send(&desk, NSEventType::LeftMouseUp, place, none, 1);
+    };
+    let strokes = 104.0 - 12.0 - 12.0;
+    let last = 4.0 * 11.0;
+    for (x, y) in [
+        (-15.0, strokes),
+        (last + 15.0, strokes),
+        (last + 300.0, strokes),
+        (0.0, 10.0),
+    ] {
+        click(x, y);
+        assert_eq!(title(), shown, "nothing is chosen at {x}, {y}");
+    }
+    click(-8.0, strokes);
+    assert_eq!(title().as_deref(), Some("commit 1"));
+    click(22.0, strokes);
+    assert_eq!(title().as_deref(), Some("commit 3"));
+    click(last + 8.0, strokes);
+    assert_eq!(title().as_deref(), Some("commit 5"));
 }
 
 fn separate_windows(mtm: MainThreadMarker) {

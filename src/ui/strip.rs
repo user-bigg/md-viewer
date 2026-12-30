@@ -8,7 +8,8 @@ use objc2::{
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSCursor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightRegular,
     NSForegroundColorAttributeName, NSGradient, NSLineBreakMode, NSMutableParagraphStyle,
-    NSParagraphStyleAttributeName, NSRectFill, NSStringDrawing, NSView,
+    NSParagraphStyleAttributeName, NSRectFill, NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions,
+    NSView,
 };
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDictionary, NSLocale, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -64,16 +65,23 @@ define_class!(
             is_inside.then(|| objc2::Message::retain(view))
         }
 
-        #[unsafe(method(resetCursorRects))]
-        fn reset_cursor_rects(&self) {
-            self.addCursorRect_cursor(self.bounds(), &NSCursor::arrowCursor());
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, event: &NSEvent) {
+            self.show_pointer(event);
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.show_pointer(event);
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            let (_, width) = self.column();
-            self.ivars().held.set(Some(self.timeline(width).offset()));
-            self.choose(event);
+            if self.is_on_strokes(event) {
+                let (_, width) = self.column();
+                self.ivars().held.set(Some(self.timeline(width).offset()));
+                self.choose(event);
+            }
         }
 
         #[unsafe(method(mouseUp:))]
@@ -84,7 +92,9 @@ define_class!(
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            self.choose(event);
+            if self.ivars().held.get().is_some() {
+                self.choose(event);
+            }
         }
 
         #[unsafe(method(drawRect:))]
@@ -113,6 +123,20 @@ impl Strip {
         let this = Self::alloc(mtm).set_ivars(Ivars::default());
         let strip: Retained<Self> = unsafe { msg_send![super(this), init] };
         strip.setClipsToBounds(true);
+        let options = NSTrackingAreaOptions::CursorUpdate
+            | NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::ActiveInKeyWindow
+            | NSTrackingAreaOptions::InVisibleRect;
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                options,
+                Some(&strip),
+                None,
+            )
+        };
+        strip.addTrackingArea(&area);
         let _ = strip.ivars().on_choice.set(Box::new(on_choice));
         strip
     }
@@ -150,6 +174,21 @@ impl Strip {
             current: look.current,
             width,
             held: self.ivars().held.get(),
+        }
+    }
+
+    fn is_on_strokes(&self, event: &NSEvent) -> bool {
+        let place = self.convertPoint_fromView(event.locationInWindow(), None);
+        let (left, width) = self.column();
+        let bottom = theme::STRIP_FADE + theme::STRIP_TOP + theme::STRIP_LONG + theme::STRIP_GAP;
+        (theme::STRIP_FADE..bottom).contains(&place.y)
+            && self.timeline(width).reaches(place.x - left, theme::STRIP_REACH)
+    }
+
+    fn show_pointer(&self, event: &NSEvent) {
+        match self.is_on_strokes(event) {
+            true => NSCursor::pointingHandCursor().set(),
+            false => NSCursor::arrowCursor().set(),
         }
     }
 

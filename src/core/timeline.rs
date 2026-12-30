@@ -51,6 +51,11 @@ impl Timeline {
         Some((x, start.min(end).max(0.0)))
     }
 
+    pub fn reaches(&self, x: f64, margin: f64) -> bool {
+        let end = (self.length() - self.offset()).min(self.width);
+        self.count > 0 && (-margin..=end + margin).contains(&x)
+    }
+
     pub fn nearest(&self, x: f64) -> usize {
         let index = ((x + self.offset()) / self.gap()).round().max(0.0) as usize;
         index.min(self.count.saturating_sub(1))
@@ -74,6 +79,8 @@ mod tests {
         assert_eq!(few.nearest(168.0), 15);
         assert_eq!(few.nearest(-50.0), 0);
         assert_eq!(few.nearest(600.0), 19);
+        assert!(few.reaches(-10.0, 10.0) && !few.reaches(-11.0, 10.0));
+        assert!(few.reaches(219.0, 10.0) && !few.reaches(220.0, 10.0));
         let one = Timeline {
             count: 1,
             current: 0,
@@ -107,6 +114,7 @@ mod tests {
         assert_eq!(many.place(0), None);
         assert!(many.place(237).unwrap().1 < 0.1, "the edges fade");
         assert_eq!(many.nearest(320.0), 300);
+        assert!(many.reaches(650.0, 10.0) && !many.reaches(651.0, 10.0));
         let newest = Timeline { current: 599, ..many };
         let held = Timeline {
             current: 320,

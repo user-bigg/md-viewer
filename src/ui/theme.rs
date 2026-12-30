@@ -140,6 +140,7 @@ pub const TABLE_GAP: f64 = 28.0;
 pub const TABLE_MIN_COLUMN: f64 = 24.0;
 pub const TABLE_RULE: f64 = 1.0;
 
+pub const STRIP_REACH: f64 = 10.0;
 pub const STRIP_FADE: f64 = 40.0;
 pub const STRIP_TOP: f64 = 12.0;
 pub const STRIP_LONG: f64 = 24.0;
