@@ -203,6 +203,7 @@ fn main() {
     failed_save(&Desk::new(mtm, "failed"));
     undo_after_reload(&Desk::new(mtm, "undo"));
     byte_order_mark(&Desk::new(mtm, "mark"));
+    unreadable_file(&Desk::new(mtm, "unreadable"));
     changes_in_other_files(&Desk::new(mtm, "other"));
     closing(&Desk::new(mtm, "closing"));
     switching_while_saving(&Desk::new(mtm, "saving2"));
@@ -226,6 +227,39 @@ fn main() {
     separate_windows(mtm);
     check_settings(mtm);
     println!("files test passed");
+}
+
+fn unreadable_file(desk: &Desk) {
+    let other = desk.file("other.md", "other");
+    for (name, damage) in [
+        (
+            "folder.md",
+            (|path: &Path| fs::create_dir(path).unwrap()) as fn(&Path),
+        ),
+        ("bytes.md", |path| fs::write(path, [0xFF, 0xFE]).unwrap()),
+    ] {
+        let path = desk.file(name, "the only copy");
+        desk.files.open(&path);
+        fs::remove_file(&path).unwrap();
+        damage(&path);
+        desk.files.check_disk();
+        assert!(desk.files.is_edited(), "{name}: the tab holds the only copy");
+        assert_eq!(desk.editor().source(), "the only copy");
+    }
+    let path = desk.file("hidden.md", "the only copy");
+    desk.files.open(&path);
+    desk.files.open(&other);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    desk.answers.unsaved.set(Some(Unsaved::Discard));
+    desk.files.may_close();
+    let asked = desk.answers.take().join("\n");
+    assert!(asked.contains("hidden.md"), "{asked}");
+
+    let marks = desk.file("marks.md", "\u{feff}\u{feff}a");
+    desk.files.open(&marks);
+    assert!(!desk.files.is_edited(), "opening changes nothing");
+    assert_eq!(desk.editor().source(), "\u{feff}\u{feff}a");
 }
 
 fn saving(desk: &Desk) {

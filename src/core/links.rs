@@ -41,14 +41,12 @@ pub fn heading_name(text: &str) -> String {
 
 pub fn find_bare(source: &str, range: Range<usize>) -> Option<Range<usize>> {
     let text = &source[range.clone()];
-    if !text.contains(':') {
-        return None;
-    }
-    let start = ["https://", "http://"]
-        .iter()
-        .filter_map(|scheme| text.find(scheme))
-        .min()?;
-    let start = range.start + start;
+    let mut places = text.match_indices("http").map(|(at, _)| at);
+    let start = range.start
+        + places.find(|&at| {
+            let rest = &text[at + 4..];
+            rest.starts_with("://") || rest.starts_with("s://")
+        })?;
     if source[..start].ends_with(char::is_alphanumeric) {
         return None;
     }
@@ -56,11 +54,12 @@ pub fn find_bare(source: &str, range: Range<usize>) -> Option<Range<usize>> {
         |ch: char| ch.is_whitespace() || ch.is_control() || matches!(ch, '<' | '>' | '"' | '`' | '|');
     let rest = &source[start..];
     let mut url = &rest[..rest.find(ends_url).unwrap_or(rest.len())];
+    let opened = url.matches('(').count();
+    let mut closed = url.matches(')').count();
     loop {
         let trimmed = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', '_', '~', '»', '…']);
-        let has_extra_bracket =
-            trimmed.ends_with(')') && trimmed.matches(')').count() > trimmed.matches('(').count();
-        let shorter = if has_extra_bracket {
+        let shorter = if trimmed.ends_with(')') && closed > opened {
+            closed -= 1;
             &trimmed[..trimmed.len() - 1]
         } else {
             trimmed
@@ -144,6 +143,8 @@ mod tests {
             bare("«http://example.com/путь»,"),
             Some("http://example.com/путь")
         );
+        let long = format!("https://a.b/{}", ")".repeat(200_000));
+        assert_eq!(bare(&long), Some("https://a.b/"));
         assert_eq!(bare("https://"), None);
         assert_eq!(bare("xhttps://a.b"), None);
     }

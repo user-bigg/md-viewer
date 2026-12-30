@@ -51,6 +51,7 @@ fn labels_with(paths: &[PathBuf], name_of: impl Fn(&Path) -> String) -> Vec<Labe
 }
 
 const SEPARATOR: char = '\u{1F}';
+const LARGEST_PLACE: f64 = 100_000.0;
 
 pub struct RememberedWindow {
     pub paths: Vec<PathBuf>,
@@ -77,9 +78,22 @@ pub fn recalled(window: &str) -> RememberedWindow {
         paths,
         frame: others
             .first()
-            .filter(|frame| !frame.is_empty())
+            .filter(|frame| is_frame(frame))
             .map(|frame| (*frame).to_owned()),
     }
+}
+
+pub fn is_frame(text: &str) -> bool {
+    let numbers: Option<Vec<f64>> = text
+        .split_whitespace()
+        .map(|number| {
+            number
+                .parse()
+                .ok()
+                .filter(|number: &f64| number.abs() < LARGEST_PLACE)
+        })
+        .collect();
+    numbers.is_some_and(|numbers| numbers.len() >= 4 && numbers[2] > 0.0 && numbers[3] > 0.0)
 }
 
 pub fn short_name(path: &Path) -> String {
@@ -226,6 +240,17 @@ mod tests {
         assert_eq!(window.current.as_ref(), Some(&paths[1]));
         assert_eq!(window.frame.as_deref(), Some("1 2 3 4"));
         assert!(recalled("").paths.is_empty());
+        for frame in [
+            "nan nan nan nan",
+            "1 2 0 4",
+            "1 2 3",
+            "1 2 inf 4",
+            "1 2 3 1e300",
+            "x",
+        ] {
+            assert_eq!(recalled(&remembered(&paths, 0, frame)).frame, None, "{frame}");
+        }
+        assert!(is_frame("306 141 960 760 0 0 1512 949 ") && is_frame("-1200 -5 960 760"));
         let plain = recalled("9\u{1F}/a.md");
         assert_eq!((plain.paths.len(), plain.current, plain.frame), (1, None, None));
     }

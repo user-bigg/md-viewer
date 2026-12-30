@@ -25,8 +25,8 @@ pub fn fingerprint(text: &str) -> u64 {
     hasher.finish()
 }
 
-pub fn read(path: &Path) -> io::Result<String> {
-    let mut file = OpenOptions::new()
+pub fn open(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
@@ -40,8 +40,18 @@ pub fn read(path: &Path) -> io::Result<String> {
     if metadata.len() > MAX_BYTES {
         return Err(io::Error::other("the file is larger than 256 MB"));
     }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    Ok(file)
+}
+
+pub fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = open(path)?;
+    let mut bytes = Vec::with_capacity(file.metadata()?.len() as usize);
     file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub fn read(path: &Path) -> io::Result<String> {
+    let bytes = read_bytes(path)?;
     String::from_utf8(bytes).map_err(|_| io::Error::other("the text is not in UTF-8"))
 }
 

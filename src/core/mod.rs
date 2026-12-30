@@ -16,6 +16,7 @@ pub mod search;
 pub mod settings;
 pub mod specials;
 pub mod style;
+pub mod svg;
 pub mod table;
 pub mod table_keys;
 pub mod tabs;

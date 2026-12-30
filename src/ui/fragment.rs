@@ -1,5 +1,6 @@
 use std::{
     cell::{OnceCell, RefCell},
+    collections::HashMap,
     ops::Range,
     ptr::{NonNull, null_mut},
     rc::Rc,
@@ -29,7 +30,7 @@ use objc2_foundation::{
 
 use super::{
     colors,
-    editor::{Editor, FormNote},
+    editor::{Editor, FormNote, meets},
     images::Picture,
     layout::{edge, has_right_to_left},
     tables::DrawnRow,
@@ -111,7 +112,7 @@ define_class!(
                 NSGraphicsContext::saveGraphicsState_class();
                 let graphics = NSGraphicsContext::graphicsContextWithCGContext_flipped(context, true);
                 NSGraphicsContext::setCurrentContext(Some(&graphics));
-                self.decorate(decoration.details(), point);
+                self.decorate(decoration.details(), point, CGContext::clip_bounding_box(Some(context)));
                 self.draw_restore(point);
                 self.draw_marks(decoration.details(), point);
                 self.draw_waiting(point);
@@ -209,7 +210,7 @@ impl Fragment {
             .is_some_and(|(editor, _)| editor.is_all_code())
     }
 
-    fn decorate(&self, details: &Details, point: CGPoint) {
+    fn decorate(&self, details: &Details, point: CGPoint, clip: CGRect) {
         let frame = self.layoutFragmentFrame();
         let Some(lines) = self.lines() else {
             return;
@@ -323,7 +324,7 @@ impl Fragment {
             _ => {}
         }
         self.draw_inline_code(point, theme::text_middle(&look.kind));
-        self.draw_specials(point);
+        self.draw_specials(point, clip);
     }
 
     fn for_each_run(
@@ -334,6 +335,7 @@ impl Fragment {
         let (Some(text), Some(lines)) = (self.text(), self.lines()) else {
             return;
         };
+        let lines: Vec<_> = lines.iter().map(|line| (line.characterRange(), line)).collect();
         let mut position = 0;
         while position < text.length() {
             let mut run = NSRange::new(0, 0);
@@ -345,12 +347,15 @@ impl Fragment {
             let Some(value) = value else {
                 continue;
             };
-            for line in &lines {
-                let range = line.characterRange();
+            let first = lines.partition_point(|(range, _)| range.end() <= run.location);
+            let touched = lines[first..]
+                .iter()
+                .take_while(|(range, _)| range.location < run.end());
+            for (range, line) in touched {
                 let start = run.location.max(range.location);
                 let end = run.end().min(range.end());
                 if start < end {
-                    draw(&value, &line, start..end);
+                    draw(&value, line, start..end);
                 }
             }
         }
@@ -654,9 +659,13 @@ impl Fragment {
         badges
     }
 
-    fn draw_specials(&self, point: CGPoint) {
+    fn draw_specials(&self, point: CGPoint, clip: CGRect) {
+        let attributes = special_attributes();
         for Badge { bounds, label, .. } in self.badges() {
-            let attributes = special_attributes();
+            let place = CGPoint::new(point.x + bounds.origin.x, point.y + bounds.origin.y);
+            if !meets(CGRect::new(place, bounds.size), clip) {
+                continue;
+            }
             let size = unsafe { label.sizeWithAttributes(Some(&attributes)) };
             let (x, y) = (point.x + bounds.origin.x, point.y + bounds.origin.y);
             let (width, height) = (bounds.size.width, bounds.size.height);
@@ -739,12 +748,16 @@ fn draw_symbol(name: &NSString, colors: &[Retained<NSColor>], bounds: CGRect) {
     let Some(symbol) = symbol.imageWithSymbolConfiguration(&configuration) else {
         return;
     };
+    draw_fitted(&symbol, bounds);
+}
+
+fn draw_fitted(symbol: &NSImage, bounds: CGRect) {
     let natural = symbol.size();
     let scale = (bounds.size.width / natural.width).min(bounds.size.height / natural.height);
     let (width, height) = (natural.width * scale, natural.height * scale);
     let x = bounds.origin.x + (bounds.size.width - width) / 2.0;
     let y = bounds.origin.y + (bounds.size.height - height) / 2.0;
-    draw_scaled(&symbol, rect(x, y, width, height));
+    draw_scaled(symbol, rect(x, y, width, height));
 }
 
 fn special_attributes() -> Retained<NSDictionary<NSString, AnyObject>> {
@@ -760,8 +773,11 @@ pub fn special_label(ch: char) -> Retained<NSString> {
 }
 
 pub fn special_width(label: &NSString) -> f64 {
-    let size = unsafe { label.sizeWithAttributes(Some(&special_attributes())) };
-    size.width
+    thread_local! {
+        static WIDTHS: RefCell<HashMap<String, f64>> = RefCell::default();
+    }
+    let width = || unsafe { label.sizeWithAttributes(Some(&special_attributes())) }.width;
+    WIDTHS.with_borrow_mut(|widths| *widths.entry(label.to_string()).or_insert_with(width))
         + theme::SPECIAL_ICON
         + theme::SPECIAL_GAP
         + (theme::SPECIAL_PADDING + theme::SPECIAL_MARGIN) * 2.0

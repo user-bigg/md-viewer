@@ -96,6 +96,9 @@ define_class!(
             for url in urls {
                 if let Some(path) = url.path() {
                     let path = PathBuf::from(path.to_string());
+                    if self.desks().is_empty() {
+                        self.add_desk();
+                    }
                     let mut desks = self.desks();
                     let front = self.desk();
                     desks.sort_by_key(|desk| !Rc::ptr_eq(desk, &front));
@@ -605,6 +608,14 @@ pub fn run(path: Option<&Path>) -> bool {
 }
 
 pub fn remember_frame(window: &NSWindow, name: &NSString) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(&format!("NSWindow Frame {name}"));
+    let frame = defaults
+        .objectForKey(&key)
+        .map(|frame| frame.downcast::<NSString>());
+    if frame.is_some_and(|frame| !frame.is_ok_and(|frame| tabs::is_frame(&frame.to_string()))) {
+        defaults.removeObjectForKey(&key);
+    }
     if !window.setFrameUsingName(name) {
         window.center();
     }

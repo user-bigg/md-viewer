@@ -1,4 +1,10 @@
-use std::{cell::RefCell, ops::Range, path::Path, ptr::NonNull, time::Instant};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    path::Path,
+    ptr::NonNull,
+    time::{Duration, Instant},
+};
 
 use block2::RcBlock;
 use md_viewer::ui::editor::Editor;
@@ -101,6 +107,9 @@ fn main() {
     check_long_code(&window, &editor);
     check_tables(&window, &editor);
     check_writing_tools(&window, &editor);
+    check_shrinking_text(&window, &editor);
+    check_copy_while_composing(&window, &editor);
+    check_many_hidden_characters(&window, &editor);
     check_selection(&window, &editor);
     check_clicks(&window, &editor);
     check_hints(&window, &editor);
@@ -953,6 +962,71 @@ fn check_writing_tools(window: &NSWindow, editor: &Editor) {
             usingBlock: &*collect
         ]
     };
+}
+
+fn stop_if_stuck(what: &'static str) -> std::sync::mpsc::Sender<()> {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(Duration::from_secs(20)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("stuck: {what}");
+            std::process::abort();
+        }
+    });
+    done
+}
+
+fn check_shrinking_text(window: &NSWindow, editor: &Editor) {
+    let _done = stop_if_stuck("undoing a long paste");
+    let line = "- item number 0000 of the list\n";
+    for start in [0, 50, 150, 299] {
+        edit(window, editor, &line.repeat(300));
+        draw(window);
+        unsafe { editor.moveToEndOfDocument(None) };
+        draw(window);
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.15));
+        let added = NSString::from_str(&line.repeat(200));
+        unsafe { editor.insertText_replacementRange(&added, NSRange::new(start * line.len(), 0)) };
+        draw(window);
+        editor.undoManager().unwrap().undo();
+        draw(window);
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
+        draw(window);
+        assert_eq!(editor.string().length(), line.len() * 300);
+    }
+}
+
+fn check_copy_while_composing(window: &NSWindow, editor: &Editor) {
+    edit(window, editor, "hello");
+    editor.setSelectedRange(NSRange::new(0, 5));
+    let nowhere = NSRange::new(NSNotFound as usize, 0);
+    let text = NSString::from_str("に");
+    unsafe { editor.setMarkedText_selectedRange_replacementRange(&text, NSRange::new(0, 1), nowhere) };
+    let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+    pasteboard.clearContents();
+    let types = editor.writablePasteboardTypes();
+    let _: bool = unsafe { msg_send![editor, writeSelectionToPasteboard: &*pasteboard, types: &*types] };
+    editor.unmarkText();
+}
+
+fn check_many_hidden_characters(window: &NSWindow, editor: &Editor) {
+    let _done = stop_if_stuck("drawing hidden characters");
+    edit(window, editor, &"\0".repeat(8_000));
+    draw(window);
+    let _: () = unsafe { msg_send![editor, prepareHints] };
+    let hints = editor.hinted_areas().len();
+    assert!(
+        (1..1_000).contains(&hints),
+        "only badges on screen have hints: {hints}"
+    );
+}
+
+fn draw(window: &NSWindow) {
+    let view = window.contentView().unwrap();
+    view.layoutSubtreeIfNeeded();
+    let area = view.bounds();
+    if let Some(image) = view.bitmapImageRepForCachingDisplayInRect(area) {
+        view.cacheDisplayInRect_toBitmapImageRep(area, &image);
+    }
 }
 
 fn check_selection(window: &NSWindow, editor: &Editor) {

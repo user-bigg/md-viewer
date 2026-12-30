@@ -86,7 +86,7 @@ pub struct Ivars {
     state: RefCell<State>,
     stale: Cell<bool>,
     changed: Cell<Option<(usize, usize)>>,
-    bom: Cell<bool>,
+    boms: Cell<usize>,
     focused: Cell<bool>,
     pointer: Cell<Pointer>,
     resize_anchor: Cell<Option<Anchor>>,
@@ -183,6 +183,7 @@ const BADGE_HINT: &str = "Invisible character";
 const HINT_DELAY: f64 = 0.1;
 const SCROLL_PERIOD: f64 = 0.05;
 const BOM: &str = "\u{feff}";
+const LARGE_CUT: NSInteger = 2_000;
 const HIDDEN_CARET: f64 = -1000.0;
 const RESTORE_ATTEMPTS: usize = 6;
 const LINE_EDGE: f64 = 2.0;
@@ -610,6 +611,11 @@ define_class!(
                 if let Some(finder) = self.finder() {
                     finder.text_changes();
                 }
+                if delta < -LARGE_CUT
+                    && let Some(layout) = self.own_layout()
+                {
+                    layout.distrust_heights();
+                }
                 let changed = &self.ivars().changed;
                 let moved = |place: usize| {
                     if place > range.location {
@@ -754,10 +760,10 @@ impl Editor {
             state.edited = false;
             state.styler.set_folder(folder);
         }
-        let text = source.strip_prefix(BOM);
-        self.ivars().bom.set(text.is_some());
+        let text = source.trim_start_matches(BOM);
+        self.ivars().boms.set((source.len() - text.len()) / BOM.len());
         self.setEditable(false);
-        self.setString(&NSString::from_str(text.unwrap_or(source)));
+        self.setString(&NSString::from_str(text));
         self.setSelectedRange(NSRange::new(0, 0));
         if let Some(undo) = self.ivars().undo.get() {
             undo.removeAllActions();
@@ -982,9 +988,9 @@ impl Editor {
     pub fn replace_all(&self, source: &str) {
         self.wait_for_keys(None);
         self.finish_input();
-        let text = source.strip_prefix(BOM);
-        self.ivars().bom.set(text.is_some());
-        let new: Vec<u16> = text.unwrap_or(source).encode_utf16().collect();
+        let text = source.trim_start_matches(BOM);
+        self.ivars().boms.set((source.len() - text.len()) / BOM.len());
+        let new: Vec<u16> = text.encode_utf16().collect();
         let old: Vec<u16> = self
             .text(NSRange::new(0, self.string().length()))
             .encode_utf16()
@@ -1041,16 +1047,12 @@ impl Editor {
     }
 
     pub fn source(&self) -> String {
-        let bom = if self.ivars().bom.get() { BOM } else { "" };
+        let bom = BOM.repeat(self.ivars().boms.get());
         format!("{bom}{}", self.text(NSRange::new(0, self.string().length())))
     }
 
     fn text(&self, range: NSRange) -> String {
-        let mut units = vec![0u16; range.length];
-        if let Some(buffer) = NonNull::new(units.as_mut_ptr()) {
-            unsafe { self.string().getCharacters_range(buffer, range) };
-        }
-        String::from_utf16_lossy(&units)
+        text_in(&self.string(), range)
     }
 
     fn insert_own_newline(&self) -> bool {
@@ -1166,7 +1168,7 @@ impl Editor {
         let usual = self.usual_shortcut(hit.location)?;
         let origin = self.textContainerOrigin();
         let place = NSPoint::new(point.x - origin.x, point.y - origin.y);
-        let fragment = self.textLayoutManager()?.textLayoutFragmentForPosition(place)?;
+        let fragment = self.fragment_at(place)?;
         let line = fragment.downcast::<Fragment>().ok()?;
         let bounds = self.restore_area(&line)?;
         contains(bounds, point).then_some(usual)
@@ -1268,11 +1270,7 @@ impl Editor {
 
     pub fn change_to(&self, source: &str) -> bool {
         self.finish_input();
-        let new: Vec<u16> = source
-            .strip_prefix(BOM)
-            .unwrap_or(source)
-            .encode_utf16()
-            .collect();
+        let new: Vec<u16> = source.trim_start_matches(BOM).encode_utf16().collect();
         self.change_part(0, self.string().length(), &new)
     }
 
@@ -1409,6 +1407,9 @@ impl Editor {
     }
 
     fn edit_across_tables(&self) -> Option<Edit> {
+        if self.ivars().stale.get() {
+            return None;
+        }
         let selection = self.selectedRange();
         let state = self.ivars().state.try_borrow().ok()?;
         let ends = [selection.location, selection.end()];
@@ -1502,6 +1503,9 @@ impl Editor {
         read: impl FnOnce(&Block, &[u16], &Range<usize>) -> Option<T>,
     ) -> Option<T> {
         self.restyle_changes();
+        if self.ivars().stale.get() {
+            return None;
+        }
         let selection = self.selectedRange();
         self.with_block(selection.location, |block, start| {
             let text = self.text(NSRange::new(block.start, block.len));
@@ -1546,6 +1550,9 @@ impl Editor {
     }
 
     fn with_block<T>(&self, location: usize, find: impl FnOnce(&Block, usize) -> Option<T>) -> Option<T> {
+        if self.hasMarkedText() {
+            return None;
+        }
         let state = self.ivars().state.try_borrow().ok()?;
         let block = &state.blocks[block_at(&state.blocks, location)?];
         find(block, location - block.start)
@@ -1724,7 +1731,7 @@ impl Editor {
         let origin = self.textContainerOrigin();
         let point = NSPoint::new(point.x - origin.x, point.y - origin.y);
         let manager = self.textLayoutManager()?;
-        let fragment = manager.textLayoutFragmentForPosition(point)?;
+        let fragment = self.fragment_at(point)?;
         let frame = fragment.layoutFragmentFrame();
         let start = fragment.rangeInElement().location();
         let document = manager.documentRange().location();
@@ -1840,7 +1847,10 @@ impl Editor {
             &collect,
         );
         drop(collect);
-        badges.into_inner()
+        let visible = self.visibleRect();
+        let mut badges = badges.into_inner();
+        badges.retain(|(bounds, _)| meets(*bounds, visible));
+        badges
     }
 
     fn badges_in(&self, line: &Fragment) -> Vec<NSRect> {
@@ -2103,6 +2113,9 @@ impl Editor {
     }
 
     fn table_look(&self) -> Option<(TableLook, usize, usize)> {
+        if self.ivars().stale.get() {
+            return None;
+        }
         let caret = self.selectedRange();
         let state = self.ivars().state.try_borrow().ok()?;
         let block = &state.blocks[block_at(&state.blocks, caret.location)?];
@@ -2144,11 +2157,18 @@ impl Editor {
         true
     }
 
+    fn fragment_at(&self, point: NSPoint) -> Option<Retained<NSTextLayoutFragment>> {
+        if self.hasMarkedText() || self.ivars().stale.get() {
+            return None;
+        }
+        self.textLayoutManager()?.textLayoutFragmentForPosition(point)
+    }
+
     fn hit(&self, point: NSPoint) -> Option<Hit> {
         let origin = self.textContainerOrigin();
         let point = NSPoint::new(point.x - origin.x, point.y - origin.y);
         let manager = self.textLayoutManager()?;
-        let fragment = manager.textLayoutFragmentForPosition(point)?;
+        let fragment = self.fragment_at(point)?;
         let start = fragment.rangeInElement().location();
         let document = manager.documentRange().location();
         let location = manager.offsetFromLocation_toLocation(&document, &start);
@@ -2491,10 +2511,12 @@ impl Editor {
         self.leave_table_syntax(Direction::Nearest);
     }
 
+    fn own_layout(&self) -> Option<Retained<Layout>> {
+        self.textLayoutManager()?.downcast::<Layout>().ok()
+    }
+
     fn with_closed_prefixes(&self, act: impl FnOnce()) {
-        let layout = self
-            .textLayoutManager()
-            .and_then(|layout| layout.downcast::<Layout>().ok());
+        let layout = self.own_layout();
         let before = layout.as_ref().map(|layout| layout.close_prefixes(true));
         act();
         if let (Some(layout), Some(before)) = (layout, before) {
@@ -2561,7 +2583,7 @@ impl Editor {
         };
         self.ivars().stale.set(false);
         let text = self.text(NSRange::new(0, self.string().length()));
-        let bom = if self.ivars().bom.get() { BOM } else { "" };
+        let bom = BOM.repeat(self.ivars().boms.get());
         let mark = files::fingerprint(&format!("{bom}{text}"));
         let is_marked = self.ivars().text_mark.replace(mark) == mark;
         let blocks = markdown::parse_as(&text, self.ivars().format.get());
@@ -2592,6 +2614,8 @@ impl Editor {
         let old_range = head..state.blocks.len() - rest;
         let new_range = head..blocks.len() - rest;
 
+        let end = |blocks: &[Block]| blocks.last().map_or(0, |block| block.start + block.len);
+        let is_shorter = end(&blocks) + LARGE_CUT.unsigned_abs() < end(&state.blocks);
         let old = state.style_all(old_range);
         state.blocks = blocks;
         state.caret = caret;
@@ -2614,6 +2638,9 @@ impl Editor {
         let last = last.max(new.len() - suffix);
         self.apply(&mut state, &new[first..last]);
         drop(state);
+        if is_shorter && let Some(layout) = self.own_layout() {
+            layout.distrust_heights();
+        }
         self.settle();
         if !is_marked && let Some(call) = self.ivars().on_edited.get() {
             call();
@@ -2838,6 +2865,21 @@ impl State {
             .flat_map(|block| self.style(block))
             .collect()
     }
+}
+
+pub(super) fn meets(a: NSRect, b: NSRect) -> bool {
+    a.origin.x < b.origin.x + b.size.width
+        && b.origin.x < a.origin.x + a.size.width
+        && a.origin.y < b.origin.y + b.size.height
+        && b.origin.y < a.origin.y + a.size.height
+}
+
+fn text_in(text: &NSString, range: NSRange) -> String {
+    let mut units = vec![0u16; range.length];
+    if let Some(buffer) = NonNull::new(units.as_mut_ptr()) {
+        unsafe { text.getCharacters_range(buffer, range) };
+    }
+    String::from_utf16_lossy(&units)
 }
 
 fn starts_row(text: &NSString) -> bool {

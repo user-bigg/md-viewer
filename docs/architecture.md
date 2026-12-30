@@ -25,7 +25,7 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 - The preview of the palette is a page laid over the current one, not a tab: it leaves no trace in the tabs, the history or the recent files, and the page below keeps its place.
 - The tabs lie in the title bar, where macOS drags the window by itself, before the app sees the press. The window is therefore made immovable while the pointer is over a tab, not when it is pressed.
 - Moving tabs run on the display link of the bar, which exists only while something moves: an idle app draws nothing.
-- Only the files on screen are watched. The others are compared with the disk when they come to the front. Before a tab is closed or replaced, the app only looks whether its file still exists: if not, the tab holds the only copy.
+- Only the files on screen are watched. The others are compared with the disk when they come to the front. Before a tab is closed or replaced, the app only looks whether its file can still be opened: if not, the tab holds the only copy.
 
 ## Threads
 

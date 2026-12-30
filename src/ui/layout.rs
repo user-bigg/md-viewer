@@ -30,12 +30,19 @@ type CaretBlock<'a> = DynBlock<dyn Fn(f64, NonNull<Location>, Bool, NonNull<Bool
 
 const PROBE_KERN: f64 = 64.0;
 const NARROWEST_SELECTION: f64 = 1.0;
+const LONGEST_LINE: usize = 1_000;
 const CLOSED_CARET: f64 = -100_000.0;
+
+#[derive(Default)]
+pub struct LayoutIvars {
+    closes_prefixes: Cell<bool>,
+    has_old_heights: Cell<bool>,
+}
 
 define_class!(
     #[unsafe(super(NSTextLayoutManager))]
     #[name = "MDVLayout"]
-    #[ivars = Cell<bool>]
+    #[ivars = LayoutIvars]
     pub struct Layout;
 
     impl Layout {
@@ -49,6 +56,7 @@ define_class!(
         ) {
             let start = range.and_then(|range| self.place(&range.location()));
             let end = range.and_then(|range| self.place(&range.endLocation()));
+            let has_text = range.is_some_and(|range| !range.isEmpty());
             let is_selection = kind == NSTextLayoutManagerSegmentType::Selection;
             let fitted = RcBlock::new(
                 |part: *mut NSTextRange, frame: CGRect, baseline: f64, container: NonNull<NSTextContainer>| {
@@ -59,7 +67,9 @@ define_class!(
                     }
                     if let Some(end) = end.as_ref().filter(|end| end.is_at(right, &frame)) {
                         right += end.shift;
-                    } else if let Some(end) = self.line_end(&frame).filter(|end| end.is_at(right, &frame)) {
+                    } else if has_text
+                        && let Some(end) = self.line_end(&frame).filter(|end| end.is_at(right, &frame))
+                    {
                         right += end.shift;
                     }
                     if is_selection
@@ -91,6 +101,22 @@ define_class!(
             };
         }
 
+        #[unsafe(method(ensureLayoutForBounds:))]
+        fn ensure_layout(&self, mut bounds: CGRect) {
+            if self.ivars().has_old_heights.take() {
+                let whole = self.documentRange();
+                self.invalidateLayoutForRange(&whole);
+                let end = whole.endLocation();
+                let last = self.locationFromLocation_withOffset(&end, -1).unwrap_or(end);
+                let range = NSTextRange::initWithLocation(NSTextRange::alloc(), &last);
+                self.ensureLayoutForRange(&range);
+                if let Some(last) = self.textLayoutFragmentForLocation(&last) {
+                    bounds.origin.y = bounds.origin.y.min(last.layoutFragmentFrame().origin.y);
+                }
+            }
+            let _: () = unsafe { msg_send![super(self), ensureLayoutForBounds: bounds] };
+        }
+
         #[unsafe(method_id(textRangeForSelectionGranularity:enclosingLocation:))]
         fn enclosing_range(
             &self,
@@ -116,7 +142,7 @@ define_class!(
             };
             let line = self.line_at(location);
             let line = line.map(|(line, frame, start)| (line.attributedString().string(), line, frame, start));
-            let line = line.filter(|(text, ..)| !has_right_to_left(text));
+            let line = line.filter(|(text, line, ..)| { line.characterRange().length < LONGEST_LINE && !has_right_to_left(text) });
             let position = |place: &Location, is_leading: bool| {
                 let (text, line, frame, start) = line.as_ref()?;
                 let index = usize::try_from(self.offsetFromLocation_toLocation(start, place)).ok()?;
@@ -205,7 +231,7 @@ impl Place {
 impl Layout {
     pub fn new() -> Retained<Self> {
         let this: Retained<Self> =
-            unsafe { msg_send![super(Self::alloc().set_ivars(Cell::new(false))), init] };
+            unsafe { msg_send![super(Self::alloc().set_ivars(LayoutIvars::default())), init] };
         let navigation = Navigation::alloc().set_ivars(());
         let source: &ProtocolObject<dyn NSTextSelectionDataSource> = ProtocolObject::from_ref(&**this);
         let navigation: Retained<Navigation> =
@@ -230,8 +256,12 @@ impl Layout {
         Some((line, frame, start))
     }
 
+    pub fn distrust_heights(&self) {
+        self.ivars().has_old_heights.set(true);
+    }
+
     pub fn close_prefixes(&self, is_closed: bool) -> bool {
-        let before = self.ivars().replace(is_closed);
+        let before = self.ivars().closes_prefixes.replace(is_closed);
         if before != is_closed {
             self.textSelectionNavigation().flushLayoutCache();
         }
@@ -239,7 +269,7 @@ impl Layout {
     }
 
     fn closed_prefix(&self, location: &Location) -> Option<(Retained<Location>, isize)> {
-        if !self.ivars().get() {
+        if !self.ivars().closes_prefixes.get() {
             return None;
         }
         let fragment = self.textLayoutFragmentForLocation(location)?;

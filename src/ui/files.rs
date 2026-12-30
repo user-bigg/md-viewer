@@ -535,7 +535,7 @@ impl Files {
     fn find_lost(&self) {
         for tab in self.all() {
             let is_kept = tab.is_new.get() || tab.draft.get().is_some() || tab.is_exhibit();
-            if tab.is_on_disk.get() && !is_kept && !tab.path.borrow().exists() {
+            if tab.is_on_disk.get() && !is_kept && files::open(&tab.path.borrow()).is_err() {
                 tab.is_on_disk.set(false);
                 tab.is_temporary.set(false);
             }
@@ -1286,7 +1286,7 @@ impl Files {
         let (seen, is_on_disk) = (tab.seen.get(), tab.is_on_disk.get());
         let text = match files::read(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && is_on_disk => {
+            Err(_) if is_on_disk => {
                 tab.is_on_disk.set(false);
                 tab.is_temporary.set(false);
                 self.show_state();
@@ -1442,7 +1442,7 @@ fn preview_text(path: &Path) -> Option<(String, bool)> {
 }
 
 fn disk_state(path: &Path) -> u64 {
-    fs::read(path).map_or(0, |bytes| fingerprint(&String::from_utf8_lossy(&bytes)))
+    files::read_bytes(path).map_or(0, |bytes| fingerprint(&String::from_utf8_lossy(&bytes)))
 }
 
 fn prepare_draft(path: &Path, keeps_copy: bool) -> io::Result<()> {

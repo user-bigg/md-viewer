@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -17,11 +18,12 @@ use objc2_image_io::{
 };
 
 use super::theme;
-use crate::core::volumes;
+use crate::core::{svg, volumes};
 
 const CACHE_BYTES: usize = 64 << 20;
 const VECTOR_FILE_BYTES: u64 = 5 << 20;
 const VECTOR_PAGE_BYTES: u64 = 100 << 20;
+const MOST_PIXELS: f64 = 268_435_456.0;
 const RETINA_SCALE: f64 = 2.0;
 const PIXEL_STEP: f64 = 512.0;
 
@@ -87,7 +89,8 @@ impl Images {
         let path = path.to_owned();
         let raster = raster_size(&path);
         let size = raster.or_else(|| vector_image(&path, limit).map(|image| image.size()))?;
-        (size.width > 0.0 && size.height > 0.0).then(|| Picture {
+        let is_small = raster.is_none() || size.width * size.height <= MOST_PIXELS;
+        (size.width > 0.0 && size.height > 0.0 && is_small).then(|| Picture {
             path,
             size,
             is_vector: raster.is_none(),
@@ -216,6 +219,11 @@ fn raster_size(path: &Path) -> Option<NSSize> {
 fn vector_image(path: &Path, limit: u64) -> Option<Retained<NSImage>> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     if !matches!(extension.as_str(), "svg" | "pdf") || path.metadata().ok()?.len() > limit {
+        return None;
+    }
+    let is_reasonable =
+        || fs::read(path).is_ok_and(|bytes| svg::is_reasonable(&String::from_utf8_lossy(&bytes)));
+    if extension == "svg" && !is_reasonable() {
         return None;
     }
     NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path.to_str()?))
