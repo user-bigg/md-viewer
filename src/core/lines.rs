@@ -233,7 +233,25 @@ fn open_blank_lines(source: &str, lines: &mut [Line]) {
         let is_typed = below.is_none() && !has_end;
         let line = &mut lines[index];
         line.is_open = line.kind == LineKind::Blank && (place % 2 == 1 || ends_quote || is_typed);
+        if line.kind == LineKind::Blank
+            && ends_quote
+            && let [line, next, ..] = &mut lines[index..]
+        {
+            next.gap = gap_after_text(line, &next.kind, next.marker.is_some(), next.first);
+        }
     }
+}
+
+pub fn nesting_of_text(line: &Line) -> &[Nesting] {
+    let indent = line.prefix_text.rsplit('>').next().unwrap_or_default();
+    let is_left = line.kind == LineKind::Blank && indent.len() < 2;
+    let mut nesting = &line.nesting[..];
+    while let [rest @ .., Nesting::Item] = nesting
+        && is_left
+    {
+        nesting = rest;
+    }
+    nesting
 }
 
 fn nesting(container: &Container) -> Nesting {
@@ -247,11 +265,17 @@ fn gap(previous: Option<&Line>, kind: &LineKind, starts_item: bool, first: bool)
     let Some(previous) = previous else {
         return Gap::None;
     };
-    let after_blank = previous.kind == LineKind::Blank;
     match kind {
-        LineKind::Heading(_) if first && after_blank => Gap::Section,
+        _ if previous.kind != LineKind::Blank => gap_after_text(previous, kind, starts_item, first),
+        LineKind::Heading(_) if first => Gap::Section,
+        _ => Gap::None,
+    }
+}
+
+fn gap_after_text(previous: &Line, kind: &LineKind, starts_item: bool, first: bool) -> Gap {
+    match kind {
         LineKind::Heading(_) if first => Gap::SectionAfterText,
-        _ if after_blank || *kind == LineKind::Blank => Gap::None,
+        LineKind::Blank => Gap::None,
         LineKind::Underline => Gap::None,
         _ if matches!(previous.kind, LineKind::Heading(_) | LineKind::Underline)
             && !matches!(kind, LineKind::Heading(_)) =>
@@ -260,7 +284,7 @@ fn gap(previous: Option<&Line>, kind: &LineKind, starts_item: bool, first: bool)
         }
         LineKind::Code | LineKind::Fence if first => Gap::Block,
         _ if matches!(previous.kind, LineKind::Code | LineKind::Fence) && previous.last => Gap::Block,
-        _ if starts_item && previous.nesting.contains(&Nesting::Item) => Gap::Item,
+        _ if starts_item && nesting_of_text(previous).contains(&Nesting::Item) => Gap::Item,
         _ if starts_item => Gap::Block,
         _ => Gap::None,
     }

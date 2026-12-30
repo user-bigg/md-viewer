@@ -246,6 +246,12 @@ fn check_first_letter(window: &NSWindow, editor: &Editor) {
         ("> ```\n> abc\n> ```".to_owned(), vec![enter]),
         (table.to_owned(), vec![enter]),
     ];
+    for block in ["> abc", "> > abc", "- > abc", "- >> abc"] {
+        for tail in ["\n- after", "\n# after"] {
+            let source = format!("{block}{tail}");
+            cases.extend([enter, shift].map(|key| (source.clone(), vec![key])));
+        }
+    }
     for block in blocks {
         for tail in tails {
             let source = format!("{block}{tail}");

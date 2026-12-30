@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use super::{
     highlight::{Token, Tokens},
-    lines::{Gap, Line, LineKind, MarkerKind, Nesting},
+    lines::{self, Gap, Line, LineKind, MarkerKind, Nesting},
     links,
     markdown::{Block, Span, SpanKind},
     table::{Alignment, RowKind},
@@ -301,15 +301,10 @@ fn look(line: &Line, caret: Option<usize>, can_show_image: &dyn Fn(&str) -> bool
 }
 
 fn shown_nesting(line: &Line) -> Vec<Nesting> {
-    let mut nesting = line.nesting.clone();
-    let indent = line.prefix_text.rsplit('>').next().unwrap_or_default();
-    let is_left = nesting.contains(&Nesting::Quote) && indent.len() < 2;
-    if line.kind == LineKind::Blank && line.marker.is_none() && is_left {
-        while nesting.last() == Some(&Nesting::Item) {
-            nesting.pop();
-        }
+    match line.nesting.contains(&Nesting::Quote) {
+        true => lines::nesting_of_text(line).to_vec(),
+        false => line.nesting.clone(),
     }
-    nesting
 }
 
 fn token_at(tokens: &Tokens, offset: usize) -> Option<Token> {
