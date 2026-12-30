@@ -18,6 +18,7 @@ use md_viewer::ui::{
     files::{Ask, Files, SettingsPage, Unsaved},
     menu,
     settings::Preferences,
+    tabs::Side,
 };
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
@@ -280,6 +281,7 @@ fn main() {
         marks_in_other_scripts(&Desk::new(mtm, "marks_in_other_scripts"))
     });
     cases.run("clicking_versions", || clicking_versions(mtm));
+    cases.run("many_tabs", || many_tabs(mtm));
     cases.finish("files");
 }
 
@@ -1793,6 +1795,57 @@ fn clicking_versions(mtm: MainThreadMarker) {
     assert_eq!(title().as_deref(), Some("commit 3"));
     click(last + 8.0, strokes);
     assert_eq!(title().as_deref(), Some("commit 5"));
+}
+
+fn many_tabs(mtm: MainThreadMarker) {
+    let desk = shown_desk(mtm, "crowd");
+    for index in 0..20 {
+        desk.files
+            .open(&desk.file(&format!("document {index}.md"), "text"));
+    }
+    let bar = desk.files.bar();
+    let is_shown = |index: usize| !bar.shown()[index].isHidden();
+    assert!(bar.has_more(Side::Left) && !bar.has_more(Side::Right));
+    wait("the last tab", || is_shown(19) && !is_shown(0));
+    let none = NSEventModifierFlags::empty();
+    let click = |x: f64| {
+        let place = bar.convertPoint_toView(NSPoint::new(x, 16.0), None);
+        send(&desk, NSEventType::LeftMouseDown, place, none, 1);
+        send(&desk, NSEventType::LeftMouseUp, place, none, 1);
+    };
+    let width = bar.bounds().size.width;
+    let left = (0..200).map(f64::from).find(|x| {
+        let place = bar.convertPoint_toView(NSPoint::new(*x, 16.0), None);
+        bar.arrow_at(bar.convertPoint_fromView(place, None)) == Some(Side::Left)
+    });
+    let left = left.expect("an arrow leads to the hidden tabs") + 5.0;
+    let current = desk.tabs();
+    click(left);
+    assert!(bar.has_more(Side::Left) && bar.has_more(Side::Right));
+    for _ in 0..10 {
+        if bar.has_more(Side::Left) {
+            click(left);
+        }
+    }
+    assert_eq!(desk.tabs(), current, "looking around opens nothing");
+    wait("the first tab", || is_shown(0) && !is_shown(19));
+    bar.arrange(false);
+    assert!(is_shown(0), "the row stays where it was scrolled");
+    click(width - 20.0);
+    assert!(bar.has_more(Side::Left), "the other arrow leads back");
+    bar.turn_page(Side::Left);
+    bar.arrange(false);
+    let first = bar.shown()[0].clone();
+    let place = first.convertPoint_toView(NSPoint::new(20.0, 16.0), None);
+    send(&desk, NSEventType::LeftMouseDown, place, none, 1);
+    send(&desk, NSEventType::LeftMouseUp, place, none, 1);
+    assert!(first.is_current());
+    desk.files.open(&desk.folder.join("document 19.md"));
+    wait("the chosen tab", || is_shown(19));
+    while desk.files.tab_count() > 2 {
+        desk.files.close_tab(0);
+    }
+    assert!(!bar.has_more(Side::Left) && !bar.has_more(Side::Right));
 }
 
 fn separate_windows(mtm: MainThreadMarker) {

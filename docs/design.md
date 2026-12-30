@@ -70,7 +70,7 @@ Point at the top of a page and hold `⌘`, and a ruler hangs from the edge of th
 - Under the pointer a tab gets a fainter plate that glides from tab to tab. This and dragging are the only motion that follows the hand: they can be caught halfway, and are off when the system asks for less motion.
 - Closing a tab returns to the one used before it, not to its neighbor. `⇧⌘T` brings a closed tab back to its old place.
 - `⌘[` and `⌘]` walk through the visited files, because links lead from one document to another. A file comes back at the line where it was left. A link to a heading is a step too: `⌘[` returns to the line with the link, and pages beside stay open.
-- Tabs shrink when they do not fit, down to a readable width; then only those around the current one show.
+- Tabs shrink when they do not fit, down to a width that keeps their names apart. Then the row scrolls, with two fingers or the wheel. An arrow stands at each edge that hides more tabs, and only there; it turns the row by most of its width. The tabs fade under the edge, so a cut name reads as a row that goes on. Looking around opens nothing; the row returns to the current tab when another one is chosen.
 
 ## History
 

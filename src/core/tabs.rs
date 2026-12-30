@@ -119,9 +119,37 @@ fn folders(path: &Path) -> Vec<String> {
 pub struct Fit {
     pub widths: Vec<f64>,
     pub offset: f64,
+    pub hidden: f64,
 }
 
-pub fn fit(natural: &[f64], room: f64, least: f64, current: Option<usize>, before: f64) -> Fit {
+impl Fit {
+    pub fn page(&self, room: f64, is_forward: bool) -> f64 {
+        let step = room * PAGE_SHARE;
+        let mut starts = vec![0.0];
+        starts.extend(self.widths.iter().scan(0.0, |end, width| {
+            *end += width;
+            Some(*end)
+        }));
+        let start = match is_forward {
+            true => {
+                let mut ahead = starts.iter().filter(|start| **start > self.offset + 1.0);
+                let next = ahead.next().copied().unwrap_or(self.hidden);
+                let far = ahead.rfind(|start| **start <= self.offset + step);
+                far.copied().unwrap_or(next)
+            }
+            false => {
+                let mut behind = starts.iter().filter(|start| **start < self.offset - 1.0);
+                let far = behind.clone().find(|start| **start >= self.offset - step);
+                far.or(behind.next_back()).copied().unwrap_or(0.0)
+            }
+        };
+        start.clamp(0.0, self.hidden)
+    }
+}
+
+const PAGE_SHARE: f64 = 0.75;
+
+pub fn fit(natural: &[f64], room: f64, least: f64, edge: f64, current: Option<usize>, before: f64) -> Fit {
     let mut left = room;
     let mut sorted = natural.to_vec();
     sorted.sort_by(f64::total_cmp);
@@ -139,10 +167,14 @@ pub fn fit(natural: &[f64], room: f64, least: f64, current: Option<usize>, befor
     let offset = current.map_or(before, |current| {
         let start: f64 = widths.iter().take(current).sum();
         let end = start + widths.get(current).unwrap_or(&0.0);
-        before.max(end - room).min(start)
+        before.max(end + edge - room).min(start - edge)
     });
-    let offset = offset.min(total - room).max(0.0);
-    Fit { widths, offset }
+    let hidden = (total - room).max(0.0);
+    Fit {
+        widths,
+        offset: offset.clamp(0.0, hidden),
+        hidden,
+    }
 }
 
 pub fn shown_beside(count: usize, current: usize, fits: usize, first: usize) -> Range<usize> {
@@ -296,24 +328,50 @@ mod tests {
     #[test]
     fn shortens_only_long_tabs() {
         assert_eq!(
-            fit(&[50.0, 80.0], 200.0, 40.0, Some(0), 30.0).widths,
+            fit(&[50.0, 80.0], 200.0, 40.0, 0.0, Some(0), 30.0).widths,
             [50.0, 80.0]
         );
-        let tight = fit(&[50.0, 300.0, 200.0], 250.0, 40.0, Some(0), 0.0);
+        let tight = fit(&[50.0, 300.0, 200.0], 250.0, 40.0, 0.0, Some(0), 0.0);
         assert_eq!(tight.widths, [50.0, 100.0, 100.0]);
         assert_eq!(tight.offset, 0.0);
-        assert_eq!(fit(&[], 100.0, 40.0, None, 0.0).widths, [0.0; 0]);
+        assert_eq!(fit(&[], 100.0, 40.0, 0.0, None, 0.0).widths, [0.0; 0]);
     }
 
     #[test]
     fn keeps_the_current_tab_in_view() {
         let crowd = [100.0; 10];
-        let at = |current, before| fit(&crowd, 200.0, 50.0, Some(current), before).offset;
+        let at = |current, before| fit(&crowd, 200.0, 50.0, 0.0, Some(current), before).offset;
         assert_eq!(at(0, 90.0), 0.0);
         assert_eq!(at(5, 0.0), 100.0);
         assert_eq!(at(9, 0.0), 300.0);
         assert_eq!(at(9, 900.0), 300.0);
         assert_eq!(at(3, 100.0), 100.0, "a visible tab does not move the row");
+    }
+
+    #[test]
+    fn walks_through_a_crowded_row() {
+        let crowd = [100.0; 10];
+        let at = |current, before| fit(&crowd, 400.0, 100.0, 30.0, current, before);
+        assert_eq!(
+            at(Some(5), 0.0).offset,
+            230.0,
+            "an arrow does not cover the current tab"
+        );
+        assert_eq!(at(Some(0), 500.0).offset, 0.0);
+        assert_eq!(at(Some(9), 0.0).offset, 600.0);
+        assert_eq!(at(None, 250.0).offset, 250.0, "a scrolled row stays");
+        assert_eq!(at(None, 9_000.0).offset, 600.0);
+        assert_eq!(at(None, -50.0).offset, 0.0);
+        let mut row = at(None, 0.0);
+        let mut stops = Vec::new();
+        while row.offset < row.hidden {
+            row.offset = row.page(400.0, true);
+            stops.push(row.offset);
+        }
+        assert_eq!(stops, [300.0, 600.0]);
+        assert_eq!(row.page(400.0, false), 300.0);
+        let wide = fit(&[500.0, 500.0], 100.0, 500.0, 0.0, None, 0.0);
+        assert!(wide.page(100.0, true) > 0.0, "a page always moves");
     }
 
     #[test]

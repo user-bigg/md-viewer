@@ -12,7 +12,8 @@ use objc2_app_kit::{
     NSForegroundColorAttributeName, NSGradient, NSLineBreakMode, NSLineCapStyle, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSWindowButton, NSWindowDidBecomeMainNotification, NSWindowDidEnterFullScreenNotification,
-    NSWindowDidExitFullScreenNotification, NSWindowDidResignMainNotification, NSWindowStyleMask, NSWorkspace,
+    NSWindowDidExitFullScreenNotification, NSWindowDidResignMainNotification, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSProcessInfo, NSRect,
@@ -22,7 +23,7 @@ use objc2_foundation::{
 use super::{colors, theme};
 use crate::core::{
     specials,
-    tabs::{self, Label},
+    tabs::{self, Fit, Label},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +70,12 @@ struct Grab {
     offset: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
 #[derive(Default)]
 pub struct BarIvars {
     tabs: RefCell<Vec<Retained<TabView>>>,
@@ -79,6 +86,9 @@ pub struct BarIvars {
     link: RefCell<Option<Retained<AnyObject>>>,
     ticked: Cell<f64>,
     push: Cell<Push>,
+    fit: RefCell<Option<Fit>>,
+    is_scrolled: Cell<bool>,
+    covers: OnceCell<Retained<Covers>>,
     on_event: OnceCell<Handler>,
 }
 
@@ -100,8 +110,38 @@ define_class!(
             false
         }
 
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            let place = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
+            let (start, end) = self.ivars().room.get();
+            let is_on_tabs = (start..end).contains(&place.x) && self.arrow_at(place).is_none();
+            let view: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            match is_on_tabs {
+                true => view,
+                false => view.map(|_| objc2::Message::retain(self).into_super()),
+            }
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            let (x, y) = (event.scrollingDeltaX(), event.scrollingDeltaY());
+            let moved = if x.abs() > y.abs() { x } else { y };
+            let scale = match event.hasPreciseScrollingDeltas() {
+                true => 1.0,
+                false => theme::TAB_WHEEL_STEP,
+            };
+            if moved != 0.0 && self.ivars().grab.get().is_none() {
+                self.scroll_to(self.ivars().offset.get() - moved * scale, false);
+            }
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            let place = self.convertPoint_fromView(event.locationInWindow(), None);
+            if let Some(side) = self.arrow_at(place) {
+                self.turn_page(side);
+                return;
+            }
             let Some(window) = self.window() else {
                 return;
             };
@@ -149,6 +189,7 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
+            self.find_mouse();
             self.hover(None);
         }
 
@@ -183,6 +224,9 @@ impl TabBar {
             )
         };
         bar.addTrackingArea(&area);
+        let covers = Covers::new(&bar);
+        bar.addSubview(&covers);
+        let _ = bar.ivars().covers.set(covers);
         let center = NSNotificationCenter::defaultCenter();
         for name in unsafe {
             [
@@ -209,6 +253,7 @@ impl TabBar {
 
     pub fn show(&self, looks: Vec<TabLook>) {
         let mut before = self.ivars().tabs.take();
+        let current = Self::current_place(&before);
         let mut is_changed = before.len() != looks.len();
         let is_alone = looks.len() == 1;
         let mut tabs = Vec::with_capacity(looks.len());
@@ -226,6 +271,10 @@ impl TabBar {
         for tab in before {
             tab.removeFromSuperview();
         }
+        self.raise_covers();
+        if Self::current_place(&tabs) != current {
+            self.ivars().is_scrolled.set(false);
+        }
         if let Some(grab) = self.ivars().grab.get() {
             let dragged = tabs.iter().position(|tab| tab.ivars().is_dragged.get());
             let grab = dragged.map(|index| Grab { index, ..grab });
@@ -237,6 +286,55 @@ impl TabBar {
         }
     }
 
+    fn current_place(tabs: &[Retained<TabView>]) -> Option<(String, usize)> {
+        let current = tabs.iter().find(|tab| tab.is_current())?;
+        let look = current.ivars().look.borrow();
+        Some((look.as_ref()?.path.clone(), current.ivars().index.get()))
+    }
+
+    fn raise_covers(&self) {
+        if let Some(covers) = self.ivars().covers.get() {
+            self.addSubview_positioned_relativeTo(covers, NSWindowOrderingMode::Above, None);
+        }
+    }
+
+    pub fn has_more(&self, side: Side) -> bool {
+        let fit = self.ivars().fit.borrow();
+        fit.as_ref().is_some_and(|fit| match side {
+            Side::Left => fit.offset > 0.5,
+            Side::Right => fit.offset < fit.hidden - 0.5,
+        })
+    }
+
+    pub fn arrow_at(&self, place: NSPoint) -> Option<Side> {
+        let (start, end) = self.ivars().room.get();
+        let is_inside = (0.0..self.bounds().size.height).contains(&place.y);
+        let side = if (start..start + theme::TAB_ARROW).contains(&place.x) {
+            Side::Left
+        } else if (end - theme::TAB_ARROW..end).contains(&place.x) {
+            Side::Right
+        } else {
+            return None;
+        };
+        (is_inside && self.has_more(side)).then_some(side)
+    }
+
+    pub fn turn_page(&self, side: Side) {
+        let (start, end) = self.ivars().room.get();
+        let fit = self.ivars().fit.borrow();
+        let wanted = fit.as_ref().map(|fit| fit.page(end - start, side == Side::Right));
+        drop(fit);
+        if let Some(wanted) = wanted {
+            self.scroll_to(wanted, true);
+        }
+    }
+
+    fn scroll_to(&self, offset: f64, is_smooth: bool) {
+        self.ivars().is_scrolled.set(true);
+        self.ivars().offset.set(offset);
+        self.arrange(is_smooth);
+    }
+
     pub fn arrange(&self, is_smooth: bool) {
         let tabs = self.shown();
         let (start, middle) = self.free_place();
@@ -244,19 +342,22 @@ impl TabBar {
         self.ivars().room.set((start, start + room));
         let natural: Vec<f64> = tabs.iter().map(|tab| tab.natural_width()).collect();
         let current = tabs.iter().position(|tab| tab.is_current());
+        let current = current.filter(|_| !self.ivars().is_scrolled.get());
         let fit = tabs::fit(
             &natural,
             room,
             theme::TAB_NARROWEST,
+            theme::TAB_ARROW,
             current,
             self.ivars().offset.get(),
         );
         self.ivars().offset.set(fit.offset);
         let mut x = start - fit.offset;
-        for (tab, width) in tabs.iter().zip(fit.widths) {
+        for (tab, &width) in tabs.iter().zip(&fit.widths) {
             let ivars = tab.ivars();
-            let is_inside = x > start - 1.0 && x + width < start + room + 1.0;
-            tab.setHidden(!is_inside && !tab.is_current());
+            let is_inside = |x: f64| x + width > start && x < start + room;
+            let is_passing = is_smooth && ivars.is_placed.get() && is_inside(tab.frame().origin.x);
+            tab.setHidden(!is_inside(x) && !is_passing && !ivars.is_dragged.get());
             ivars.middle.set(middle);
             ivars.goal.set(x);
             let size = NSSize::new(width, theme::TAB_BAR);
@@ -269,6 +370,11 @@ impl TabBar {
             }
             tab.setNeedsDisplay(true);
             x += width;
+        }
+        *self.ivars().fit.borrow_mut() = Some(fit);
+        if let Some(covers) = self.ivars().covers.get() {
+            covers.setFrame(self.bounds());
+            covers.setNeedsDisplay(true);
         }
         self.find_mouse();
         self.start();
@@ -305,6 +411,7 @@ impl TabBar {
 
     fn glide(&self, time: f64) -> bool {
         let toward = |from: f64, to: f64| tabs::glide(from, to, time, theme::GLIDE_TIME);
+        let (start, end) = self.ivars().room.get();
         let mut is_moving = false;
         for tab in self.shown() {
             let (x, goal) = (tab.frame().origin.x, tab.ivars().goal.get());
@@ -312,6 +419,9 @@ impl TabBar {
                 let next = toward(x, goal);
                 tab.setFrameOrigin(NSPoint::new(next, 0.0));
                 is_moving |= next != goal;
+            }
+            if tab.frame().origin.x == goal && !tab.ivars().is_dragged.get() {
+                tab.setHidden(goal + tab.frame().size.width <= start || goal >= end);
             }
         }
         let mut pill = self.ivars().pill.get();
@@ -331,7 +441,16 @@ impl TabBar {
             return;
         };
         let place = self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
-        let is_inside = (0.0..self.bounds().size.height).contains(&place.y);
+        let (start, end) = self.ivars().room.get();
+        let arrow = self.arrow_at(place);
+        if let Some(covers) = self.ivars().covers.get()
+            && covers.ivars().under.replace(arrow) != arrow
+        {
+            covers.setNeedsDisplay(true);
+        }
+        let is_inside = (0.0..self.bounds().size.height).contains(&place.y)
+            && (start..end).contains(&place.x)
+            && arrow.is_none();
         let tabs = self.shown();
         let under = tabs.iter().find(|tab| {
             let from_left = place.x - tab.ivars().goal.get();
@@ -344,7 +463,9 @@ impl TabBar {
         let is_dragging = self.ivars().grab.get().is_some();
         let is_on_tab = under.is_some_and(|(tab, _)| !tab.ivars().is_alone.get());
         if let Some(window) = self.window() {
-            window.setMovable(!is_on_tab && !is_dragging);
+            let covers = self.ivars().covers.get();
+            let is_on_arrow = covers.is_some_and(|covers| covers.ivars().under.get().is_some());
+            window.setMovable(!is_on_tab && !is_on_arrow && !is_dragging);
         }
         let is_active = NSApplication::sharedApplication(self.mtm()).isActive();
         let under = under.filter(|_| is_active);
@@ -406,6 +527,7 @@ impl TabBar {
             }));
             tab.ivars().is_dragged.set(true);
             self.addSubview(tab);
+            self.raise_covers();
             self.hover(None);
         }
         let Some(grab) = self.ivars().grab.get() else {
@@ -475,6 +597,107 @@ impl TabBar {
         if let Some(call) = self.ivars().on_event.get() {
             call(event);
         }
+    }
+}
+
+pub struct CoverIvars {
+    bar: Weak<TabBar>,
+    under: Cell<Option<Side>>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MDVTabCovers"]
+    #[ivars = CoverIvars]
+    pub struct Covers;
+
+    impl Covers {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> Option<Retained<NSView>> {
+            None
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _area: NSRect) {
+            if let Some(bar) = self.ivars().bar.load() {
+                for side in [Side::Left, Side::Right] {
+                    if bar.has_more(side) {
+                        self.draw_side(&bar, side);
+                    }
+                }
+            }
+        }
+    }
+);
+
+impl Covers {
+    fn new(bar: &TabBar) -> Retained<Self> {
+        let this = Self::alloc(bar.mtm()).set_ivars(CoverIvars {
+            bar: Weak::from(bar),
+            under: Cell::new(None),
+        });
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn draw_side(&self, bar: &TabBar, side: Side) {
+        let (start, end) = bar.ivars().room.get();
+        let size = self.bounds().size;
+        let page = NSColor::textBackgroundColor();
+        let area = |from: f64, to: f64| {
+            NSRect::new(
+                NSPoint::new(from, 0.0),
+                NSSize::new((to - from).max(0.0), size.height),
+            )
+        };
+        let arrow = theme::TAB_ARROW;
+        let (solid, fade, middle) = match side {
+            Side::Left => (
+                area(0.0, start + arrow * 0.6),
+                area(start + arrow * 0.6, start + arrow * 1.6),
+                start + arrow * 0.3,
+            ),
+            Side::Right => (
+                area(end - arrow * 0.6, size.width),
+                area(end - arrow * 1.6, end - arrow * 0.6),
+                end - arrow * 0.3,
+            ),
+        };
+        page.setFill();
+        NSBezierPath::fillRect(solid);
+        let clear = page.colorWithAlphaComponent(0.0);
+        let (from, to) = if side == Side::Left {
+            (&page, &clear)
+        } else {
+            (&clear, &page)
+        };
+        if let Some(fade_out) = NSGradient::initWithStartingColor_endingColor(NSGradient::alloc(), from, to) {
+            fade_out.drawInRect_angle(fade, 0.0);
+        }
+        let ink = match self.ivars().under.get() == Some(side) {
+            true => NSColor::labelColor(),
+            false => NSColor::secondaryLabelColor(),
+        };
+        let half = theme::TAB_ARROW_SIZE;
+        let tip = if side == Side::Left {
+            -half / 2.0
+        } else {
+            half / 2.0
+        };
+        let y = bar.free_place().1;
+        let path = NSBezierPath::bezierPath();
+        path.setLineWidth(1.5);
+        path.setLineCapStyle(NSLineCapStyle::Round);
+        path.moveToPoint(NSPoint::new(middle - tip, y - half));
+        path.lineToPoint(NSPoint::new(middle + tip, y));
+        path.lineToPoint(NSPoint::new(middle - tip, y + half));
+        ink.setStroke();
+        path.stroke();
     }
 }
 
