@@ -44,6 +44,44 @@ pub fn text_for_cell(lines: &[Line], range: &Range<usize>, text: &str) -> Option
     Some(text)
 }
 
+fn slashes_before(units: &[u16], place: usize) -> usize {
+    let slashes = units[..place].iter().rev();
+    slashes.take_while(|unit| **unit == u16::from(b'\\')).count()
+}
+
+fn meets_pipe(units: &[u16], place: usize) -> bool {
+    let next = units[place..].iter().find(|unit| **unit != u16::from(b'\\'));
+    next == Some(&u16::from(b'|'))
+}
+
+fn is_in_escape(units: &[u16], place: usize) -> bool {
+    slashes_before(units, place) % 2 == 1 && meets_pipe(units, place)
+}
+
+pub fn keep_pipes(lines: &[Line], range: &Range<usize>, text: &str) -> Option<Edit> {
+    let line = &lines[table::row_at(lines, range.start)?];
+    let row = line.row.as_ref()?;
+    let is_inside = |cell: &&Cell| cell.raw.start <= range.start && range.end <= cell.raw.end;
+    row.cells.iter().find(is_inside)?;
+    let base = line.range.start;
+    let mut start = range.start - base;
+    let mut end = range.end - base;
+    if is_in_escape(&row.text, end) {
+        end = if range.is_empty() { end - 1 } else { end + 1 };
+    }
+    start -= usize::from(is_in_escape(&row.text, start));
+    let mut before = row.text[..start].to_vec();
+    before.extend(text.encode_utf16());
+    let caret = base + before.len();
+    let joins = slashes_before(&before, before.len()) % 2 == 1 && meets_pipe(&row.text, end);
+    let is_kept = !joins && (start + base..end + base) == *range;
+    (!is_kept).then(|| Edit {
+        range: start + base..end + base,
+        text: format!("{text}{}", if joins { " " } else { "" }),
+        caret,
+    })
+}
+
 pub fn selected_rows(lines: &[Line], selection: &Range<usize>, keeps_rows: bool) -> Option<Range<usize>> {
     let first = table::row_at(lines, selection.start)?;
     let last = table::row_at(lines, selection.end)?;
@@ -183,17 +221,14 @@ impl TableKeys<'_> {
             Key::Backspace => self.backspace(caret),
             Key::Delete => self.delete(caret),
             Key::Pipe => self.pipe(caret),
-            Key::Backslash => {
-                let edit = self.insert_text(caret, "\\".to_owned());
-                (edit.text.len() > 1).then_some(edit)
-            }
+            Key::Backslash => keep_pipes(self.lines, &(caret..caret), "\\"),
             Key::ClearBefore => {
                 let start = self.cell(caret).content.start.min(caret);
-                Some(Edit::new(start..caret, String::new()))
+                Some(self.replace(start..caret, String::new()))
             }
             Key::ClearAfter => {
                 let end = self.cell(caret).content.end.max(caret);
-                Some(Edit::new(caret..end, String::new()))
+                Some(self.replace(caret..end, String::new()))
             }
         }
     }
@@ -223,20 +258,8 @@ impl TableKeys<'_> {
         &self.row(self.index).cells[self.cell_at(caret)]
     }
 
-    fn insert_text(&self, caret: usize, mut text: String) -> Edit {
-        let before = self.text[..caret].iter().rev();
-        let mut slashes = text.chars().rev().take_while(|ch| *ch == '\\').count();
-        if slashes == text.chars().count() {
-            slashes += before.take_while(|unit| **unit == u16::from(b'\\')).count();
-        }
-        let escapes_pipe = slashes % 2 == 1 && self.text.get(caret) == Some(&u16::from(b'|'));
-        let length = utf16_len(&text);
-        if escapes_pipe {
-            text.push(' ');
-        }
-        let mut edit = Edit::new(caret..caret, text);
-        edit.caret = caret + length;
-        edit
+    fn replace(&self, range: Range<usize>, text: String) -> Edit {
+        keep_pipes(self.lines, &range, &text).unwrap_or_else(|| Edit::new(range, text))
     }
 
     pub fn paste(&self, caret: usize, pasted: &str) -> Edit {
@@ -254,7 +277,7 @@ impl TableKeys<'_> {
             } else {
                 text
             };
-            return self.insert_text(caret, text);
+            return self.replace(caret..caret, text);
         }
         let table = self.table();
         let above = if self.row(self.index).kind == RowKind::Body {
@@ -350,7 +373,9 @@ impl TableKeys<'_> {
         let column = self.cell_at(caret);
         let cell = &row.cells[column];
         if caret > cell.content.start {
-            return None;
+            let is_pair = (0xDC00..0xE000).contains(&self.text[caret - 1]);
+            let letter = caret - 1 - usize::from(is_pair)..caret;
+            return keep_pipes(self.lines, &letter, "");
         }
         let table = self.table();
         if row.kind == RowKind::Body && self.is_empty_row(self.index) {
@@ -397,11 +422,18 @@ impl TableKeys<'_> {
 
     fn delete(&self, caret: usize) -> Option<Edit> {
         let cell = &self.row(self.index).cells[self.cell_at(caret)];
-        (caret >= cell.content.end).then(|| Edit::caret(caret))
+        if caret >= cell.content.end {
+            return Some(Edit::caret(caret));
+        }
+        let is_pair = (0xD800..0xDC00).contains(&self.text[caret]);
+        keep_pipes(self.lines, &(caret..caret + 1 + usize::from(is_pair)), "")
     }
 
     fn pipe(&self, caret: usize) -> Option<Edit> {
-        if caret > 0 && self.text[caret - 1] == u16::from(b'\\') {
+        if is_in_escape(self.text, caret) {
+            return keep_pipes(self.lines, &(caret..caret), "\\|");
+        }
+        if slashes_before(self.text, caret) % 2 == 1 {
             return None;
         }
         let column = self.cell_at(caret);
@@ -452,4 +484,78 @@ impl TableKeys<'_> {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{keys, markdown::parse};
+
+    #[test]
+    fn no_edit_in_a_cell_moves_a_pipe() {
+        let cells = [r"a \| b", r"\|", r"x\\", r"\x", r"c\\\|", r"\\👋", r"a\\b"];
+        let shape = |text: &[u16]| -> Vec<usize> {
+            let blocks = parse(&String::from_utf16(text).unwrap());
+            let rows = blocks.iter().flat_map(|block| &block.lines);
+            rows.filter_map(|line| line.row.as_ref())
+                .map(|row| row.cells.len())
+                .collect()
+        };
+        for (first, second) in cells.iter().flat_map(|a| cells.iter().map(move |b| (a, b))) {
+            let source = format!("|h|{first}|\n|---|---|\n|{second}|{first}|\n");
+            let units: Vec<u16> = source.encode_utf16().collect();
+            let block = &parse(&source)[0];
+            assert_eq!(shape(&units), [2, 2, 2]);
+            let check = |edit: Edit, what: &str| {
+                let mut after = units.clone();
+                after.splice(edit.range, edit.text.encode_utf16());
+                let after_text = String::from_utf16(&after).unwrap();
+                assert_eq!(
+                    shape(&after),
+                    [2, 2, 2],
+                    "{what} in {source:?} gives {after_text:?}"
+                );
+                assert!(edit.caret <= after.len());
+            };
+            let is_whole = |place: usize| {
+                units
+                    .get(place)
+                    .is_none_or(|unit| !(0xDC00..0xE000).contains(unit))
+            };
+            let row = block.lines[2].row.as_ref().unwrap();
+            for cell in &row.cells {
+                let places: Vec<usize> = (cell.raw.start..=cell.raw.end)
+                    .filter(|place| is_whole(*place))
+                    .collect();
+                for (index, &start) in places.iter().enumerate() {
+                    for &end in &places[index..] {
+                        for text in ["", "y", "\\", "\\\\", "👋"] {
+                            let range = start..end;
+                            let edit = keep_pipes(&block.lines, &range, text);
+                            let edit = edit.unwrap_or_else(|| Edit::new(range, text.to_owned()));
+                            check(edit, &format!("{text:?} at {start}..{end}"));
+                        }
+                    }
+                    for key in [
+                        Key::Backspace,
+                        Key::Delete,
+                        Key::Backslash,
+                        Key::ClearBefore,
+                        Key::ClearAfter,
+                    ] {
+                        let usual = match key {
+                            Key::Backspace if index > 0 => Edit::new(places[index - 1]..start, String::new()),
+                            Key::Delete if index + 1 < places.len() => {
+                                Edit::new(start..places[index + 1], String::new())
+                            }
+                            Key::Backslash => Edit::new(start..start, "\\".to_owned()),
+                            _ => Edit::caret(start),
+                        };
+                        let edit = keys::edit(block, &units, start, key, "\n");
+                        check(edit.unwrap_or(usual), &format!("{key:?} at {start}"));
+                    }
+                }
+            }
+        }
+    }
 }

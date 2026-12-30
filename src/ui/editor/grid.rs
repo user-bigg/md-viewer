@@ -54,6 +54,40 @@ impl Editor {
         })
     }
 
+    fn cell_edit(&self, range: NSRange, text: &str) -> Option<Edit> {
+        self.restyle_changes();
+        let edit = self.with_block(range.location, |block, start| {
+            let mut edit = table_keys::keep_pipes(&block.lines, &(start..start + range.length), text)?;
+            edit.range = block.start + edit.range.start..block.start + edit.range.end;
+            edit.caret += block.start;
+            Some(edit)
+        });
+        edit.filter(|_| self.isEditable())
+    }
+
+    pub(super) fn keep_pipes(&self, range: NSRange, text: &str) -> bool {
+        let edit = self.cell_edit(range, text);
+        edit.map(|edit| self.apply_edit(edit)).is_some()
+    }
+
+    pub(super) fn cuts_escape(&self) -> bool {
+        let selection = self.selectedRange();
+        selection.length > 0 && self.cell_edit(selection, "").is_some()
+    }
+
+    pub(super) fn cut_from_cell(&self) -> bool {
+        self.cuts_escape() && self.keep_pipes(self.selectedRange(), "")
+    }
+
+    pub(super) fn leave_escape(&self) {
+        let selection = self.selectedRange();
+        if selection.length > 0 {
+            self.cut_from_cell();
+        } else if let Some(edit) = self.cell_edit(selection, "") {
+            self.setSelectedRange(NSRange::new(edit.caret, 0));
+        }
+    }
+
     pub(super) fn selects_cells(&self, keeps_rows: bool) -> bool {
         self.restyle_changes();
         let selection = self.selectedRange();

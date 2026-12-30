@@ -46,6 +46,7 @@ fn main() {
     cases.run("tables", || check_tables(&window, &editor));
     cases.run("writing_tools", || check_writing_tools(&window, &editor));
     cases.run("shrinking_text", || check_shrinking_text(&window, &editor));
+    cases.run("escaped_pipes", || check_escaped_pipes(&window, &editor));
     cases.run("copy_while_composing", || {
         check_copy_while_composing(&window, &editor)
     });
@@ -1147,6 +1148,54 @@ fn check_shrinking_text(window: &NSWindow, editor: &Editor) {
         draw(window);
         assert_eq!(editor.string().length(), line.len() * 300);
     }
+}
+
+fn check_escaped_pipes(window: &NSWindow, editor: &Editor) {
+    let source = "| a \\| b | c |\n|---|---|\n| x | y |\n";
+    let inside = source.find("\\|").unwrap() + 1;
+    let run = |range: NSRange, act: &dyn Fn()| {
+        edit(window, editor, source);
+        editor.setSelectedRange(range);
+        act();
+        let after = editor.source();
+        editor.undoManager().unwrap().undo();
+        assert_eq!(editor.source(), source);
+        after
+    };
+    let at = |place: usize| NSRange::new(place, 0);
+    let slash = NSRange::new(inside - 1, 1);
+    let removed = source.replace("\\|", "");
+    assert_eq!(
+        run(at(inside), &|| insert(editor, "z")),
+        source.replace("\\|", "z\\|")
+    );
+    assert_eq!(
+        run(at(inside), &|| unsafe { editor.deleteBackward(None) }),
+        removed
+    );
+    assert_eq!(
+        run(at(inside + 1), &|| unsafe { editor.deleteBackward(None) }),
+        removed
+    );
+    assert_eq!(
+        run(at(inside - 1), &|| unsafe { editor.deleteForward(None) }),
+        removed
+    );
+    assert_eq!(run(slash, &|| unsafe { editor.deleteBackward(None) }), removed);
+    assert_eq!(run(slash, &|| unsafe { editor.cut(None) }), removed);
+    assert_eq!(run(slash, &|| insert(editor, "z")), source.replace("\\|", "z"));
+
+    let task = "- [ ] | a | b |\n  |---|---|\n  | c | d |\n";
+    edit(window, editor, task);
+    select(editor, task.find('d').unwrap() + 1);
+    unsafe { editor.insertTab(None) };
+    assert_eq!(
+        editor.source(),
+        format!("{task}  |  |  |\n"),
+        "a task holds a whole table"
+    );
+    assert!(editor.toggle_task(0));
+    assert!(editor.source().starts_with("- [x] | a | b |"));
 }
 
 fn check_copy_while_composing(window: &NSWindow, editor: &Editor) {

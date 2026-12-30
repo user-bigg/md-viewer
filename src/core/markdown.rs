@@ -296,7 +296,12 @@ impl Collector {
         }
         let range = trim_end(source, range);
         match &event {
-            Event::Start(tag) => self.open(tag, range),
+            Event::Start(tag) => {
+                if matches!(tag, Tag::Table(_)) {
+                    self.find_task_before(source, range.start);
+                }
+                self.open(tag, range);
+            }
             Event::Code(_) => {
                 let content = code_content(source, &range);
                 self.spans.push(Span {
@@ -332,6 +337,19 @@ impl Collector {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn find_task_before(&mut self, source: &str, table: usize) {
+        if let Some(Container {
+            range,
+            kind: ContainerKind::Item { task: task @ None },
+        }) = self.containers.last_mut()
+        {
+            let before = source[range.start..table].trim_end_matches([' ', '\t']);
+            let boxes = [("[ ]", false), ("[x]", true), ("[X]", true)];
+            let found = boxes.iter().find(|(mark, _)| before.ends_with(mark));
+            *task = found.map(|(_, checked)| (*checked, range.start + before.len()));
         }
     }
 
@@ -564,7 +582,7 @@ fn tile(source: &str, starts: &[usize], spans: Vec<Span>, lines: Vec<Line>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::testing;
+    use crate::core::{lines::MarkerKind, testing};
 
     fn spans(source: &str) -> Vec<(SpanKind, Range<usize>, Range<usize>)> {
         parse(source)
@@ -676,6 +694,20 @@ mod tests {
     fn describes_images_without_markup() {
         assert_eq!(plain_description("A **b** \\[x\\] &amp; `c`"), "A b [x] & c");
         assert_eq!(plain_description(""), "");
+    }
+
+    #[test]
+    fn a_table_right_after_a_checkbox_keeps_its_columns() {
+        for (mark, checked) in [("[ ]", false), ("[x]", true), ("[X]", true)] {
+            let source = format!("- {mark} | a | b |\n  |---|---|\n  | c | d |\n");
+            let lines = &parse(&source)[0].lines;
+            assert_eq!(lines[0].marker.unwrap().kind, MarkerKind::Task(checked));
+            assert_eq!(lines[0].prefix_text, format!("- {mark} "));
+            let rows = lines.iter().map(|line| line.row.as_ref().unwrap().cells.len());
+            assert_eq!(rows.collect::<Vec<_>>(), [2, 2, 2]);
+        }
+        let plain = &parse("- | [ ] | b |\n  |---|---|\n")[0].lines[0];
+        assert_eq!(plain.marker.unwrap().kind, MarkerKind::Bullet);
     }
 
     #[test]

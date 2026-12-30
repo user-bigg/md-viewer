@@ -83,6 +83,8 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 - While the window or the ruler is dragged, only the tables near the screen follow at every step, and the rest once at the end. In a file of 5 MB a step took 0.4 s otherwise. A sudden change of width reaches all of them at once.
 - AppKit moves its whole array of attributes at every write, so a style and its kerning are written together, not one after the other.
 - A tab ignores kerning and moves the columns, so rows show tabs as no-break spaces.
+- `\|` is one character for the reader. An edit never leaves a half of it: deleting one half deletes both, and typing inside goes before it. A backslash that would end up before a border gets a space after it. `keep_pipes` watches this for every edit in a cell, because a single lost or added `|` moves all cells after it.
+- For a table right after a checkbox the parser does not report the checkbox. `markdown` finds it in the source, or `[ ]` becomes a cell.
 - Spaces around the text of a cell are hidden, except next to the caret. Otherwise a typed space would throw the caret into the next column.
 
 ## Find

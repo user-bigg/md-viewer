@@ -341,6 +341,9 @@ define_class!(
             if self.selects_cells(false) {
                 unsafe { self.copy(sender) };
                 self.clear_selected_cells(false);
+            } else if self.cuts_escape() {
+                unsafe { self.copy(sender) };
+                self.cut_from_cell();
             } else {
                 let _: () = unsafe { msg_send![super(self), cut: sender] };
             }
@@ -405,7 +408,7 @@ define_class!(
 
         #[unsafe(method(deleteForward:))]
         fn delete_forward(&self, sender: Option<&AnyObject>) {
-            if !self.press(Key::Delete) {
+            if !self.press(Key::Delete) && !self.cut_from_cell() {
                 let _: () = unsafe { msg_send![super(self), deleteForward: sender] };
             }
         }
@@ -437,6 +440,10 @@ define_class!(
                 } else {
                     range
                 };
+                let is_known = range.location != NSNotFound as usize && !self.hasMarkedText();
+                if is_known && self.keep_pipes(range, &plain) {
+                    return;
+                }
                 let _: () = unsafe { msg_send![super(self), insertText: text, replacementRange: range] };
             }
         }
@@ -447,6 +454,7 @@ define_class!(
                 self.clear_selected_cells(true);
                 self.start_paragraph_below_table();
                 self.settle_in_cell();
+                self.leave_escape();
             }
             let _: () = unsafe {
                 msg_send![super(self), setMarkedText: text, selectedRange: selected, replacementRange: range]
@@ -517,7 +525,7 @@ define_class!(
 
         #[unsafe(method(deleteBackward:))]
         fn delete_backward(&self, sender: Option<&AnyObject>) {
-            if !self.press(Key::Backspace) && !self.delete_badge() {
+            if !self.press(Key::Backspace) && !self.cut_from_cell() && !self.delete_badge() {
                 let _: () = unsafe { msg_send![super(self), deleteBackward: sender] };
             }
         }
