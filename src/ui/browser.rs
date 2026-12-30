@@ -44,7 +44,6 @@ impl Browser {
     pub fn new(
         mtm: MainThreadMarker,
         window: Retained<NSWindow>,
-        page: Retained<NSView>,
         files: Rc<Files>,
         frame: NSRect,
     ) -> Rc<Self> {
@@ -52,6 +51,7 @@ impl Browser {
         split.setVertical(true);
         split.setDividerStyle(NSSplitViewDividerStyle::Thin);
         let sidebar = Sidebar::new(mtm, frame.size.height);
+        let page = files.page();
         split.addSubview(&page);
         split.setDelegate(Some(ProtocolObject::from_ref(&*sidebar)));
 
@@ -82,7 +82,7 @@ impl Browser {
         browser.sidebar.on_open(move |file| {
             if let Some(browser) = weak.upgrade() {
                 let path = browser.listing.borrow().root.join(file);
-                if !browser.files.open_existing(&path) {
+                if !browser.files.browse(&path) {
                     browser.sidebar.forget_selection();
                     browser.refresh();
                 }
@@ -99,8 +99,8 @@ impl Browser {
         browser.palette.on_choice(move |found| {
             if let Some(browser) = weak.upgrade() {
                 let path = browser.listing.borrow().root.join(&found.file);
-                let is_open = browser.files.open_existing(&path);
-                browser.window.makeFirstResponder(Some(&browser.page));
+                let is_open = browser.files.browse(&path);
+                browser.files.focus_page();
                 if is_open && let Some(place) = found.place.clone() {
                     browser.files.reveal(place);
                 }
@@ -125,7 +125,7 @@ impl Browser {
         if self.is_sidebar_open() {
             self.sidebar.view().removeFromSuperview();
             self.split.adjustSubviews();
-            self.window.makeFirstResponder(Some(&self.page));
+            self.files.focus_page();
             return;
         }
         self.split.addSubview_positioned_relativeTo(

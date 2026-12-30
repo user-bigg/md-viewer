@@ -1,0 +1,203 @@
+use std::path::{Path, PathBuf};
+
+use super::workspace::EXTENSIONS;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    pub name: String,
+    pub folder: Option<String>,
+}
+
+pub fn labels(paths: &[PathBuf]) -> Vec<Label> {
+    let names: Vec<String> = paths.iter().map(|path| short_name(path)).collect();
+    let folder = |index: usize| {
+        let twins: Vec<Vec<String>> = (0..paths.len())
+            .filter(|&other| other != index && names[other] == names[index])
+            .map(|other| folders(&paths[other]))
+            .collect();
+        let own = folders(&paths[index]);
+        let is_telling = |depth: &usize| twins.iter().all(|twin| twin.get(*depth) != own.get(*depth));
+        if twins.is_empty() || own.is_empty() {
+            return None;
+        }
+        if let Some(depth) = (0..own.len()).find(is_telling) {
+            return Some(own[depth].clone());
+        }
+        let is_unique = |count: &usize| twins.iter().all(|twin| twin.get(..*count) != own.get(..*count));
+        let count = (1..=own.len()).find(is_unique).unwrap_or(1);
+        let part: Vec<&str> = own[..count].iter().rev().map(String::as_str).collect();
+        Some(part.join("/"))
+    };
+    (0..paths.len())
+        .map(|index| Label {
+            name: names[index].clone(),
+            folder: folder(index),
+        })
+        .collect()
+}
+
+pub fn short_name(path: &Path) -> String {
+    let is_document = path
+        .extension()
+        .is_some_and(|kind| EXTENSIONS.iter().any(|known| kind.eq_ignore_ascii_case(known)));
+    let name = if is_document {
+        path.file_stem()
+    } else {
+        path.file_name()
+    };
+    name.unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+fn folders(path: &Path) -> Vec<String> {
+    let parents = path.ancestors().skip(1);
+    parents
+        .filter_map(|folder| Some(folder.file_name()?.to_string_lossy().into_owned()))
+        .collect()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Fit {
+    pub widths: Vec<f64>,
+    pub offset: f64,
+}
+
+pub fn fit(natural: &[f64], room: f64, least: f64, current: usize, before: f64) -> Fit {
+    let mut left = room;
+    let mut sorted = natural.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let mut limit = f64::MAX;
+    for (index, width) in sorted.iter().enumerate() {
+        let share = left / (sorted.len() - index) as f64;
+        if *width > share {
+            limit = share.max(least).floor();
+            break;
+        }
+        left -= width;
+    }
+    let widths: Vec<f64> = natural.iter().map(|width| width.min(limit)).collect();
+    let total: f64 = widths.iter().sum();
+    let start: f64 = widths.iter().take(current).sum();
+    let end = start + widths.get(current).unwrap_or(&0.0);
+    let offset = before.max(end - room).min(start).min(total - room).max(0.0);
+    Fit { widths, offset }
+}
+
+const LONGEST_TRAIL: usize = 100;
+
+#[derive(Default)]
+pub struct Trail {
+    visits: Vec<PathBuf>,
+    place: usize,
+}
+
+impl Trail {
+    pub fn visit(&mut self, path: &Path) {
+        if self.visits.get(self.place).is_some_and(|now| now == path) {
+            return;
+        }
+        self.visits.truncate(self.place + 1);
+        self.visits.push(path.to_owned());
+        if self.visits.len() > LONGEST_TRAIL {
+            self.visits.remove(0);
+        }
+        self.place = self.visits.len() - 1;
+    }
+
+    pub fn step(&mut self, is_back: bool, can_open: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+        let now = self.visits.get(self.place)?.clone();
+        let is_wanted = |index: &usize| self.visits[*index] != now && can_open(&self.visits[*index]);
+        let found = if is_back {
+            (0..self.place).rev().find(is_wanted)
+        } else {
+            (self.place + 1..self.visits.len()).find(is_wanted)
+        };
+        self.place = found?;
+        Some(self.visits[self.place].clone())
+    }
+
+    pub fn rename(&mut self, old: &Path, new: &Path) {
+        for visit in self.visits.iter_mut().filter(|visit| *visit == old) {
+            new.clone_into(visit);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(paths: &[&str]) -> Vec<String> {
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let labels = labels(&paths).into_iter();
+        labels
+            .map(|label| match label.folder {
+                Some(folder) => format!("{} {folder}", label.name),
+                None => label.name,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tells_equal_names_apart() {
+        assert_eq!(shown(&["/a/one.md", "/b/two.txt"]), ["one", "two.txt"]);
+        assert_eq!(
+            shown(&["/a/README.md", "/b/README.md", "/b/keys.md"]),
+            ["README a", "README b", "keys"]
+        );
+        assert_eq!(
+            shown(&["/a/docs/README.md", "/b/docs/README.md"]),
+            ["README a", "README b"],
+            "a folder with the same name tells nothing"
+        );
+        assert_eq!(shown(&["/README.md", "/b/README.md"]), ["README", "README b"]);
+        assert_eq!(
+            shown(&["/a/x/README.md", "/b/x/README.md", "/a/y/README.md"]),
+            ["README a/x", "README b", "README y"]
+        );
+        assert_eq!(shown(&["/a/x.md", "/a/x.markdown"]), ["x a", "x a"]);
+    }
+
+    #[test]
+    fn shortens_only_long_tabs() {
+        assert_eq!(fit(&[50.0, 80.0], 200.0, 40.0, 0, 30.0).widths, [50.0, 80.0]);
+        let tight = fit(&[50.0, 300.0, 200.0], 250.0, 40.0, 0, 0.0);
+        assert_eq!(tight.widths, [50.0, 100.0, 100.0]);
+        assert_eq!(tight.offset, 0.0);
+        assert_eq!(fit(&[], 100.0, 40.0, 0, 0.0).widths, [0.0; 0]);
+    }
+
+    #[test]
+    fn keeps_the_current_tab_in_view() {
+        let crowd = [100.0; 10];
+        let at = |current, before| fit(&crowd, 200.0, 50.0, current, before).offset;
+        assert_eq!(at(0, 90.0), 0.0);
+        assert_eq!(at(5, 0.0), 100.0);
+        assert_eq!(at(9, 0.0), 300.0);
+        assert_eq!(at(9, 900.0), 300.0);
+        assert_eq!(at(3, 100.0), 100.0, "a visible tab does not move the row");
+    }
+
+    #[test]
+    fn walks_back_and_forward() {
+        let mut trail = Trail::default();
+        let any = |_: &Path| true;
+        assert_eq!(trail.step(true, any), None);
+        for name in ["a", "b", "b", "c"] {
+            trail.visit(Path::new(name));
+        }
+        assert_eq!(trail.step(false, any), None);
+        assert_eq!(trail.step(true, any), Some("b".into()));
+        assert_eq!(trail.step(true, any), Some("a".into()));
+        assert_eq!(trail.step(true, any), None);
+        assert_eq!(
+            trail.step(false, |path| path != Path::new("b")),
+            Some("c".into()),
+            "a lost file is passed over"
+        );
+        trail.step(true, any);
+        trail.visit(Path::new("d"));
+        assert_eq!(trail.step(false, any), None, "a new way forgets the old one");
+        trail.rename(Path::new("b"), Path::new("e"));
+        assert_eq!(trail.step(true, any), Some("e".into()));
+    }
+}

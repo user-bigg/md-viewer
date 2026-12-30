@@ -35,6 +35,14 @@ pub struct Ivars {
     monitor: OnceCell<Retained<AnyObject>>,
 }
 
+impl Drop for Ivars {
+    fn drop(&mut self) {
+        if let Some(monitor) = self.monitor.get() {
+            unsafe { NSEvent::removeMonitor(monitor) };
+        }
+    }
+}
+
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]

@@ -5,17 +5,24 @@ use std::{
     io::{self, Write},
     ops::Range,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
-use objc2::rc::Retained;
-use objc2_app_kit::NSWindow;
-use objc2_foundation::NSString;
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{NSResponder, NSScrollView, NSTextInputClient, NSView, NSWindow};
+use objc2_foundation::{NSPoint, NSRect, NSString};
 
-use super::editor::{Editor, Place};
+use super::{
+    editor::{Editor, FormEvent, Place},
+    stage::Stage,
+    tabs::{TabBar, TabEvent, TabLook},
+    theme,
+};
 use crate::core::{
     files::{self, fingerprint},
-    links, volumes,
+    links,
+    tabs::{self, Label, Trail},
+    volumes,
     watch::Watch,
 };
 
@@ -30,30 +37,54 @@ pub trait Ask {
     fn about_unsaved(&self, name: &str) -> Unsaved;
     fn whether_to_reload(&self, name: &str) -> bool;
     fn whether_to_overwrite(&self, name: &str) -> bool;
+    fn where_to_save(&self, usual: &Path) -> Option<PathBuf>;
     fn show_error(&self, title: &str, reason: &str);
 }
 
-struct Document {
-    path: PathBuf,
-    seen: u64,
-    is_on_disk: bool,
-    draft: Option<Draft>,
-    kept: Option<Kept>,
+struct Tab {
+    path: RefCell<PathBuf>,
+    editor: Retained<Editor>,
+    scroll: Retained<NSScrollView>,
+    seen: Cell<u64>,
+    is_on_disk: Cell<bool>,
+    draft: Cell<Option<Draft>>,
+    is_temporary: Cell<bool>,
+    is_new: Cell<bool>,
 }
 
-impl Document {
+impl Tab {
+    fn path(&self) -> PathBuf {
+        self.path.borrow().clone()
+    }
+
+    fn is(&self, path: &Path) -> bool {
+        !self.is_new.get() && files::same_file(&self.path.borrow(), path)
+    }
+
+    fn name(&self) -> String {
+        let path = self.path.borrow();
+        match self.is_new.get() {
+            true => tabs::short_name(&path),
+            false => name_of(&path),
+        }
+    }
+
     fn differs(&self, mark: u64) -> bool {
-        mark != if self.is_on_disk || self.draft.is_some() {
-            self.seen
+        mark != if self.is_on_disk.get() || self.draft.get().is_some() {
+            self.seen.get()
         } else {
             fingerprint("")
         }
     }
 
-    fn see(&mut self, mark: u64) {
-        self.seen = mark;
-        self.is_on_disk = true;
-        self.draft = None;
+    fn is_edited(&self) -> bool {
+        self.differs(self.editor.text_mark())
+    }
+
+    fn see(&self, mark: u64) {
+        self.seen.set(mark);
+        self.is_on_disk.set(true);
+        self.draft.set(None);
     }
 }
 
@@ -63,71 +94,206 @@ struct Draft {
     keeps_copy: bool,
 }
 
-struct Kept {
-    text: Option<String>,
-    place: Place,
+struct Text {
+    source: String,
+    is_on_disk: bool,
+    draft: Option<Draft>,
 }
 
+struct Closed {
+    path: PathBuf,
+    index: usize,
+}
+
+pub struct SettingsPage {
+    pub text: String,
+    pub keeps_copy: bool,
+}
+
+type SettingsSource = Box<dyn Fn() -> Option<SettingsPage>>;
+type FormHandler = Box<dyn Fn(FormEvent) -> Option<String>>;
+
 pub struct Files {
+    this: Weak<Files>,
+    mtm: MainThreadMarker,
     window: Retained<NSWindow>,
-    editor: Retained<Editor>,
+    stage: Retained<Stage>,
     ask: Box<dyn Ask>,
-    documents: RefCell<Vec<Document>>,
-    current: Cell<Option<usize>>,
+    tabs: RefCell<Vec<Rc<Tab>>>,
+    current: RefCell<Option<Rc<Tab>>>,
+    places: RefCell<HashMap<PathBuf, Place>>,
+    closed: RefCell<Vec<Closed>>,
+    trail: RefCell<Trail>,
     watch: RefCell<Option<Watch>>,
     is_asking: Cell<bool>,
+    zoom: Cell<f64>,
+    column: Cell<f64>,
     on_disk_change: fn(),
     on_change: OnceCell<Box<dyn Fn()>>,
+    on_form: OnceCell<FormHandler>,
+    settings_page: OnceCell<SettingsSource>,
+    on_column: OnceCell<Box<dyn Fn(f64)>>,
     recent: RefCell<Vec<PathBuf>>,
     settings: OnceCell<PathBuf>,
 }
 
 impl Files {
     pub fn new(
+        mtm: MainThreadMarker,
         window: Retained<NSWindow>,
-        editor: Retained<Editor>,
         ask: Box<dyn Ask>,
         on_disk_change: fn(),
     ) -> Rc<Self> {
-        let files = Rc::new(Self {
+        let frame = NSRect::new(NSPoint::ZERO, window.frame().size);
+        let files = Rc::new_cyclic(|this: &Weak<Self>| Self {
+            this: this.clone(),
+            mtm,
             window,
-            editor,
+            stage: Stage::new(mtm, frame),
             ask,
-            documents: RefCell::default(),
-            current: Cell::new(None),
+            tabs: RefCell::default(),
+            current: RefCell::default(),
+            places: RefCell::default(),
+            closed: RefCell::default(),
+            trail: RefCell::default(),
             watch: RefCell::default(),
             is_asking: Cell::new(false),
+            zoom: Cell::new(1.0),
+            column: Cell::new(theme::COLUMN_WIDTH),
             on_disk_change,
             on_change: OnceCell::new(),
+            on_form: OnceCell::new(),
+            settings_page: OnceCell::new(),
+            on_column: OnceCell::new(),
             recent: RefCell::default(),
             settings: OnceCell::new(),
         });
-        let weak = Rc::downgrade(&files);
-        files.editor.on_edited(move || {
-            if let Some(files) = weak.upgrade() {
-                files.show_state();
-            }
-        });
-        let weak = Rc::downgrade(&files);
-        files.editor.on_link(move |target| {
-            if let Some(files) = weak.upgrade() {
-                files.open_link(target);
+        let this = files.this.clone();
+        files.bar().on_event(move |event| {
+            if let Some(files) = this.upgrade() {
+                files.follow_tab(event);
             }
         });
         files
+    }
+
+    pub fn page(&self) -> Retained<NSView> {
+        self.stage.clone().into_super()
+    }
+
+    pub fn window(&self) -> &NSWindow {
+        &self.window
+    }
+
+    pub fn bar(&self) -> &TabBar {
+        self.stage.bar()
+    }
+
+    fn follow_tab(&self, event: TabEvent) {
+        let (TabEvent::Chosen(index) | TabEvent::Kept(index) | TabEvent::Closed(index)) = event;
+        let Some(tab) = self.tabs.borrow().get(index).cloned() else {
+            return;
+        };
+        match event {
+            TabEvent::Chosen(_) => self.choose(&tab),
+            TabEvent::Closed(_) => {
+                self.close(&tab);
+            }
+            TabEvent::Kept(_) => {
+                tab.is_temporary.set(false);
+                self.show_state();
+            }
+        }
     }
 
     pub fn on_change(&self, call: impl Fn() + 'static) {
         let _ = self.on_change.set(Box::new(call));
     }
 
+    pub fn on_settings_page(&self, call: impl Fn() -> Option<SettingsPage> + 'static) {
+        let _ = self.settings_page.set(Box::new(call));
+    }
+
+    fn settings_page(&self, path: &Path) -> Option<SettingsPage> {
+        self.settings_page.get().filter(|_| self.is_settings(path))?()
+    }
+
+    pub fn on_form(&self, call: impl Fn(FormEvent) -> Option<String> + 'static) {
+        let _ = self.on_form.set(Box::new(call));
+    }
+
+    pub fn on_column_change(&self, call: impl Fn(f64) + 'static) {
+        let _ = self.on_column.set(Box::new(call));
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.zoom.get()
+    }
+
+    pub fn set_zoom(&self, zoom: f64) {
+        self.zoom.set(zoom);
+        self.fit_look();
+    }
+
+    pub fn set_column_width(&self, width: f64) {
+        self.column.set(width);
+        self.fit_look();
+    }
+
+    fn fit_look(&self) {
+        if let Some(tab) = self.current() {
+            if tab.editor.zoom() != self.zoom.get() {
+                tab.editor.set_zoom(self.zoom.get());
+            }
+            tab.editor.set_column_width(self.column.get());
+        }
+    }
+
+    fn current(&self) -> Option<Rc<Tab>> {
+        self.current.borrow().clone()
+    }
+
+    fn is_current(&self, tab: &Rc<Tab>) -> bool {
+        self.current().is_some_and(|current| Rc::ptr_eq(&current, tab))
+    }
+
+    fn all(&self) -> Vec<Rc<Tab>> {
+        self.tabs.borrow().clone()
+    }
+
+    fn edited(&self) -> Vec<Rc<Tab>> {
+        let mut tabs = self.all();
+        tabs.retain(|tab| tab.is_edited());
+        tabs
+    }
+
+    fn find_lost(&self) {
+        for tab in self.all() {
+            let is_kept = tab.is_new.get() || tab.draft.get().is_some();
+            if tab.is_on_disk.get() && !is_kept && !tab.path.borrow().exists() {
+                tab.is_on_disk.set(false);
+                tab.is_temporary.set(false);
+            }
+        }
+    }
+
+    fn tab_of(&self, path: &Path) -> Option<Rc<Tab>> {
+        self.all().into_iter().find(|tab| tab.is(path))
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.borrow().len()
+    }
+
     pub fn current_path(&self) -> Option<PathBuf> {
-        Some(self.documents.borrow()[self.current.get()?].path.clone())
+        Some(self.current()?.path())
     }
 
     pub fn set_settings_path(&self, path: &Path) {
         let _ = self.settings.set(path.to_owned());
-        self.mark_choices();
+        for tab in self.all() {
+            tab.editor.set_form(self.is_settings(&tab.path()));
+        }
     }
 
     fn is_settings(&self, path: &Path) -> bool {
@@ -139,10 +305,6 @@ impl Files {
         self.current_path().is_some_and(|path| self.is_settings(&path))
     }
 
-    fn mark_choices(&self) {
-        self.editor.set_form(self.is_settings_open());
-    }
-
     pub fn show_problem(&self, title: &str, reason: &str) {
         self.asking(|ask| ask.show_error(title, reason));
     }
@@ -152,63 +314,46 @@ impl Files {
     }
 
     pub fn edited_paths(&self) -> Vec<PathBuf> {
-        let is_current_edited = self.is_edited();
-        let documents = self.documents.borrow();
-        let edited = documents.iter().enumerate().filter(|(index, document)| {
-            if self.current.get() == Some(*index) {
-                is_current_edited
-            } else {
-                document.kept.as_ref().is_some_and(|kept| kept.text.is_some())
-            }
-        });
-        edited.map(|(_, document)| document.path.clone()).collect()
+        self.edited().iter().map(|tab| tab.path()).collect()
     }
 
     pub fn unsaved_texts(&self) -> HashMap<PathBuf, String> {
-        let current = self
-            .current_path()
-            .filter(|_| self.is_edited())
-            .map(|path| (path, self.editor.source()));
-        let documents = self.documents.borrow();
-        let kept = documents.iter().filter_map(|document| {
-            let text = document.kept.as_ref()?.text.clone()?;
-            Some((document.path.clone(), text))
-        });
-        kept.chain(current).collect()
+        let edited = self.edited().into_iter();
+        edited.map(|tab| (tab.path(), tab.editor.source())).collect()
     }
 
     pub fn reveal(&self, place: Range<usize>) {
-        self.editor.reveal(place);
+        if let Some(editor) = self.editor() {
+            editor.reveal(place);
+        }
     }
 
-    pub fn editor(&self) -> &Editor {
-        &self.editor
+    pub fn editor(&self) -> Option<Retained<Editor>> {
+        Some(self.current()?.editor.clone())
     }
 
     pub fn has_document(&self) -> bool {
-        self.current.get().is_some()
+        self.current.borrow().is_some()
     }
 
     pub fn current_folder(&self) -> Option<PathBuf> {
-        let documents = self.documents.borrow();
-        let path = &documents[self.current.get()?].path;
-        Some(folder_of(path))
+        Some(folder_of(&self.current_path()?))
+    }
+
+    pub fn work_folder(&self) -> Option<PathBuf> {
+        if !self.is_settings_open() {
+            return self.current_folder();
+        }
+        let recent = self.recent.borrow();
+        let work = recent.iter().find(|path| !self.is_settings(path));
+        work.map(|path| folder_of(path))
     }
 
     pub fn can_open(&self, path: &Path) -> bool {
-        let documents = self.documents.borrow();
-        let mut known = documents
-            .iter()
-            .enumerate()
-            .filter(|(_, document)| files::same_file(&document.path, path));
-        path.exists()
-            || known.any(|(index, document)| {
-                self.current.get() == Some(index)
-                    || document.kept.as_ref().is_some_and(|kept| kept.text.is_some())
-            })
+        path.exists() || self.tab_of(path).is_some()
     }
 
-    pub fn open_existing(&self, path: &Path) -> bool {
+    pub fn browse(&self, path: &Path) -> bool {
         if !self.can_open(path) {
             self.error(
                 "Cannot open",
@@ -217,172 +362,462 @@ impl Files {
             );
             return false;
         }
-        self.open(path)
+        self.open_text(path, true)
     }
 
     pub fn open(&self, path: &Path) -> bool {
-        self.open_text(path, None)
+        self.open_text(path, false)
     }
 
-    pub fn open_draft(&self, path: &Path, text: String, keeps_copy: bool) -> bool {
-        self.open_text(path, Some((text, keeps_copy)))
-    }
-
-    fn open_text(&self, path: &Path, draft: Option<(String, bool)>) -> bool {
-        let known = {
-            let documents = self.documents.borrow();
-            documents
-                .iter()
-                .position(|document| files::same_file(&document.path, path))
-        };
-        if known.is_some() && known == self.current.get() {
+    fn open_text(&self, path: &Path, is_temporary: bool) -> bool {
+        if let Some(tab) = self.tab_of(path) {
+            if !is_temporary {
+                tab.is_temporary.set(false);
+            }
+            self.activate(&tab);
             return true;
         }
-        let kept = known.and_then(|index| self.documents.borrow_mut()[index].kept.take());
-        let disk = draft.as_ref().map(|(_, keeps_copy)| Draft {
-            disk: disk_state(path),
-            keeps_copy: *keeps_copy,
-        });
-        let (text, place, is_edited) = match kept {
-            Some(Kept {
-                text: Some(text),
-                place,
-            }) => (text, Some(place), true),
-            _ if draft.is_some() => (draft.unwrap_or_default().0, None, false),
-            kept => match files::read(path) {
-                Ok(text) => (text, kept.map(|kept| kept.place), false),
-                Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
-                    (String::new(), None, false)
-                }
+        let text = match self.settings_page(path) {
+            Some(SettingsPage { text, keeps_copy }) => Text {
+                source: text,
+                is_on_disk: path.exists(),
+                draft: Some(Draft {
+                    disk: disk_state(path),
+                    keeps_copy,
+                }),
+            },
+            None => match files::read(path) {
+                Ok(source) => Text {
+                    source,
+                    is_on_disk: true,
+                    draft: None,
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Text {
+                    source: String::new(),
+                    is_on_disk: false,
+                    draft: None,
+                },
                 Err(error) => {
                     self.error("Cannot open", path, &error);
                     return false;
                 }
             },
         };
-        self.keep_current();
-        let index = {
-            let mut documents = self.documents.borrow_mut();
-            let mark = fingerprint(&text);
-            let index = known.unwrap_or_else(|| {
-                documents.push(Document {
-                    path: files::real_path(path),
-                    seen: mark,
-                    is_on_disk: path.exists(),
-                    draft: None,
-                    kept: None,
-                });
-                documents.len() - 1
-            });
-            if !is_edited {
-                documents[index].seen = mark;
-                documents[index].is_on_disk = path.exists();
-                documents[index].draft = disk;
-            }
-            index
+        let path = files::real_path(path);
+        self.find_lost();
+        let replaced = self.all().into_iter().find(|tab| {
+            is_temporary && tab.is_temporary.get() && !tab.editor.hasMarkedText() && !tab.is_edited()
+        });
+        if let Some(tab) = &replaced {
+            self.leave(tab);
+        }
+        self.add(path, &text, replaced.as_ref(), is_temporary);
+        true
+    }
+
+    fn add(&self, path: PathBuf, text: &Text, replaced: Option<&Rc<Tab>>, is_temporary: bool) -> Rc<Tab> {
+        let (editor, scroll) = match replaced {
+            Some(tab) => (tab.editor.clone(), tab.scroll.clone()),
+            None => self.new_page(),
         };
-        self.current.set(Some(index));
+        let place = self.places.borrow_mut().remove(&path);
+        let folder = folder_of(&path);
+        let is_form = self.is_settings(&path);
+        let tab = Rc::new(Tab {
+            path: RefCell::new(path),
+            editor,
+            scroll,
+            seen: Cell::new(fingerprint(&text.source)),
+            is_on_disk: Cell::new(text.is_on_disk),
+            draft: Cell::new(text.draft),
+            is_temporary: Cell::new(is_temporary),
+            is_new: Cell::new(false),
+        });
         {
-            let path = self.documents.borrow()[index].path.clone();
+            let mut tabs = self.tabs.borrow_mut();
+            let place_of = |wanted: &Rc<Tab>| tabs.iter().position(|tab| Rc::ptr_eq(tab, wanted));
+            match replaced.and_then(place_of) {
+                Some(index) => tabs[index] = tab.clone(),
+                None => {
+                    let current = self.current().and_then(|current| place_of(&current));
+                    let index = current.map_or(tabs.len(), |index| index + 1);
+                    tabs.insert(index, tab.clone());
+                }
+            }
+        }
+        self.mount(&tab);
+        tab.editor.load(&text.source, &folder);
+        tab.editor.set_form(is_form);
+        if let Some(place) = place {
+            tab.editor.go_to(&place);
+        }
+        self.settle();
+        tab
+    }
+
+    fn new_page(&self) -> (Retained<Editor>, Retained<NSScrollView>) {
+        let frame = NSRect::new(NSPoint::ZERO, self.stage.page_frame().size);
+        let editor = Editor::new(self.mtm, frame);
+        let scroll = editor.in_scroll_view(self.mtm, frame);
+        let this = self.this.clone();
+        editor.on_edited(move || {
+            if let Some(files) = this.upgrade() {
+                files.follow_edits();
+            }
+        });
+        let this = self.this.clone();
+        editor.on_link(move |target| {
+            if let Some(files) = this.upgrade() {
+                files.open_link(target);
+            }
+        });
+        let this = self.this.clone();
+        editor.on_form(move |event| this.upgrade()?.on_form.get()?(event));
+        let this = self.this.clone();
+        editor.on_column_change(move |width| {
+            if let Some(files) = this.upgrade() {
+                files.column.set(width);
+                if let Some(call) = files.on_column.get() {
+                    call(width);
+                }
+            }
+        });
+        (editor, scroll)
+    }
+
+    pub fn open_new(&self) {
+        let folder = self.work_folder().or_else(std::env::home_dir).unwrap_or_default();
+        let path = (1..)
+            .map(|number| match number {
+                1 => folder.join("untitled.md"),
+                _ => folder.join(format!("untitled {number}.md")),
+            })
+            .find(|path| !path.exists() && !self.all().iter().any(|tab| *tab.path.borrow() == *path));
+        let Some(path) = path else {
+            return;
+        };
+        let text = Text {
+            source: String::new(),
+            is_on_disk: false,
+            draft: None,
+        };
+        let tab = self.add(path, &text, None, false);
+        tab.is_new.set(true);
+        tab.editor.setEditable(true);
+        self.show_state();
+        self.focus_page();
+    }
+
+    fn activate(&self, tab: &Rc<Tab>) {
+        if self.is_current(tab) {
+            self.show_state();
+            return;
+        }
+        self.mount(tab);
+        self.settle();
+        self.check_disk();
+    }
+
+    fn mount(&self, tab: &Rc<Tab>) {
+        let before = self.current();
+        if let Some(before) = &before {
+            before.editor.finish_input();
+        }
+        let is_page_focused = match self.window.firstResponder() {
+            Some(focused) => match focused.downcast::<NSView>() {
+                Ok(view) => before.is_some_and(|before| view.isDescendantOf(&before.scroll)),
+                Err(_) => true,
+            },
+            None => true,
+        };
+        *self.current.borrow_mut() = Some(tab.clone());
+        self.stage.show(&tab.scroll);
+        self.fit_look();
+        if is_page_focused {
+            self.focus_page();
+        }
+    }
+
+    pub fn focus_page(&self) {
+        if let Some(tab) = self.current() {
+            let page: &NSResponder = if tab.editor.isEditable() {
+                &tab.editor
+            } else {
+                &tab.scroll
+            };
+            self.window.makeFirstResponder(Some(page));
+        }
+    }
+
+    fn settle(&self) {
+        let Some(tab) = self.current() else {
+            return;
+        };
+        let path = tab.path();
+        {
             let mut recent = self.recent.borrow_mut();
             recent.retain(|known| *known != path);
-            recent.insert(0, path);
+            recent.insert(0, path.clone());
         }
-        self.editor.load(&text, &folder_of(path));
-        if let Some(place) = place {
-            self.editor.go_to(&place);
-        }
-        self.mark_choices();
+        self.trail.borrow_mut().visit(&path);
         self.watch_current();
         self.show_state();
-        if is_edited {
-            self.check_disk();
+    }
+
+    fn leave(&self, tab: &Tab) {
+        if !tab.is_new.get() {
+            self.places.borrow_mut().insert(tab.path(), tab.editor.place());
+        }
+    }
+
+    pub fn step(&self, is_back: bool) {
+        let path = self.trail.borrow_mut().step(is_back, |path| self.has_page(path));
+        let Some(path) = path else {
+            return;
+        };
+        let tab = self.all().into_iter().find(|tab| *tab.path.borrow() == path);
+        match tab {
+            Some(tab) => self.activate(&tab),
+            None => {
+                self.browse(&path);
+            }
+        }
+        self.focus_page();
+    }
+
+    fn has_page(&self, path: &Path) -> bool {
+        path.is_file() || self.all().iter().any(|tab| *tab.path.borrow() == path)
+    }
+
+    fn choose(&self, tab: &Rc<Tab>) {
+        self.activate(tab);
+        self.focus_page();
+    }
+
+    pub fn choose_tab(&self, index: usize) {
+        let tab = self.tabs.borrow().get(index).cloned();
+        if let Some(tab) = tab {
+            self.choose(&tab);
+        }
+    }
+
+    pub fn next_tab(&self, is_back: bool) {
+        let tabs = self.all();
+        let current = tabs.iter().position(|tab| self.is_current(tab));
+        if let Some(index) = current {
+            let step = if is_back { tabs.len() - 1 } else { 1 };
+            self.choose(&tabs[(index + step) % tabs.len()]);
+        }
+    }
+
+    pub fn close_current(&self) -> bool {
+        self.current().is_some_and(|tab| self.close(&tab))
+    }
+
+    pub fn close_settings(&self) {
+        let is_settings = |tab: &Rc<Tab>| self.is_settings(&tab.path.borrow());
+        let tab = self.all().into_iter().find(is_settings);
+        if let Some(tab) = tab {
+            self.close(&tab);
+        }
+    }
+
+    fn close(&self, tab: &Rc<Tab>) -> bool {
+        tab.editor.finish_input();
+        self.find_lost();
+        if tab.is_edited() {
+            self.activate(tab);
+        }
+        if tab.is_edited() && !self.may_lose(tab) {
+            return false;
+        }
+        let index = self.all().iter().position(|known| Rc::ptr_eq(known, tab));
+        let Some(index) = index else {
+            return true;
+        };
+        self.leave(tab);
+        self.tabs.borrow_mut().remove(index);
+        if !tab.is_new.get() {
+            let path = tab.path();
+            let mut closed = self.closed.borrow_mut();
+            closed.retain(|known| known.path != path);
+            closed.push(Closed { path, index });
+        }
+        if !self.is_current(tab) {
+            self.show_state();
+            return true;
+        }
+        let recent = self.recent.borrow().clone();
+        let tabs = self.all();
+        let mut known = recent.iter();
+        let next = known.find_map(|path| tabs.iter().find(|tab| *tab.path.borrow() == *path));
+        match next.or_else(|| tabs.get(index.min(tabs.len().saturating_sub(1)))) {
+            Some(next) => self.activate(next),
+            None => {
+                self.current.take();
+                self.watch.take();
+            }
         }
         true
     }
 
-    fn keep_current(&self) {
-        let Some(index) = self.current.get() else {
+    pub fn reopen(&self) {
+        loop {
+            let Some(closed) = self.closed.borrow_mut().pop() else {
+                return;
+            };
+            if self.tab_of(&closed.path).is_some() || !closed.path.is_file() {
+                continue;
+            }
+            if self.open(&closed.path)
+                && let Some(tab) = self.current()
+            {
+                let mut tabs = self.tabs.borrow_mut();
+                tabs.retain(|known| !Rc::ptr_eq(known, &tab));
+                let index = closed.index.min(tabs.len());
+                tabs.insert(index, tab);
+            }
+            self.show_state();
             return;
-        };
-        let text = self.editor.source();
-        let mut documents = self.documents.borrow_mut();
-        let document = &mut documents[index];
-        let is_edited = document.differs(fingerprint(&text));
-        document.kept = Some(Kept {
-            text: is_edited.then_some(text),
-            place: self.editor.place(),
-        });
+        }
+    }
+
+    fn follow_edits(&self) {
+        if let Some(tab) = self.current()
+            && tab.is_edited()
+        {
+            tab.is_temporary.set(false);
+        }
+        self.show_state();
     }
 
     pub fn is_edited(&self) -> bool {
-        let Some(index) = self.current.get() else {
-            return false;
-        };
-        self.documents.borrow()[index].differs(self.editor.text_mark())
+        self.current().is_some_and(|tab| tab.is_edited())
     }
 
     pub fn show_state(&self) {
-        let Some(index) = self.current.get() else {
+        let Some(current) = self.current() else {
             return;
         };
-        let is_edited = self.is_edited();
-        let documents = self.documents.borrow();
-        let path = &documents[index].path;
-        let name = name_of(path);
-        let title = if is_edited { format!("{name} •") } else { name };
-        self.window.setTitle(&NSString::from_str(&title));
-        self.window.setDocumentEdited(is_edited);
-        drop(documents);
+        let mark = if current.is_edited() { " •" } else { "" };
+        let title = format!("{}{mark}", current.name());
+        if self.window.title().to_string() != title {
+            self.window.setTitle(&NSString::from_str(&title));
+        }
+        self.window.setDocumentEdited(!self.edited().is_empty());
+        self.show_tabs(&current);
         if let Some(call) = self.on_change.get() {
             call();
         }
     }
 
+    fn show_tabs(&self, current: &Rc<Tab>) {
+        let tabs = self.all();
+        let paths: Vec<PathBuf> = tabs.iter().map(|tab| tab.path()).collect();
+        let mut looks = Vec::with_capacity(tabs.len());
+        for (tab, mut label) in tabs.iter().zip(tabs::labels(&paths)) {
+            let path = tab.path();
+            if self.is_settings(&path) {
+                label = Label {
+                    name: "Settings".to_owned(),
+                    folder: None,
+                };
+            }
+            looks.push(TabLook {
+                label,
+                path: path.to_string_lossy().into_owned(),
+                is_current: Rc::ptr_eq(tab, current),
+                is_temporary: tab.is_temporary.get(),
+                is_edited: tab.is_edited(),
+            });
+        }
+        self.bar().show(looks);
+    }
+
     fn watch_current(&self) {
-        let path = self
-            .current
-            .get()
-            .map(|index| self.documents.borrow()[index].path.clone());
         let notify = self.on_disk_change;
-        *self.watch.borrow_mut() = path.and_then(|path| Watch::new(&path, notify));
+        let watch = self
+            .current()
+            .filter(|tab| !tab.is_new.get())
+            .and_then(|tab| Watch::new(&tab.path(), notify));
+        *self.watch.borrow_mut() = watch;
     }
 
     pub fn save(&self) -> bool {
-        let Some(index) = self.current.get() else {
-            return false;
-        };
-        self.editor.finish_input();
-        let text = self.editor.source();
-        self.write(index, &text)
+        self.current().is_some_and(|tab| self.save_tab(&tab))
     }
 
-    fn write(&self, index: usize, text: &str) -> bool {
-        let path = self.documents.borrow()[index].path.clone();
-        let now = files::read(&path).ok().map(|text| fingerprint(&text));
-        let (is_known, draft) = {
-            let document = &self.documents.borrow()[index];
-            let is_draft = document
-                .draft
-                .is_some_and(|draft| draft.disk == disk_state(&path));
-            (
-                is_draft || document.is_on_disk && document.draft.is_none() && now == Some(document.seen),
-                document.draft,
-            )
+    fn save_tab(&self, tab: &Rc<Tab>) -> bool {
+        tab.editor.finish_input();
+        if !tab.is_new.get() {
+            return self.write(tab);
+        }
+        let usual = tab.path();
+        let Some(path) = self.asking(|ask| ask.where_to_save(&usual)) else {
+            return false;
         };
-        let is_changed_elsewhere = path.exists() && !is_known && now != Some(fingerprint(text));
+        if self.tab_of(&path).is_some() {
+            self.error(
+                "Cannot save",
+                &path,
+                &io::Error::other("this file is open in another tab"),
+            );
+            return false;
+        }
+        let draft = Draft {
+            disk: disk_state(&path),
+            keeps_copy: false,
+        };
+        *tab.path.borrow_mut() = path;
+        tab.is_new.set(false);
+        tab.draft.set(Some(draft));
+        if !self.write(tab) {
+            *tab.path.borrow_mut() = usual;
+            tab.is_new.set(true);
+            tab.draft.set(None);
+            self.show_state();
+            return false;
+        }
+        let path = files::real_path(&tab.path());
+        tab.path.borrow_mut().clone_from(&path);
+        tab.editor.set_folder(&folder_of(&path));
+        for known in self
+            .recent
+            .borrow_mut()
+            .iter_mut()
+            .filter(|known| **known == usual)
+        {
+            known.clone_from(&path);
+        }
+        self.trail.borrow_mut().rename(&usual, &path);
+        if self.is_current(tab) {
+            self.settle();
+        }
+        true
+    }
+
+    fn write(&self, tab: &Rc<Tab>) -> bool {
+        let path = tab.path();
+        let text = tab.editor.source();
+        let now = files::read(&path).ok().map(|text| fingerprint(&text));
+        let draft = tab.draft.get();
+        let is_known = match draft {
+            Some(draft) => draft.disk == disk_state(&path),
+            None => tab.is_on_disk.get() && now == Some(tab.seen.get()),
+        };
+        let is_changed_elsewhere = path.exists() && !is_known && now != Some(fingerprint(&text));
         if is_changed_elsewhere && !self.asking(|ask| ask.whether_to_overwrite(&name_of(&path))) {
             return false;
         }
         let result = match draft {
-            Some(draft) => prepare_draft(&path, draft.keeps_copy).and_then(|()| files::write(&path, text)),
-            None => files::write(&path, text),
+            Some(draft) => prepare_draft(&path, draft.keeps_copy).and_then(|()| files::write(&path, &text)),
+            None => files::write(&path, &text),
         };
         if let Err(error) = result {
             self.error("Cannot save", &path, &error);
             return false;
         }
-        self.documents.borrow_mut()[index].see(fingerprint(text));
+        tab.see(fingerprint(&text));
         self.show_state();
         true
     }
@@ -391,24 +826,23 @@ impl Files {
         if self.is_asking.get() {
             return;
         }
-        let Some(index) = self.current.get() else {
+        let Some(tab) = self.current().filter(|tab| !tab.is_new.get()) else {
             return;
         };
-        let (path, seen, is_on_disk) = {
-            let document = &mut self.documents.borrow_mut()[index];
-            if let Some(Draft { disk, .. }) = document.draft {
-                if disk == disk_state(&document.path) || files::read(&document.path).is_err() {
-                    return;
-                }
-                document.draft = None;
-                document.is_on_disk = true;
+        let path = tab.path();
+        if let Some(Draft { disk, .. }) = tab.draft.get() {
+            if disk == disk_state(&path) || files::read(&path).is_err() {
+                return;
             }
-            (document.path.clone(), document.seen, document.is_on_disk)
-        };
+            tab.draft.set(None);
+            tab.is_on_disk.set(true);
+        }
+        let (seen, is_on_disk) = (tab.seen.get(), tab.is_on_disk.get());
         let text = match files::read(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound && is_on_disk => {
-                self.documents.borrow_mut()[index].is_on_disk = false;
+                tab.is_on_disk.set(false);
+                tab.is_temporary.set(false);
                 self.show_state();
                 return;
             }
@@ -418,14 +852,21 @@ impl Files {
         if is_on_disk && mark == seen {
             return;
         }
-        self.editor.finish_input();
-        let is_edited = ![seen, mark].contains(&self.editor.text_mark());
+        tab.editor.finish_input();
+        let is_edited = ![seen, mark].contains(&tab.editor.text_mark());
         let reload = !is_edited || self.asking(|ask| ask.whether_to_reload(&name_of(&path)));
-        self.documents.borrow_mut()[index].see(mark);
-        if reload && self.current.get() == Some(index) {
-            self.editor.replace_all(&text);
-        } else if reload {
-            self.documents.borrow_mut()[index].kept = None;
+        tab.see(mark);
+        if reload {
+            let whole = self.settings_page(&path);
+            if let Some(SettingsPage { text, keeps_copy }) = &whole {
+                tab.seen.set(fingerprint(text));
+                tab.draft.set(Some(Draft {
+                    disk: disk_state(&path),
+                    keeps_copy: *keeps_copy,
+                }));
+            }
+            tab.editor
+                .replace_all(whole.as_ref().map_or(&text, |page| &page.text));
         }
         self.show_state();
         if is_edited {
@@ -434,46 +875,19 @@ impl Files {
     }
 
     pub fn may_close(&self) -> bool {
-        self.editor.finish_input();
-        let edited: Vec<usize> = {
-            let documents = self.documents.borrow();
-            (0..documents.len())
-                .filter(|&index| {
-                    let is_kept = documents[index]
-                        .kept
-                        .as_ref()
-                        .is_some_and(|kept| kept.text.is_some());
-                    let is_current = self.current.get() == Some(index);
-                    if is_current { self.is_edited() } else { is_kept }
-                })
-                .collect()
-        };
-        for index in edited {
-            let name = name_of(&self.documents.borrow()[index].path);
-            match self.asking(|ask| ask.about_unsaved(&name)) {
-                Unsaved::Cancel => return false,
-                Unsaved::Discard => {}
-                Unsaved::Save => {
-                    let kept = self.documents.borrow()[index]
-                        .kept
-                        .as_ref()
-                        .and_then(|kept| kept.text.clone());
-                    let is_current = self.current.get() == Some(index);
-                    let text = if is_current {
-                        Some(self.editor.source())
-                    } else {
-                        kept
-                    };
-                    if text.is_some_and(|text| !self.write(index, &text)) {
-                        return false;
-                    }
-                    if let Some(kept) = &mut self.documents.borrow_mut()[index].kept {
-                        kept.text = None;
-                    }
-                }
-            }
+        if let Some(editor) = self.editor() {
+            editor.finish_input();
         }
-        true
+        self.find_lost();
+        self.edited().iter().all(|tab| self.may_lose(tab))
+    }
+
+    fn may_lose(&self, tab: &Rc<Tab>) -> bool {
+        match self.asking(|ask| ask.about_unsaved(&tab.name())) {
+            Unsaved::Cancel => false,
+            Unsaved::Discard => true,
+            Unsaved::Save => self.save_tab(tab),
+        }
     }
 
     fn open_link(&self, target: &str) {
@@ -485,7 +899,7 @@ impl Files {
         let folder = self.current_folder().unwrap_or_default();
         match volumes::local_file(&folder, &document.to_string()) {
             Some(path) => {
-                self.open(&path);
+                self.open_text(&path, true);
             }
             None => {
                 let path = folder.join(document.to_string());

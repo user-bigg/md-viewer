@@ -1,6 +1,6 @@
 # Design
 
-The window is the document. No toolbar, tabs or mode switches. Everything else appears on a shortcut, at once and without animation, and goes away.
+The window is the document. No toolbar, status bar or mode switches. Tabs are the only thing beside the text, and only when several files are open. Everything else appears on a shortcut, at once and without animation, and goes away.
 
 ## Editing in place
 
@@ -57,6 +57,15 @@ Hold `⌘` at the top of a page, and a ruler hangs from the edge of the window. 
 - `⌘` belongs to shortcuts first. The ruler waits a moment before it shows, unless the pointer is already there, and any other key sends it away. It lives only in the empty margin at the top, so it never covers text.
 - The width is kept in the system preferences next to the text size.
 
+## Tabs
+
+- The title bar has the color of the page, so the window is one sheet. The tabs stand in it as plain words, without boxes: all in one weight, the current one dark and the others pale. One difference is enough; a bold tab would be louder than the page. Between them hangs a thin stroke that fades at both ends, a relative of the ruler: it tells where the folder of one tab ends and the name of the next begins. A single file is just a title.
+- Files with the same name show the first folder that tells them apart. A dot marks unsaved text, and turns into a pale cross under the pointer. The place for it is always kept, so nothing moves.
+- Browsing must not leave a trail of tabs. A file chosen in the sidebar, in the palette or by a link opens in a temporary tab, in italics, and the next one takes its place. An edit or a double click keeps it. A file opened on purpose, from Finder or with `⌘O`, stays at once.
+- Closing a tab returns to the one used before it, not to its neighbor. `⇧⌘T` brings a closed tab back to its old place.
+- `⌘[` and `⌘]` walk through the visited files, because links lead from one document to another. A file comes back at the line where it was left.
+- Tabs shrink when they do not fit, down to a readable width; then only those around the current one show.
+
 ## Elements
 
 - The caret is as tall as the letters, from ascender to descender, and sits on the baseline: 19 pt in body text. It never takes the line height, so it stays the same next to wrapped lines, list items and blank lines. It changes only with the font: taller in headings, shorter in code.
@@ -68,7 +77,7 @@ Hold `⌘` at the top of a page, and a ruler hangs from the edge of the window. 
 - Tables have no frame: a line under the header and thin lines between rows. Columns are as wide as their text, 28 pt apart, and the first one lines up with the body. If the table does not fit, text wraps inside its cells.
 - Hidden characters show as a small badge with a yellow warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. Resting the pointer on a badge says “Invisible character”, the same for all of them: the code on the badge is enough for those who want to know more. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
 - Links have a thin line under the text, at 40 % of the link color, with gaps around descenders. The line marks a link without relying on color alone and stays quieter than the text. It is always there: nothing changes on hover except the pointer.
-- `⌘` with a click opens a link; a plain click only places the caret. `http`, `https` and `mailto` links open in the default app, links to Markdown files in the same window. Nothing else opens: a document must not start apps or open other local files with a click. Bare `http://` and `https://` addresses are links too.
+- `⌘` with a click opens a link; a plain click only places the caret. `http`, `https` and `mailto` links open in the default app, links to Markdown files in a tab. Nothing else opens: a document must not start apps or open other local files with a click. Bare `http://` and `https://` addresses are links too.
 - An image is drawn when it stands alone in a one-line paragraph. Inside a sentence it shows its description, in italics. A missing or remote image does the same; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Files not downloaded from iCloud count as remote, and so do network volumes, except the one the document is on.
 - Images fit the column, up to 420 pt high. One click does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. Resting the pointer on an image shows its description.
 - Colors come from the system and follow its appearance, unless the settings choose light or dark. Three exceptions: code has its own palette, links on dark are lighter and softer, because the system blue is too saturated there, and found text has its own colors. The accent and link colors are only for checked boxes, links and the matching letters in the palette.
@@ -76,7 +85,7 @@ Hold `⌘` at the top of a page, and a ruler hangs from the edge of the window. 
 
 ## Files
 
-- One window. The sidebar and the palette switch files inside it. The sidebar is closed by default. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
+- One window. The sidebar and the palette open files inside it. The sidebar is closed by default and reaches the top of the window. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
 - The root is the folder of the first opened file. Opening a file outside it changes the root. The sidebar lists `.md`, `.markdown` and `.mdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
 - Hidden files, `node_modules`, `bower_components`, build caches and folders named `Library` are left out. Of the home folder, anything above it and the top folders of the disk, only the top level is listed: walking it would take long and bring up permission requests. The list stops at 20,000 files.
 - The palette lists the files opened since launch first until you type, then fuzzy-matches names. Content search uses the same palette and opens the file at the match. It also sees unsaved text. It skips files not downloaded from iCloud, because reading them would download them. It shows up to 20 matches of a file and 200 in all.
@@ -89,7 +98,10 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 
 | Keys | Action |
 |---|---|
-| `⌘O` | open a file |
+| `⌘N` / `⌘O` | new file / open a file |
+| `⇧⌘T` | reopen the closed tab |
+| `⌃Tab` / `⌃⇧Tab` | next / previous tab |
+| `⌘[` / `⌘]` | back / forward |
 | `⌘P` | go to file |
 | `⇧⌘F` | search in all files |
 | `⌘F` | find in document |
@@ -97,21 +109,22 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 | `⌘B` | toggle the sidebar |
 | `⌘S` | save |
 | `⌘+` / `⌘−` / `⌘0` | text size |
-| `⌘,` | settings, and back |
+| `⌘,` | settings, and close them |
 
-`⌘B` belongs to the sidebar, so there is no shortcut for bold. Other standard keys, such as `⌘W` and `⌘Z`, work as everywhere and are not listed.
+`⌘B` belongs to the sidebar, so there is no shortcut for bold. Other standard keys, such as `⌘Z`, `⌘W` for a tab, `⇧⌘W` for the window and `⌘1` to `⌘9` for tabs, work as everywhere and are not listed.
 
 ## Opening and saving
 
 - The open panel offers the same files as the sidebar. Plain text is not among them: read as Markdown, its `#` turn into headings and its indents into code.
 - Started without a file, the app asks for one. Cancel quits, because there is nothing to show.
 - Saving is explicit. This is a viewer first, and a stray key press must not change a file.
-- Unsaved text stays in memory when you switch files, together with the caret and the page position. A dot marks it in the title and the sidebar. Undoing back to the saved text removes the dot. The undo history does not survive the switch.
-- Closing the window or quitting with unsaved text asks about each file.
+- Every tab keeps its own unsaved text, caret, page position and undo history. A dot marks unsaved text in the tab and the sidebar. Undoing back to the saved text removes the dot.
+- Closing a tab with unsaved text asks about it; closing the window or quitting asks about each file.
+- `⌘N` asks for a place only on the first save. Closing it while it is empty asks nothing.
 - A path that does not exist opens an empty page. The file appears only when it is saved.
 - When another program changes the open file, the page updates in place. With unsaved edits the app asks, once per change, and keeping your version is the default. Saving over someone else's change also asks.
 - A deleted file stays open and counts as unsaved, because the only copy is in memory. A listed file that is gone shows an error, not an empty page.
 
 ## Out of scope
 
-Tabs, export, Mermaid, math, plugins, a settings window.
+Export, Mermaid, math, plugins, a settings window.

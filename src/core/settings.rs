@@ -24,8 +24,14 @@ impl Theme {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    NewFile,
     OpenFile,
+    ReopenTab,
     Save,
+    NextTab,
+    PreviousTab,
+    Back,
+    Forward,
     GoToFile,
     SearchFiles,
     ToggleSidebar,
@@ -52,9 +58,15 @@ impl Action {
     }
 }
 
-const ACTIONS: [(Action, &str, &str); 12] = [
+const ACTIONS: [(Action, &str, &str); 18] = [
+    (Action::NewFile, "New file", "⌘N"),
     (Action::OpenFile, "Open file", "⌘O"),
     (Action::Save, "Save", "⌘S"),
+    (Action::ReopenTab, "Reopen closed tab", "⇧⌘T"),
+    (Action::NextTab, "Next tab", "⌃Tab"),
+    (Action::PreviousTab, "Previous tab", "⌃⇧Tab"),
+    (Action::Back, "Back", "⌘["),
+    (Action::Forward, "Forward", "⌘]"),
     (Action::GoToFile, "Go to file", "⌘P"),
     (Action::SearchFiles, "Search in all files", "⇧⌘F"),
     (Action::ToggleSidebar, "Toggle sidebar", "⌘B"),
@@ -67,9 +79,19 @@ const ACTIONS: [(Action, &str, &str); 12] = [
     (Action::Settings, "Settings", "⌘,"),
 ];
 
-const FIXED: [(&str, &str); 8] = [
+const FIXED: [(&str, &str); 18] = [
     ("Quit", "⌘Q"),
-    ("Close", "⌘W"),
+    ("Close Tab", "⌘W"),
+    ("Close Window", "⇧⌘W"),
+    ("Tab 1", "⌘1"),
+    ("Tab 2", "⌘2"),
+    ("Tab 3", "⌘3"),
+    ("Tab 4", "⌘4"),
+    ("Tab 5", "⌘5"),
+    ("Tab 6", "⌘6"),
+    ("Tab 7", "⌘7"),
+    ("Tab 8", "⌘8"),
+    ("Tab 9", "⌘9"),
     ("Undo", "⌘Z"),
     ("Redo", "⇧⌘Z"),
     ("Cut", "⌘X"),
@@ -256,6 +278,7 @@ impl fmt::Display for Shortcut {
             .iter()
             .find(|(name, key)| *key == self.key && !name.is_ascii());
         match (named, self.key) {
+            (_, '\t') => out.write_str("Tab"),
             (Some((name, _)), _) => out.write_str(name),
             (None, ' ') => out.write_str("Space"),
             (None, '`') => out.write_str("Backtick"),
@@ -768,7 +791,8 @@ mod tests {
         assert_eq!(keys("⌘+").as_deref(), Some("⌘+"));
         assert_eq!(keys("Cmd++").as_deref(), Some("⌘+"));
         assert_eq!(keys("⌘−").as_deref(), Some("⌘-"));
-        assert_eq!(keys("Ctrl+Tab").as_deref(), Some("⌃⇥"));
+        assert_eq!(keys("Ctrl+Tab").as_deref(), Some("⌃Tab"));
+        assert_eq!(keys("⌃⇧⇥").as_deref(), Some("⌃⇧Tab"));
         assert_eq!(keys("⌥⌘←").as_deref(), Some("⌥⌘←"));
         assert_eq!(keys("F5").as_deref(), Some("F5"));
         assert_eq!(keys("⌘\\|").as_deref(), Some("⌘|"));

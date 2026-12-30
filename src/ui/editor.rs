@@ -26,7 +26,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize,
-    NSString, NSUInteger, NSURL, NSUndoManagerDidRedoChangeNotification,
+    NSString, NSUInteger, NSURL, NSUndoManager, NSUndoManagerDidRedoChangeNotification,
     NSUndoManagerDidUndoChangeNotification,
 };
 
@@ -98,6 +98,7 @@ pub struct Ivars {
     waiting: RefCell<Option<(Action, Range<usize>)>>,
     on_form: OnceCell<FormHandler>,
     form_note: RefCell<Option<FormNote>>,
+    undo: OnceCell<Retained<NSUndoManager>>,
 }
 
 #[derive(Default)]
@@ -233,6 +234,11 @@ define_class!(
             if self.ivars().selects_drawn.get() {
                 self.redraw();
             }
+        }
+
+        #[unsafe(method_id(undoManager))]
+        fn undo_manager(&self) -> Option<Retained<NSUndoManager>> {
+            self.ivars().undo.get().filter(|_| !self.ivars().is_form.get()).cloned()
         }
 
         #[unsafe(method(undoFinished:))]
@@ -605,6 +611,7 @@ impl Editor {
         content.addTextLayoutManager(&layout);
         let ivars = Ivars::default();
         let _ = ivars.content.set(content);
+        let _ = ivars.undo.set(NSUndoManager::new(mtm));
         let this = Self::alloc(mtm).set_ivars(ivars);
         let editor: Retained<Self> =
             unsafe { msg_send![super(this), initWithFrame: frame, textContainer: &*container] };
@@ -645,7 +652,9 @@ impl Editor {
             ]
         } {
             unsafe {
-                center.addObserver_selector_name_object(&editor, sel!(undoFinished:), Some(name), None);
+                let undo = editor.ivars().undo.get();
+                let undo = undo.map(|undo| -> &AnyObject { undo.as_ref() });
+                center.addObserver_selector_name_object(&editor, sel!(undoFinished:), Some(name), undo);
             }
         }
         for name in unsafe { [NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification] } {
@@ -658,6 +667,7 @@ impl Editor {
 
     pub fn in_scroll_view(&self, mtm: MainThreadMarker, frame: NSRect) -> Retained<NSScrollView> {
         let scroll = Scroll::new(mtm, frame);
+        scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
         scroll.setMinMagnification(theme::ZOOMS[0]);
@@ -691,6 +701,16 @@ impl Editor {
         self.scroll_to_top();
         self.restyle_changes();
         self.scroll_to_top();
+    }
+
+    pub fn set_folder(&self, folder: &Path) {
+        {
+            let mut state = self.ivars().state.borrow_mut();
+            state.styler.set_folder(folder);
+            state.blocks.clear();
+        }
+        self.ivars().stale.set(true);
+        self.resize(|| self.restyle_changes());
     }
 
     fn scroll_to_top(&self) {

@@ -26,9 +26,12 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
         (
             "File",
             vec![
+                ("New", sel!(newFile:), Chosen(Action::NewFile)),
                 ("Open…", sel!(openDocument:), Chosen(Action::OpenFile)),
+                ("Reopen Closed Tab", sel!(reopenTab:), Chosen(Action::ReopenTab)),
                 ("Save", sel!(saveDocument:), Chosen(Action::Save)),
-                ("Close", sel!(performClose:), Fixed("⌘W")),
+                ("Close Tab", sel!(closeTab:), Fixed("⌘W")),
+                ("Close Window", sel!(performClose:), Fixed("⇧⌘W")),
             ],
         ),
         (
@@ -55,6 +58,10 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
                     Chosen(Action::SearchFiles),
                 ),
                 ("Files Sidebar", sel!(toggleFiles:), Chosen(Action::ToggleSidebar)),
+                ("Back", sel!(goBack:), Chosen(Action::Back)),
+                ("Forward", sel!(goForward:), Chosen(Action::Forward)),
+                ("Next Tab", sel!(nextTab:), Chosen(Action::NextTab)),
+                ("Previous Tab", sel!(previousTab:), Chosen(Action::PreviousTab)),
             ],
         ),
         (
@@ -75,6 +82,9 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
             };
             add_item(&menu, title, action, shortcut);
         }
+        if title == "Go" {
+            add_tab_numbers(&menu);
+        }
         if title == "View" {
             add_same_key(&menu, settings);
             add_themes(&menu, mtm, settings.theme);
@@ -86,7 +96,8 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
     bar
 }
 
-const SHIFTED: [(char, char); 21] = [
+const SHIFTED: [(char, char); 22] = [
+    ('\t', '\u{19}'),
     ('`', '~'),
     ('1', '!'),
     ('2', '@'),
@@ -142,6 +153,16 @@ fn add_item(menu: &NSMenu, title: &str, action: Sel, shortcut: Option<Shortcut>)
         item.setKeyEquivalentModifierMask(mask);
     }
     item
+}
+
+fn add_tab_numbers(menu: &NSMenu) {
+    for number in 1..=9 {
+        let shortcut = Shortcut::parse(&format!("⌘{number}"));
+        let item = add_item(menu, &format!("Tab {number}"), sel!(chooseTab:), shortcut);
+        item.setTag(number - 1);
+        item.setHidden(true);
+        item.setAllowsKeyEquivalentWhenHidden(true);
+    }
 }
 
 fn add_same_key(menu: &NSMenu, settings: &Settings) {

@@ -9,7 +9,7 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 
 ## Opening and applying
 
-- `⌘,` opens the page in the same window and goes back when pressed again. The sidebar keeps its folder: this is a side trip, not a new project. With nothing to go back to, the app asks for a file.
+- `⌘,` opens the page in a tab and closes it when pressed again. The sidebar keeps its folder: this is a side trip, not a new project. With nothing to go back to, the app asks for a file.
 - The page is a form, not a text to edit: people should not type `⌘` or care about backticks. A click on a checkbox chooses, a click on a shortcut waits for the new keys, `⌫` turns it off and `Esc` leaves it. A round arrow beside a changed shortcut brings back the usual one; it shows only there, because elsewhere it has nothing to do.
 - There is no undo here: a click changes a setting, and another click changes it back. If a save fails, the page returns to the values that are in force.
 - While the page waits for keys, the shortcut shows its backticks and a caret, like any code that is being edited. The text beside it says what to press, or why a key was refused: the answer belongs where the eyes are, not in the title of the window.
@@ -20,7 +20,7 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 ## Reading
 
 - The file is read line by line, and every line stands alone: a checkbox with the name of a theme, a table row with the name of an action. Order, headings and other text do not matter, so people may add notes, and one mistake does not cost the rest. Lines inside a closed code block are examples and do not count.
-- A shortcut needs `⌘` or `⌃`, otherwise it would take a letter away from typing. Function keys may stand alone. Shortcuts that every Mac app shares, such as `⌘C` and `⌘W`, cannot be taken.
+- A shortcut needs `⌘` or `⌃`, otherwise it would take a letter away from typing. Function keys may stand alone. Shortcuts that every Mac app shares, such as `⌘C` and `⌘W`, and the numbers of tabs cannot be taken.
 - An action keeps its usual shortcut when its line is missing or wrong. If another action took that shortcut, it stays without one. Mistakes made in the file by hand are explained while the page is open.
 - A file that cannot be recognized at all, for example half written by another program, changes nothing while the app runs.
 

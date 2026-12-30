@@ -15,6 +15,8 @@ mod ruler;
 mod scroll;
 pub mod settings;
 pub mod sidebar;
+mod stage;
 mod styler;
 mod tables;
+pub mod tabs;
 mod theme;

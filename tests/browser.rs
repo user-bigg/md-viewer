@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -15,7 +15,7 @@ use md_viewer::ui::{
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSControlTextEditingDelegate, NSFont, NSFontAttributeName,
-    NSTextField, NSTextInputClient, NSTextView, NSView, NSWindow, NSWindowStyleMask,
+    NSTextField, NSTextInputClient, NSTextView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSIndexSet, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString};
 
@@ -34,6 +34,10 @@ impl Ask for Never {
         panic!("asked about {name}")
     }
 
+    fn where_to_save(&self, _usual: &Path) -> Option<PathBuf> {
+        panic!("asked for a place")
+    }
+
     fn show_error(&self, title: &str, reason: &str) {
         panic!("{title}: {reason}")
     }
@@ -42,7 +46,6 @@ impl Ask for Never {
 struct Desk {
     folder: PathBuf,
     window: Retained<NSWindow>,
-    editor: Retained<Editor>,
     files: Rc<Files>,
     browser: Rc<Browser>,
 }
@@ -58,6 +61,10 @@ impl Desk {
             let soon = NSDate::dateWithTimeIntervalSinceNow(0.005);
             NSRunLoop::currentRunLoop().runUntilDate(&soon);
         }
+    }
+
+    fn editor(&self) -> Retained<Editor> {
+        self.files.editor().unwrap()
     }
 
     fn rows(&self) -> Vec<String> {
@@ -118,14 +125,11 @@ fn main() {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
-    let editor = Editor::new(mtm, frame);
-    let page: Retained<NSView> = editor.in_scroll_view(mtm, frame).into_super();
-    let files = Files::new(window.clone(), editor.clone(), Box::new(Never), || {});
-    let browser = Browser::new(mtm, window.clone(), page, files.clone(), frame);
+    let files = Files::new(mtm, window.clone(), Box::new(Never), || {});
+    let browser = Browser::new(mtm, window.clone(), files.clone(), frame);
     let desk = Desk {
         folder,
         window,
-        editor,
         files,
         browser,
     };
@@ -140,25 +144,25 @@ fn main() {
 
 fn sidebar(desk: &Desk) {
     assert!(!desk.browser.is_sidebar_open(), "the sidebar is closed at first");
-    let width = desk.editor.frame().size.width;
+    let width = desk.editor().frame().size.width;
     desk.browser.toggle_sidebar();
     desk.wait("the list", || !desk.rows().is_empty());
     assert_eq!(desk.rows(), ["docs", "note 2", "note 10", "README"]);
-    assert!(desk.editor.frame().size.width < width - 200.0);
+    assert!(desk.editor().frame().size.width < width - 200.0);
     let list = desk.browser.sidebar().list();
     assert_eq!(list.selectedRow(), 3, "the open file is selected");
 
     desk.select("note 2");
-    assert_eq!(desk.editor.source(), "two");
-    desk.editor.setEditable(true);
+    assert_eq!(desk.editor().source(), "two");
+    desk.editor().setEditable(true);
     unsafe {
-        desk.editor
+        desk.editor()
             .insertText_replacementRange(&NSString::from_str("edited "), NSRange::new(0, 0));
     }
     assert_eq!(desk.rows()[1], "note 2 •", "a dot marks unsaved text");
     desk.select("README");
     assert_eq!(desk.rows()[1], "note 2 •", "also when another file is open");
-    assert_eq!(desk.editor.source(), "# Readme\n");
+    assert_eq!(desk.editor().source(), "# Readme\n");
 
     desk.files.open(&desk.folder.join("work/docs/deep/api.md"));
     assert_eq!(
@@ -180,11 +184,11 @@ fn sidebar(desk: &Desk) {
     let docs = list.itemAtRow(0).unwrap();
     unsafe { list.collapseItem(Some(&docs)) };
     unsafe {
-        desk.editor
+        desk.editor()
             .insertText_replacementRange(&NSString::from_str("x"), NSRange::new(0, 0));
     }
     assert_eq!(desk.rows()[1], "new", "a folder stays collapsed while typing");
-    desk.editor.undoManager().unwrap().undo();
+    desk.editor().undoManager().unwrap().undo();
 
     desk.files.open(&desk.folder.join("other/alone.md"));
     desk.wait("the other folder", || desk.rows() == ["alone"]);
@@ -193,7 +197,7 @@ fn sidebar(desk: &Desk) {
     desk.browser.toggle_sidebar();
     assert!(!desk.browser.is_sidebar_open());
     assert_eq!(
-        desk.editor.frame().size.width,
+        desk.editor().frame().size.width,
         width,
         "the page takes the whole window again"
     );
@@ -214,7 +218,7 @@ fn palette(desk: &Desk) {
     desk.wait("the third note", || desk.found().len() == 3);
     desk.press(sel!(insertNewline:));
     assert!(!palette.is_open());
-    assert_eq!(desk.editor.source(), "ten");
+    assert_eq!(desk.editor().source(), "ten");
 
     desk.browser.open_palette(Mode::Names);
     palette.type_query("zzz");
@@ -223,7 +227,7 @@ fn palette(desk: &Desk) {
     assert!(palette.is_open(), "nothing to open");
     desk.press(sel!(cancelOperation:));
     assert!(!palette.is_open());
-    assert_eq!(desk.editor.source(), "ten");
+    assert_eq!(desk.editor().source(), "ten");
 }
 
 fn content_search(desk: &Desk) {
@@ -235,20 +239,20 @@ fn content_search(desk: &Desk) {
     palette.type_query("слово");
     desk.wait("the word", || desk.found() == ["docs/deep/api.md"]);
     desk.press(sel!(insertNewline:));
-    assert!(desk.editor.source().starts_with("first"));
+    assert!(desk.editor().source().starts_with("first"));
     assert_eq!(
-        desk.editor.selectedRange(),
+        desk.editor().selectedRange(),
         NSRange::new(14, 5),
         "the found text is selected"
     );
-    assert!(!desk.editor.isEditable(), "searching keeps reading mode");
+    assert!(!desk.editor().isEditable(), "searching keeps reading mode");
     assert!(desk.window.title().to_string().starts_with("api.md"));
     fs::write(desk.folder.join("work/docs/bold.md"), "**bold** text").unwrap();
     desk.browser.open_palette(Mode::Contents);
     palette.type_query("bold");
     desk.wait("the bold word", || desk.found() == ["docs/bold.md"]);
     desk.press(sel!(insertNewline:));
-    let storage = unsafe { desk.editor.textStorage() }.unwrap();
+    let storage = unsafe { desk.editor().textStorage() }.unwrap();
     let marker =
         unsafe { storage.attribute_atIndex_effectiveRange(NSFontAttributeName, 0, std::ptr::null_mut()) };
     let size = marker.unwrap().downcast::<NSFont>().unwrap().pointSize();

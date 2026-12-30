@@ -8,7 +8,11 @@ use std::{
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
 
-use super::{editor::FormEvent, files::Files, menu};
+use super::{
+    editor::FormEvent,
+    files::{Files, SettingsPage},
+    menu,
+};
 use crate::core::{
     files,
     settings::{self, Action, Settings, Shortcut, Theme},
@@ -45,6 +49,7 @@ impl Preferences {
             notify,
         });
         preferences.follow_form();
+        preferences.supply_page();
         preferences.watch();
         let text = preferences.read();
         *preferences.current.borrow_mut() = Settings::parse(text.as_deref().unwrap_or_default());
@@ -56,8 +61,12 @@ impl Preferences {
     fn follow_form(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.files
-            .editor()
             .on_form(move |event| weak.upgrade().and_then(|preferences| preferences.answer(event)));
+    }
+
+    fn supply_page(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.files.on_settings_page(move || weak.upgrade()?.page());
     }
 
     fn answer(&self, event: FormEvent) -> Option<String> {
@@ -84,7 +93,7 @@ impl Preferences {
         if refusal.is_some() {
             return refusal;
         }
-        let editor = self.files.editor();
+        let editor = self.files.editor()?;
         let before = editor.source();
         editor.change_to(&settings::with_shortcut(&editor.source(), action, shortcut));
         self.keep(&before);
@@ -95,7 +104,9 @@ impl Preferences {
         if !self.files.save() {
             let in_force = self.whole_text().map(|text| settings::completed(&text));
             let page = in_force.as_deref().unwrap_or(before);
-            self.files.editor().change_to(page);
+            if let Some(editor) = self.files.editor() {
+                editor.change_to(page);
+            }
             self.files.show_state();
         }
         self.reload();
@@ -133,10 +144,16 @@ impl Preferences {
 
     pub fn toggle_document(&self) -> bool {
         if self.files.is_settings_open() {
-            let recent = self.files.recent_paths();
-            let mut others = recent.iter().skip(1);
-            let previous = others.find(|path| self.files.can_open(path));
-            return previous.is_some_and(|path| self.files.open_existing(path));
+            if self.files.tab_count() == 1 {
+                let recent = self.files.recent_paths();
+                let mut others = recent.iter().skip(1);
+                let previous = others.find(|path| path.is_file() && !files::same_file(path, &self.path));
+                if !previous.is_some_and(|path| self.files.open(path)) {
+                    return false;
+                }
+            }
+            self.files.close_settings();
+            return true;
         }
         self.open();
         true
@@ -150,24 +167,9 @@ impl Preferences {
             );
             return;
         }
-        if !self.path.exists() {
-            self.files
-                .open_draft(&self.path, Settings::default().to_text(), false);
-            return;
-        }
-        if let Some(text) = self.whole_text() {
-            let whole = settings::completed(&text);
-            if whole == text {
-                self.files.open(&self.path);
-            } else {
-                self.files.open_draft(&self.path, whole, false);
-            }
-            return;
-        }
-        let text = self.read().unwrap_or_default();
-        self.files
-            .open_draft(&self.path, Settings::parse(&text).to_text(), true);
-        if self.files.is_settings_open() && !self.files.is_edited() {
+        let is_damaged = self.path.exists() && self.whole_text().is_none();
+        self.files.open(&self.path);
+        if is_damaged && self.files.is_settings_open() && !self.files.is_edited() {
             self.files.show_problem(
                 "The settings file is damaged",
                 "Everything that could be read is here, the rest has its usual value. The first \
@@ -176,13 +178,27 @@ impl Preferences {
         }
     }
 
+    fn page(&self) -> Option<SettingsPage> {
+        let page = |text, keeps_copy| Some(SettingsPage { text, keeps_copy });
+        if !self.path.exists() {
+            return page(Settings::default().to_text(), false);
+        }
+        if let Some(text) = self.whole_text() {
+            let whole = settings::completed(&text);
+            return page(whole, false).filter(|page| page.text != text);
+        }
+        let text = self.read()?;
+        page(Settings::parse(&text).to_text(), true)
+    }
+
     pub fn choose(&self, theme: Theme) {
         let text = self.whole_text();
         if text.is_none() && self.path.exists() && !self.files.is_settings_open() {
             self.open();
         }
-        if self.files.is_settings_open() {
-            let editor = self.files.editor();
+        if self.files.is_settings_open()
+            && let Some(editor) = self.files.editor()
+        {
             let before = editor.source();
             editor.change_to(&settings::with_theme(&editor.source(), theme));
             self.keep(&before);

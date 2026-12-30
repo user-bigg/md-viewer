@@ -13,17 +13,17 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
-    NSBackingStoreType, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSTextFinderAction, NSTextView, NSView,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSTextFinderAction, NSTextView,
+    NSTitlebarSeparatorStyle, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSUserDefaults, ns_string,
+    NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSUndoManager, NSUserDefaults,
+    ns_string,
 };
 
 use super::{
     alerts::Alerts,
     browser::Browser,
-    editor::Editor,
     files::Files,
     palette::Mode,
     settings::{self, Preferences},
@@ -98,12 +98,69 @@ define_class!(
             self.ivars().is_closing.set(may_close);
             may_close
         }
+
+        #[unsafe(method_id(windowWillReturnUndoManager:))]
+        fn undo_manager(&self, _window: &NSWindow) -> Option<Retained<NSUndoManager>> {
+            self.files().editor().and_then(|editor| editor.undoManager())
+        }
     }
 
     impl AppDelegate {
         #[unsafe(method(openDocument:))]
         fn open_document(&self, _sender: Option<&AnyObject>) {
             self.choose_file();
+        }
+
+        #[unsafe(method(newFile:))]
+        fn new_file(&self, _sender: Option<&AnyObject>) {
+            self.files().open_new();
+        }
+
+        #[unsafe(method(closeTab:))]
+        fn close_tab(&self, sender: Option<&AnyObject>) {
+            let app = NSApplication::sharedApplication(self.mtm());
+            let own = self.files().window();
+            let front = app.keyWindow().filter(|window| **window != *own);
+            if let Some(front) = front {
+                front.performClose(sender);
+            } else if self.files().tab_count() > 1 {
+                self.files().close_current();
+            } else {
+                own.performClose(sender);
+            }
+        }
+
+        #[unsafe(method(reopenTab:))]
+        fn reopen_tab(&self, _sender: Option<&AnyObject>) {
+            self.files().reopen();
+        }
+
+        #[unsafe(method(nextTab:))]
+        fn next_tab(&self, _sender: Option<&AnyObject>) {
+            self.files().next_tab(false);
+        }
+
+        #[unsafe(method(previousTab:))]
+        fn previous_tab(&self, _sender: Option<&AnyObject>) {
+            self.files().next_tab(true);
+        }
+
+        #[unsafe(method(chooseTab:))]
+        fn choose_tab(&self, sender: Option<&NSMenuItem>) {
+            let index = sender.and_then(|item| usize::try_from(item.tag()).ok());
+            if let Some(index) = index {
+                self.files().choose_tab(index);
+            }
+        }
+
+        #[unsafe(method(goBack:))]
+        fn go_back(&self, _sender: Option<&AnyObject>) {
+            self.files().step(true);
+        }
+
+        #[unsafe(method(goForward:))]
+        fn go_forward(&self, _sender: Option<&AnyObject>) {
+            self.files().step(false);
         }
 
         #[unsafe(method(saveDocument:))]
@@ -115,8 +172,8 @@ define_class!(
 
         #[unsafe(method(toggleSettings:))]
         fn toggle_settings(&self, _sender: Option<&AnyObject>) {
-            if !self.preferences().toggle_document() {
-                self.choose_file();
+            if !self.preferences().toggle_document() && self.choose_file() {
+                self.files().close_settings();
             }
         }
 
@@ -160,13 +217,13 @@ define_class!(
 
         #[unsafe(method(makeBigger:))]
         fn make_bigger(&self, _sender: Option<&AnyObject>) {
-            let now = self.editor().zoom();
+            let now = self.files().zoom();
             self.set_zoom(theme::ZOOMS.into_iter().find(|zoom| *zoom > now + 0.01));
         }
 
         #[unsafe(method(makeSmaller:))]
         fn make_smaller(&self, _sender: Option<&AnyObject>) {
-            let now = self.editor().zoom();
+            let now = self.files().zoom();
             self.set_zoom(theme::ZOOMS.into_iter().rev().find(|zoom| *zoom < now - 0.01));
         }
 
@@ -209,19 +266,17 @@ impl AppDelegate {
             .expect("files are set before the app runs")
     }
 
-    fn editor(&self) -> &Editor {
-        self.files().editor()
-    }
-
     fn set_zoom(&self, zoom: Option<f64>) {
         if let Some(zoom) = zoom {
-            self.editor().set_zoom(zoom);
+            self.files().set_zoom(zoom);
             NSUserDefaults::standardUserDefaults().setDouble_forKey(zoom, ns_string!("Zoom"));
         }
     }
 
     fn find(&self, action: NSTextFinderAction) {
-        let editor = self.editor();
+        let Some(editor) = self.files().editor() else {
+            return;
+        };
         let is_typing = editor
             .window()
             .and_then(|window| window.firstResponder())
@@ -229,7 +284,7 @@ impl AppDelegate {
         if let Some(window) = editor.window()
             && (action == NSTextFinderAction::ShowFindInterface || !is_typing)
         {
-            window.makeFirstResponder(Some(editor));
+            window.makeFirstResponder(Some(&editor));
         }
         let item = NSMenuItem::new(self.mtm());
         item.setTag(action.0);
@@ -257,7 +312,7 @@ impl AppDelegate {
         let types: Vec<_> = EXTENSIONS.into_iter().map(NSString::from_str).collect();
         #[allow(deprecated)]
         panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
-        if let Some(folder) = self.files().current_folder() {
+        if let Some(folder) = self.files().work_folder() {
             let folder = NSString::from_str(&folder.to_string_lossy());
             panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&folder, true)));
         }
@@ -287,12 +342,8 @@ pub fn run(path: Option<&Path>) -> bool {
     let frame = NSRect::new(NSPoint::ZERO, NSSize::new(960.0, 760.0));
     let window = window(mtm, frame);
     window.setTitle(ns_string!("MD Viewer"));
-    let editor = Editor::new(mtm, frame);
-    let scroll = editor.in_scroll_view(mtm, frame);
-
-    let files = Files::new(window.clone(), editor, Box::new(Alerts(mtm)), disk_changed);
-    let page: Retained<NSView> = scroll.clone().into_super();
-    let browser = Browser::new(mtm, window.clone(), page, files.clone(), frame);
+    let files = Files::new(mtm, window.clone(), Box::new(Alerts(mtm)), disk_changed);
+    let browser = Browser::new(mtm, window.clone(), files.clone(), frame);
     let _ = delegate.ivars().files.set(files.clone());
     let _ = delegate.ivars().browser.set(browser);
     let preferences = Preferences::new(mtm, files.clone(), settings::usual_path(), disk_changed);
@@ -306,17 +357,17 @@ pub fn run(path: Option<&Path>) -> bool {
     let column = NSUserDefaults::standardUserDefaults().doubleForKey(ns_string!("Column"));
     if column > 0.0 {
         let column = column.clamp(theme::NARROW_COLUMN, theme::FULL_COLUMN);
-        files.editor().set_column_width(column);
+        files.set_column_width(column);
     }
-    files.editor().on_column_change(|width| {
+    files.on_column_change(|width| {
         NSUserDefaults::standardUserDefaults().setDouble_forKey(width, ns_string!("Column"));
     });
     if theme::ZOOMS.contains(&zoom) {
-        files.editor().set_zoom(zoom);
+        files.set_zoom(zoom);
     }
     remember_frame(&window, ns_string!("Window"));
     window.makeKeyAndOrderFront(None);
-    window.makeFirstResponder(Some(&scroll));
+    files.focus_page();
     app.activate();
     app.run();
     true
@@ -329,11 +380,12 @@ pub fn remember_frame(window: &NSWindow, name: &NSString) {
     window.setFrameAutosaveName(name);
 }
 
-fn window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
+pub fn window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
-        | NSWindowStyleMask::Resizable;
+        | NSWindowStyleMask::Resizable
+        | NSWindowStyleMask::FullSizeContentView;
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
@@ -344,6 +396,10 @@ fn window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
+    window.setTitlebarAppearsTransparent(true);
+    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+    window.setBackgroundColor(Some(&NSColor::textBackgroundColor()));
     window.setMinSize(NSSize::new(420.0, 320.0));
     window
 }

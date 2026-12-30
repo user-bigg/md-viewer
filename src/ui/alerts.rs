@@ -1,8 +1,14 @@
+use std::path::{Path, PathBuf};
+
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle};
-use objc2_foundation::NSString;
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle, NSModalResponseOK,
+    NSSavePanel,
+};
+use objc2_foundation::{NSArray, NSString, NSURL};
 
 use super::files::{Ask, Unsaved};
+use crate::core::workspace::EXTENSIONS;
 
 pub struct Alerts(pub MainThreadMarker);
 
@@ -40,6 +46,23 @@ impl Ask for Alerts {
         let title = format!("“{name}” was changed by another program");
         let text = "Saving replaces the version on disk with yours.";
         self.show(&title, text, &["Cancel", "Replace"]) == NSAlertSecondButtonReturn
+    }
+
+    fn where_to_save(&self, usual: &Path) -> Option<PathBuf> {
+        let panel = NSSavePanel::savePanel(self.0);
+        let types: Vec<_> = EXTENSIONS.into_iter().map(NSString::from_str).collect();
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
+        if let (Some(folder), Some(name)) = (usual.parent(), usual.file_name()) {
+            let folder = NSString::from_str(&folder.to_string_lossy());
+            panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&folder, true)));
+            panel.setNameFieldStringValue(&NSString::from_str(&name.to_string_lossy()));
+        }
+        if panel.runModal() != NSModalResponseOK {
+            return None;
+        }
+        let path = panel.URL()?.path()?;
+        Some(PathBuf::from(path.to_string()))
     }
 
     fn show_error(&self, title: &str, reason: &str) {

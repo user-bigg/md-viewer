@@ -191,7 +191,9 @@ impl Sidebar {
         outline.setIndentationPerLevel(14.0);
         outline.setBackgroundColor(&NSColor::clearColor());
 
-        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+        let below = NSSize::new(frame.size.width, height - theme::TAB_BAR);
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, below));
+        scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);

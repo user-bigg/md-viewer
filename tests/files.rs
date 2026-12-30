@@ -8,8 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use md_viewer::core::files;
 use md_viewer::core::settings::{Action, Settings, Theme};
 use md_viewer::ui::{
+    app,
     editor::Editor,
     files::{Ask, Files, Unsaved},
     menu,
@@ -18,7 +20,8 @@ use md_viewer::ui::{
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFont,
-    NSFontAttributeName, NSTextInputClient, NSTextSelectionDataSource, NSWindow, NSWindowStyleMask,
+    NSFontAttributeName, NSTextInputClient, NSTextSelectionDataSource, NSWindow, NSWindowButton,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSDate, NSNotFound, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
@@ -33,6 +36,7 @@ struct Answers {
     unsaved: Rc<Cell<Option<Unsaved>>>,
     reload: Rc<Cell<bool>>,
     overwrite: Rc<Cell<bool>>,
+    place: Rc<RefCell<Option<PathBuf>>>,
     asked: Rc<RefCell<Vec<String>>>,
     meanwhile: Rc<RefCell<Option<Event>>>,
 }
@@ -66,6 +70,11 @@ impl Ask for Answers {
         self.overwrite.get()
     }
 
+    fn where_to_save(&self, usual: &Path) -> Option<PathBuf> {
+        self.note(format!("where {}", usual.file_name().unwrap().display()));
+        self.place.borrow().clone()
+    }
+
     fn show_error(&self, title: &str, reason: &str) {
         self.note(format!("{title}: {reason}"));
     }
@@ -74,7 +83,6 @@ impl Ask for Answers {
 struct Desk {
     folder: PathBuf,
     window: Retained<NSWindow>,
-    editor: Retained<Editor>,
     files: Rc<Files>,
     answers: Answers,
 }
@@ -95,20 +103,31 @@ impl Desk {
             )
         };
         unsafe { window.setReleasedWhenClosed(false) };
-        let editor = Editor::new(mtm, frame);
-        window.setContentView(Some(&editor.in_scroll_view(mtm, frame)));
         let answers = Answers::default();
         let changed = || {
             DISK_CHANGES.fetch_add(1, Ordering::Relaxed);
         };
-        let files = Files::new(window.clone(), editor.clone(), Box::new(answers.clone()), changed);
+        let files = Files::new(mtm, window.clone(), Box::new(answers.clone()), changed);
+        window.setContentView(Some(&files.page()));
         Self {
             folder,
             window,
-            editor,
             files,
             answers,
         }
+    }
+
+    fn editor(&self) -> Retained<Editor> {
+        self.files.editor().unwrap()
+    }
+
+    fn tabs(&self) -> Vec<String> {
+        let tabs = self.files.bar().shown();
+        let named = tabs.iter().map(|tab| match tab.is_current() {
+            true => format!("[{}]", tab.text()),
+            false => tab.text(),
+        });
+        named.collect()
     }
 
     fn file(&self, name: &str, text: &str) -> PathBuf {
@@ -117,25 +136,37 @@ impl Desk {
         path
     }
 
+    fn top_line(&self) -> (isize, f64) {
+        let clip = self.editor().enclosingScrollView().unwrap().contentView();
+        let manager = self.editor().textLayoutManager().unwrap();
+        let top = clip.bounds().origin.y - 48.0;
+        let line = manager
+            .textLayoutFragmentForPosition(NSPoint::new(100.0, top))
+            .unwrap();
+        let start = line.rangeInElement().location();
+        let location = manager.offsetFromLocation_toLocation(&manager.documentRange().location(), &start);
+        (location, (line.layoutFragmentFrame().origin.y - top).round())
+    }
+
     fn type_at(&self, location: usize, text: &str) {
-        self.editor.setEditable(true);
-        self.window.makeFirstResponder(Some(&self.editor));
-        self.editor.setSelectedRange(NSRange::new(location, 0));
+        self.editor().setEditable(true);
+        self.window.makeFirstResponder(Some(&self.editor()));
+        self.editor().setSelectedRange(NSRange::new(location, 0));
         let range = NSRange::new(location, 0);
         unsafe {
-            self.editor
+            self.editor()
                 .insertText_replacementRange(&NSString::from_str(text), range);
         }
     }
 
     fn compose(&self, text: &str) {
-        self.editor.setEditable(true);
-        self.window.makeFirstResponder(Some(&self.editor));
-        self.editor.setSelectedRange(NSRange::new(0, 0));
+        self.editor().setEditable(true);
+        self.window.makeFirstResponder(Some(&self.editor()));
+        self.editor().setSelectedRange(NSRange::new(0, 0));
         let text = NSString::from_str(text);
         let nowhere = NSRange::new(NSNotFound as usize, 0);
         unsafe {
-            self.editor.setMarkedText_selectedRange_replacementRange(
+            self.editor().setMarkedText_selectedRange_replacementRange(
                 &text,
                 NSRange::new(text.length(), 0),
                 nowhere,
@@ -175,6 +206,16 @@ fn main() {
     switching_while_saving(&Desk::new(mtm, "saving2"));
     closing_during_composition(&Desk::new(mtm, "input"));
     links_and_errors(&Desk::new(mtm, "links"));
+    temporary_tab(&Desk::new(mtm, "temporary"));
+    own_undo(&Desk::new(mtm, "own-undo"));
+    closing_tabs(&Desk::new(mtm, "tabs"));
+    walking(&Desk::new(mtm, "walking"));
+    new_file(&Desk::new(mtm, "new"));
+    forgetting_closed_pages(&Desk::new(mtm, "memory"));
+    lost_in_background(&Desk::new(mtm, "lost"));
+    cancelled_quit(&Desk::new(mtm, "quit"));
+    settings_anywhere(mtm);
+    clicking_tabs(mtm);
     check_settings(mtm);
     println!("files test passed");
 }
@@ -200,7 +241,7 @@ fn saving(desk: &Desk) {
         source,
         "nothing is written before saving"
     );
-    desk.editor.undoManager().unwrap().undo();
+    desk.editor().undoManager().unwrap().undo();
     assert_eq!(desk.title(), "a.md", "undo brings the saved state back");
 
     desk.type_at(2, "!");
@@ -222,35 +263,25 @@ fn switching(desk: &Desk) {
     let (a, b) = (desk.file("a.md", &long), desk.file("b.md", "bbb"));
     desk.files.open(&a);
     desk.type_at(900, "XYZ");
-    desk.editor.scrollRangeToVisible(NSRange::new(900, 0));
-    let top_line = || {
-        let clip = desk.editor.enclosingScrollView().unwrap().contentView();
-        let manager = desk.editor.textLayoutManager().unwrap();
-        let top = clip.bounds().origin.y - 48.0;
-        let line = manager
-            .textLayoutFragmentForPosition(NSPoint::new(100.0, top))
-            .unwrap();
-        let start = line.rangeInElement().location();
-        let location = manager.offsetFromLocation_toLocation(&manager.documentRange().location(), &start);
-        (location, (line.layoutFragmentFrame().origin.y - top).round())
-    };
+    desk.editor().scrollRangeToVisible(NSRange::new(900, 0));
+    let top_line = || desk.top_line();
     let top = top_line();
     assert!(top.0 > 300);
 
     desk.files.open(&b);
-    assert_eq!(desk.editor.source(), "bbb");
+    assert_eq!(desk.editor().source(), "bbb");
     assert_eq!(desk.title(), "b.md");
     let fresh = desk.file("fresh.md", &long);
     desk.files.open(&fresh);
-    let clip = desk.editor.enclosingScrollView().unwrap().contentView();
+    let clip = desk.editor().enclosingScrollView().unwrap().contentView();
     assert_eq!(clip.bounds().origin.y, 0.0, "a new file opens at its beginning");
     desk.files.open(&desk.folder.join("./a.md"));
     assert!(
-        desk.editor.source().contains("XYZ"),
+        desk.editor().source().contains("XYZ"),
         "unsaved text survives switching"
     );
     assert_eq!(desk.title(), "a.md •");
-    assert_eq!(desk.editor.selectedRange().location, 903);
+    assert_eq!(desk.editor().selectedRange().location, 903);
     assert_eq!(top_line(), top, "the page returns to the same line");
     assert_eq!(fs::read_to_string(&a).unwrap(), long);
 }
@@ -270,7 +301,7 @@ fn outside_changes(desk: &Desk) {
         "the change is noticed"
     );
     desk.files.check_disk();
-    assert_eq!(desk.editor.source(), "one 👍\n\nnew\n\ntwo\n");
+    assert_eq!(desk.editor().source(), "one 👍\n\nnew\n\ntwo\n");
     assert_eq!(desk.title(), "a.md");
     assert!(
         desk.answers.take().is_empty(),
@@ -281,7 +312,7 @@ fn outside_changes(desk: &Desk) {
     fs::write(&path, "theirs").unwrap();
     desk.files.check_disk();
     assert_eq!(desk.answers.take(), ["reload a.md"]);
-    assert!(desk.editor.source().starts_with("mine one"));
+    assert!(desk.editor().source().starts_with("mine one"));
     desk.files.check_disk();
     assert!(
         desk.answers.take().is_empty(),
@@ -301,13 +332,13 @@ fn outside_changes(desk: &Desk) {
     );
     desk.answers.reload.set(true);
     desk.files.check_disk();
-    assert_eq!(desk.editor.source(), "theirs 2");
+    assert_eq!(desk.editor().source(), "theirs 2");
     assert_eq!(desk.title(), "a.md");
     desk.answers.take();
 
     fs::remove_file(&path).unwrap();
     desk.files.check_disk();
-    assert_eq!(desk.editor.source(), "theirs 2", "a deleted file stays open");
+    assert_eq!(desk.editor().source(), "theirs 2", "a deleted file stays open");
     assert!(desk.files.save());
     assert_eq!(fs::read_to_string(&path).unwrap(), "theirs 2");
 }
@@ -325,9 +356,13 @@ fn switching_during_a_question(desk: &Desk) {
     }));
     desk.files.check_disk();
     assert_eq!(desk.title(), "b.md");
-    assert_eq!(desk.editor.source(), "bbb", "the answer is about the other file");
+    assert_eq!(
+        desk.editor().source(),
+        "bbb",
+        "the answer is about the other file"
+    );
     desk.files.open(&a);
-    assert_eq!(desk.editor.source(), "theirs");
+    assert_eq!(desk.editor().source(), "theirs");
     assert_eq!(desk.title(), "a.md");
 }
 
@@ -342,7 +377,7 @@ fn changing_during_a_question(desk: &Desk) {
         fs::write(&changed, "newer").unwrap();
     }));
     desk.files.check_disk();
-    assert_eq!(desk.editor.source(), "newer", "no change is missed");
+    assert_eq!(desk.editor().source(), "newer", "no change is missed");
 }
 
 fn keeping_my_version(desk: &Desk) {
@@ -351,8 +386,8 @@ fn keeping_my_version(desk: &Desk) {
     desk.type_at(0, "x");
     fs::write(&path, "theirs").unwrap();
     desk.files.check_disk();
-    desk.editor.undoManager().unwrap().undo();
-    assert_eq!(desk.editor.source(), "old");
+    desk.editor().undoManager().unwrap().undo();
+    assert_eq!(desk.editor().source(), "old");
     assert_eq!(desk.title(), "a.md •", "this text is no longer on disk");
     desk.answers.take();
     desk.answers.unsaved.set(Some(Unsaved::Cancel));
@@ -369,7 +404,7 @@ fn deleted_file(desk: &Desk) {
     assert!(!desk.files.may_close());
     desk.files.open(&b);
     desk.files.open(&a);
-    assert_eq!(desk.editor.source(), "only copy");
+    assert_eq!(desk.editor().source(), "only copy");
     assert!(desk.files.save());
     assert_eq!(desk.title(), "a.md");
     assert_eq!(fs::read_to_string(&a).unwrap(), "only copy");
@@ -382,7 +417,7 @@ fn replaced_file(desk: &Desk) {
     desk.files.check_disk();
     fs::write(&path, "new").unwrap();
     desk.files.check_disk();
-    assert_eq!(desk.editor.source(), "new");
+    assert_eq!(desk.editor().source(), "new");
     assert_eq!(desk.title(), "a.md");
     assert!(
         desk.answers.take().is_empty(),
@@ -397,14 +432,14 @@ fn change_during_composition(desk: &Desk) {
     fs::write(&path, "theirs").unwrap();
     desk.files.check_disk();
     assert_eq!(desk.answers.take(), ["reload a.md"]);
-    assert_eq!(desk.editor.source(), "にほんaaa");
+    assert_eq!(desk.editor().source(), "にほんaaa");
 }
 
 fn missing_choice(desk: &Desk) {
     let (a, b) = (desk.file("a.md", "aaa"), desk.file("b.md", "bbb"));
     desk.files.open(&a);
     fs::remove_file(&b).unwrap();
-    assert!(!desk.files.open_existing(&b));
+    assert!(!desk.files.browse(&b));
     assert!(desk.answers.take()[0].contains("Cannot open “b.md”"));
     assert_eq!(desk.title(), "a.md");
 
@@ -424,7 +459,7 @@ fn failed_save(desk: &Desk) {
     assert_eq!(desk.title(), "a.md •");
     desk.answers.unsaved.set(Some(Unsaved::Save));
     assert!(!desk.files.may_close(), "unsaved text keeps the window open");
-    assert_eq!(desk.editor.source(), "!old");
+    assert_eq!(desk.editor().source(), "!old");
 }
 
 fn undo_after_reload(desk: &Desk) {
@@ -432,7 +467,7 @@ fn undo_after_reload(desk: &Desk) {
     desk.files.open(&path);
     desk.type_at(0, "!");
     assert!(desk.files.save());
-    let undo = desk.editor.undoManager().unwrap();
+    let undo = desk.editor().undoManager().unwrap();
     undo.undo();
     assert_eq!(desk.title(), "a.md •");
     undo.redo();
@@ -444,7 +479,7 @@ fn undo_after_reload(desk: &Desk) {
     desk.files.check_disk();
     undo.undo();
     assert_eq!(
-        desk.editor.source(),
+        desk.editor().source(),
         "X",
         "old edits do not apply to the new text"
     );
@@ -455,7 +490,7 @@ fn byte_order_mark(desk: &Desk) {
     desk.files.open(&path);
     fs::write(&path, "two").unwrap();
     desk.files.check_disk();
-    assert_eq!(desk.editor.source(), "two");
+    assert_eq!(desk.editor().source(), "two");
     fs::write(&path, "\u{feff}three").unwrap();
     desk.files.check_disk();
     assert!(desk.files.save());
@@ -474,7 +509,7 @@ fn changes_in_other_files(desk: &Desk) {
     assert_eq!(fs::read_to_string(&a).unwrap(), "theirs");
     desk.files.open(&a);
     assert_eq!(desk.answers.take(), ["reload a.md"]);
-    assert_eq!(desk.editor.source(), "!a");
+    assert_eq!(desk.editor().source(), "!a");
 }
 
 fn switching_while_saving(desk: &Desk) {
@@ -529,16 +564,16 @@ fn links_and_errors(desk: &Desk) {
     let main = desk.file("main.md", "[next](other%20file.md#part) [gone](gone.md)");
     desk.file("other file.md", "other");
     desk.files.open(&main);
-    let origin = desk.editor.textContainerOrigin();
+    let origin = desk.editor().textContainerOrigin();
     let target = |x: f64| {
-        desk.editor
+        desk.editor()
             .link_at(NSPoint::new(origin.x + 80.0 + x, origin.y + 14.0))
     };
     assert_eq!(target(5.0).unwrap().1, "other%20file.md#part");
-    desk.editor.open_target("gone.md");
+    desk.editor().open_target("gone.md");
     let asked = desk.answers.take();
     assert!(asked[0].contains("Cannot open “gone.md”"), "{asked:?}");
-    desk.editor.open_target("other%20file.md#part");
+    desk.editor().open_target("other%20file.md#part");
     assert_eq!(desk.title(), "other file.md");
 
     let binary = desk.folder.join("binary.md");
@@ -546,7 +581,7 @@ fn links_and_errors(desk: &Desk) {
     assert!(!desk.files.open(&binary));
     assert!(desk.answers.take()[0].contains("UTF-8"));
     assert_eq!(
-        desk.editor.source(),
+        desk.editor().source(),
         "other",
         "a failed open keeps the current file"
     );
@@ -611,23 +646,33 @@ fn check_settings(mtm: MainThreadMarker) {
     assert_eq!(press("f", "F", 3, command | shift).as_deref(), Some("Go"));
     assert_eq!(press("/", "?", 44, command | shift).as_deref(), Some("Edit"));
     assert_eq!(press("f", "f", 3, command), None, "the usual key is free");
+    let control = NSEventModifierFlags::Control;
+    assert_eq!(press("\t", "\t", 48, control).as_deref(), Some("Go"));
+    assert_eq!(
+        press("\u{19}", "\u{19}", 48, control | shift).as_deref(),
+        Some("Go")
+    );
+    assert_eq!(press("1", "1", 18, command).as_deref(), Some("Go"));
+    assert_eq!(press("[", "[", 33, command).as_deref(), Some("Go"));
+    assert_eq!(press("w", "W", 13, command | shift).as_deref(), Some("File"));
 
     preferences.toggle_document();
-    assert!(desk.editor.source().starts_with("# Settings\n"));
+    assert!(desk.editor().source().starts_with("# Settings\n"));
     assert!(!path.exists(), "looking at the settings creates nothing");
     assert!(!desk.files.is_edited() && desk.files.may_close());
     preferences.toggle_document();
-    assert_eq!(desk.editor.source(), "page", "the same key goes back");
+    assert_eq!(desk.editor().source(), "page", "the same key goes back");
 
     preferences.toggle_document();
     let place = |part: &str| {
-        let source = desk.editor.source();
+        let source = desk.editor().source();
         source[..source.find(part).unwrap()].encode_utf16().count()
     };
     let point_of = |part: &str| {
         let range = NSRange::new(place(part), 1);
+        desk.editor().scrollRangeToVisible(range);
         let rect = unsafe {
-            desk.editor
+            desk.editor()
                 .firstRectForCharacterRange_actualRange(range, std::ptr::null_mut())
         };
         let rect = desk.window.convertRectFromScreen(rect);
@@ -642,7 +687,7 @@ fn check_settings(mtm: MainThreadMarker) {
             .unwrap()
         };
         app.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);
-        desk.editor.mouseDown(&event(NSEventType::LeftMouseDown));
+        desk.editor().mouseDown(&event(NSEventType::LeftMouseDown));
         app.discardEventsMatchingMask_beforeEvent(NSEventMask::LeftMouseUp, None);
     };
     let strike = |typed: &str, code: u16, flags: NSEventModifierFlags| {
@@ -652,18 +697,23 @@ fn check_settings(mtm: MainThreadMarker) {
         )
         .unwrap();
         if !desk.window.performKeyEquivalent(&event) {
-            desk.editor.keyDown(&event);
+            desk.editor().keyDown(&event);
         }
     };
     let none = NSEventModifierFlags::empty();
-    let note = || desk.editor.form_note().map(|note| note.text).unwrap_or_default();
+    let note = || {
+        desk.editor()
+            .form_note()
+            .map(|note| note.text)
+            .unwrap_or_default()
+    };
     let checkbox = |part: &str| {
         let point = point_of(part);
         NSPoint::new(point.x - 17.0, point.y)
     };
     click(checkbox("Dark"));
     let themes = "- [ ] Auto\n- [ ] Light\n- [x] Dark\n";
-    assert!(desk.editor.source().contains(themes), "one theme at a time");
+    assert!(desk.editor().source().contains(themes), "one theme at a time");
     assert_eq!(
         preferences.current().theme,
         Theme::Dark,
@@ -672,16 +722,16 @@ fn check_settings(mtm: MainThreadMarker) {
     assert!(app.appearance().is_some());
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        desk.editor.source(),
+        desk.editor().source(),
         "and is saved"
     );
     assert!(!desk.files.is_edited());
     click(checkbox("Dark"));
-    assert!(desk.editor.source().contains(themes), "and always one");
+    assert!(desk.editor().source().contains(themes), "and always one");
 
     for theme in ["Light", "Dark", "Auto", "Dark"] {
         click(checkbox(theme));
-        let storage = unsafe { desk.editor.textStorage() }.unwrap();
+        let storage = unsafe { desk.editor().textStorage() }.unwrap();
         for part in ["Auto\n", "Light\n", "Dark\n"] {
             let mark = place(part) - 3;
             let key = unsafe { NSFontAttributeName };
@@ -692,7 +742,7 @@ fn check_settings(mtm: MainThreadMarker) {
     }
 
     click(point_of("Settings"));
-    assert!(!desk.editor.isEditable(), "the page is for reading");
+    assert!(!desk.editor().isEditable(), "the page is for reading");
     click(point_of("⌘P"));
     assert!(note().starts_with("Press new keys"), "{}", note());
     strike("k", 40, command);
@@ -732,7 +782,7 @@ fn check_settings(mtm: MainThreadMarker) {
     assert_eq!(shown(Action::FindPrevious), "⇧⌘G");
     click(point_of("⇧⌘G"));
     let ticks = place("`⇧⌘G`");
-    let storage = unsafe { desk.editor.textStorage() }.unwrap();
+    let storage = unsafe { desk.editor().textStorage() }.unwrap();
     let size = |at: usize| {
         let key = unsafe { NSFontAttributeName };
         let font = unsafe { storage.attribute_atIndex_effectiveRange(key, at, std::ptr::null_mut()) };
@@ -742,16 +792,16 @@ fn check_settings(mtm: MainThreadMarker) {
     strike("\u{1b}", 53, none);
     assert!(size(ticks) < 1.0, "and hide after that");
     assert!(
-        !desk.editor.undoManager().is_some_and(|undo| undo.canUndo()),
+        !desk.editor().undoManager().is_some_and(|undo| undo.canUndo()),
         "a click undoes a click"
     );
 
-    let saved = desk.editor.source();
+    let saved = desk.editor().source();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
     click(checkbox("Light"));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(desk.answers.take().len(), 1, "a failed save is reported");
-    assert_eq!(desk.editor.source(), saved, "and the page shows what is true");
+    assert_eq!(desk.editor().source(), saved, "and the page shows what is true");
     assert_eq!(preferences.current().theme, Theme::Dark);
 
     desk.files.open(&page);
@@ -761,7 +811,7 @@ fn check_settings(mtm: MainThreadMarker) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(desk.answers.take().len(), 1);
     assert_eq!(
-        desk.editor.source(),
+        desk.editor().source(),
         saved,
         "the page survives when it was opened as a file"
     );
@@ -773,7 +823,7 @@ fn check_settings(mtm: MainThreadMarker) {
     let hint = |text: &str| {
         let soon = NSDate::dateWithTimeIntervalSinceNow(0.2);
         NSRunLoop::currentRunLoop().runUntilDate(&soon);
-        let hints = desk.editor.hinted_areas();
+        let hints = desk.editor().hinted_areas();
         let area = hints
             .iter()
             .find(|(_, hint)| hint == text)
@@ -782,7 +832,7 @@ fn check_settings(mtm: MainThreadMarker) {
             area.origin.x + area.size.width / 2.0,
             area.origin.y + area.size.height / 2.0,
         );
-        Some(desk.editor.convertPoint_toView(middle, None))
+        Some(desk.editor().convertPoint_toView(middle, None))
     };
     click(hint("Restore ⌘P").expect("a changed shortcut can be restored"));
     assert_eq!(shown(Action::GoToFile), "⌘P");
@@ -799,7 +849,7 @@ fn check_settings(mtm: MainThreadMarker) {
         (shown(Action::GoToFile).as_str(), key_of(3, 0).as_str()),
         ("⌘K", "k")
     );
-    assert!(desk.editor.source().contains("⌘K"), "the open page follows");
+    assert!(desk.editor().source().contains("⌘K"), "the open page follows");
 
     let half = b"\xff\xfe- [ ] Auto\n- [x] Light\n\n| Go to file | \xe2\x8c\x98J |\n| Find | \xe2\x8c";
     fs::write(&path, b"\xff\xfe\x00").unwrap();
@@ -816,11 +866,11 @@ fn check_settings(mtm: MainThreadMarker) {
     desk.answers.take();
     preferences.toggle_document();
     assert!(desk.answers.take()[0].starts_with("The settings file is damaged"));
-    let source = desk.editor.source();
+    let source = desk.editor().source();
     assert!(source.contains("- [x] Light") && source.contains("⌘J") && source.contains("| Find | `⌘F` |"));
     assert_eq!(fs::read(&path).unwrap(), half, "the file waits for a save");
     desk.files.check_disk();
-    assert_eq!(desk.editor.source(), source);
+    assert_eq!(desk.editor().source(), source);
     assert!(desk.files.save());
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
     assert_eq!(fs::read(path.with_file_name("settings.broken.md")).unwrap(), half);
@@ -858,24 +908,29 @@ fn check_settings(mtm: MainThreadMarker) {
     let second = path.with_file_name("settings.broken-2.md");
     assert_eq!(fs::read(second).unwrap(), half, "an older copy is never replaced");
 
+    desk.files.choose_tab(0);
+    desk.files.close_current();
     fs::remove_file(&page).unwrap();
     desk.files.open(&path);
+    assert_eq!(desk.tabs(), ["[Settings]"]);
     assert!(!preferences.toggle_document(), "there is nothing to go back to");
     assert_eq!(desk.answers.take(), Vec::<String>::new());
 
     let notes = "- [x] milk\n- [ ] ask about [x] boxes\n- [ ] third\n\n- [x] Auto\n- [ ] Dark\n";
     fs::write(&path, notes).unwrap();
     desk.files.check_disk();
-    assert!(desk.editor.toggle_task(place("third")));
+    let whole = desk.editor().source();
+    assert!(whole.starts_with(notes) && whole.contains("| Find |"));
+    assert!(desk.editor().toggle_task(place("third")));
     assert_eq!(
-        desk.editor.source(),
-        notes.replace("[ ] third", "[x] third"),
+        desk.editor().source(),
+        whole.replace("[ ] third", "[x] third"),
         "notes are ordinary"
     );
-    assert!(desk.editor.toggle_task(place("third")));
-    assert!(desk.editor.toggle_task(place("Dark")));
-    let dark = notes.replace("[x] Auto\n- [ ] Dark", "[ ] Auto\n- [x] Dark");
-    assert_eq!(desk.editor.source(), dark);
+    assert!(desk.editor().toggle_task(place("third")));
+    assert!(desk.editor().toggle_task(place("Dark")));
+    let dark = whole.replace("[x] Auto\n- [ ] Dark", "[ ] Auto\n- [x] Dark");
+    assert_eq!(desk.editor().source(), dark);
 
     preferences.choose(Theme::Light);
     assert_eq!(preferences.current().theme, Theme::Light);
@@ -927,4 +982,317 @@ fn check_settings(mtm: MainThreadMarker) {
     preferences.toggle_document();
     assert!(late.answers.take()[0].contains("folder"));
     app.setAppearance(None);
+}
+
+fn temporary_tab(desk: &Desk) {
+    let names = ["a.md", "b.md", "c.md", "d.md"];
+    let [a, b, c, d] = names.map(|name| desk.file(name, name));
+    desk.files.open(&a);
+    desk.files.browse(&b);
+    assert_eq!(desk.tabs(), ["a", "[b]"]);
+    desk.files.browse(&c);
+    assert_eq!(desk.tabs(), ["a", "[c]"], "the next file takes the same tab");
+    desk.type_at(0, "x");
+    desk.files.browse(&d);
+    assert_eq!(desk.tabs(), ["a", "c •", "[d]"], "an edited file keeps its tab");
+    desk.files.browse(&a);
+    assert_eq!(desk.tabs(), ["[a]", "c •", "d"], "an open file is only shown");
+    desk.files.browse(&b);
+    assert_eq!(desk.tabs(), ["a", "c •", "[b]"]);
+    desk.files.open(&b);
+    desk.files.browse(&d);
+    assert_eq!(
+        desk.tabs(),
+        ["a", "c •", "b", "[d]"],
+        "a file opened on purpose stays"
+    );
+    fs::remove_file(&d).unwrap();
+    desk.files.check_disk();
+    desk.files.browse(&a);
+    assert_eq!(desk.tabs(), ["[a]", "c •", "b", "d •"]);
+    let e = desk.file("e.md", "e");
+    desk.files.browse(&e);
+    assert_eq!(
+        desk.tabs().len(),
+        5,
+        "the only copy of a lost file is not replaced"
+    );
+}
+
+fn own_undo(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "aaa"), desk.file("b.md", "bbb"));
+    let undo = || desk.editor().undoManager().unwrap();
+    desk.files.open(&a);
+    desk.type_at(0, "1");
+    desk.files.open(&b);
+    assert!(!undo().canUndo());
+    desk.type_at(0, "2");
+    desk.files.choose_tab(0);
+    undo().undo();
+    assert_eq!(desk.editor().source(), "aaa");
+    assert_eq!(desk.tabs(), ["[a]", "b •"]);
+    desk.files.choose_tab(1);
+    assert_eq!(desk.editor().source(), "2bbb");
+    undo().undo();
+    assert_eq!(desk.tabs(), ["a", "[b]"]);
+    desk.files.choose_tab(0);
+    undo().redo();
+    assert_eq!(desk.editor().source(), "1aaa", "redo survives a switch too");
+    assert!(desk.files.save());
+    desk.files.next_tab(false);
+    undo().redo();
+    assert_eq!(desk.editor().source(), "2bbb");
+}
+
+fn closing_tabs(desk: &Desk) {
+    let names = ["a.md", "b.md", "c.md"];
+    let [a, b, c] = names.map(|name| desk.file(name, name));
+    for path in [&a, &b, &c] {
+        desk.files.open(path);
+    }
+    desk.files.choose_tab(0);
+    desk.files.choose_tab(1);
+    assert!(desk.files.close_current());
+    assert_eq!(desk.tabs(), ["[a]", "c"], "the tab used before it comes back");
+    desk.files.reopen();
+    assert_eq!(desk.tabs(), ["a", "[b]", "c"], "in its old place");
+    desk.type_at(0, "!");
+    desk.answers.unsaved.set(Some(Unsaved::Cancel));
+    assert!(!desk.files.close_current());
+    assert_eq!(desk.tabs(), ["a", "[b •]", "c"]);
+    desk.answers.unsaved.set(Some(Unsaved::Discard));
+    assert!(desk.files.close_current());
+    desk.files.reopen();
+    assert_eq!(desk.editor().source(), "b.md");
+    desk.type_at(0, "!");
+    desk.answers.unsaved.set(Some(Unsaved::Save));
+    assert!(desk.files.close_current());
+    assert_eq!(fs::read_to_string(&b).unwrap(), "!b.md");
+    fs::remove_file(&b).unwrap();
+    desk.files.reopen();
+    assert_eq!(desk.tabs(), ["[a]", "c"], "a deleted file does not come back");
+}
+
+fn walking(desk: &Desk) {
+    let long = "text\n\n".repeat(300);
+    let (a, b) = (desk.file("a.md", &long), desk.file("b.md", "bbb"));
+    let c = desk.file("c.md", "ccc");
+    desk.files.browse(&a);
+    desk.editor().scrollRangeToVisible(NSRange::new(1200, 0));
+    let before = desk.top_line();
+    assert!(before.0 > 300);
+    desk.files.browse(&b);
+    desk.files.browse(&c);
+    desk.files.step(true);
+    assert_eq!(desk.tabs(), ["[b]"]);
+    desk.files.step(true);
+    assert_eq!(desk.tabs(), ["[a]"]);
+    assert_eq!(desk.top_line(), before, "back to the same line");
+    desk.files.step(true);
+    assert_eq!(desk.tabs(), ["[a]"], "nothing is before the first page");
+    fs::remove_file(&b).unwrap();
+    desk.files.step(false);
+    assert_eq!(desk.tabs(), ["[c]"]);
+}
+
+fn new_file(desk: &Desk) {
+    let a = desk.file("a.md", "aaa");
+    desk.files.open(&a);
+    desk.files.open_new();
+    desk.files.open_new();
+    assert_eq!(desk.tabs(), ["a", "untitled", "[untitled 2]"]);
+    assert!(!desk.files.is_edited());
+    assert!(desk.files.close_current());
+    desk.files.choose_tab(1);
+    desk.type_at(0, "text");
+    assert!(!desk.files.save(), "nobody chose a place");
+    assert_eq!(desk.tabs(), ["a", "[untitled •]"]);
+    *desk.answers.place.borrow_mut() = Some(a.clone());
+    assert!(!desk.files.save(), "another tab has this file");
+    assert_eq!(fs::read_to_string(&a).unwrap(), "aaa");
+    let taken = desk.file("taken.md", "old");
+    *desk.answers.place.borrow_mut() = Some(taken.clone());
+    desk.answers.take();
+    assert!(desk.files.save());
+    assert_eq!(
+        desk.answers.take(),
+        ["where untitled.md"],
+        "the panel has asked already"
+    );
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "text");
+    assert_eq!(desk.tabs(), ["a", "[taken]"]);
+    desk.files.step(true);
+    desk.files.step(false);
+    assert_eq!(desk.tabs(), ["a", "[taken]"]);
+    desk.type_at(0, "more ");
+    assert!(desk.files.save());
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "more text");
+    assert!(desk.answers.take().is_empty());
+
+    let gallery = desk.folder.join("gallery");
+    fs::create_dir(&gallery).unwrap();
+    let picture = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/assets/earthrise.jpg");
+    fs::copy(picture, gallery.join("earth.jpg")).unwrap();
+    desk.files.open_new();
+    desk.type_at(0, "![pic](earth.jpg)\n\ntext");
+    let height = || {
+        let manager = desk.editor().textLayoutManager().unwrap();
+        manager.ensureLayoutForRange(&manager.documentRange());
+        manager.usageBoundsForTextContainer().size.height
+    };
+    let before = height();
+    *desk.answers.place.borrow_mut() = Some(gallery.join("page.md"));
+    assert!(desk.files.save());
+    assert!(
+        height() > before + 100.0,
+        "a saved page finds the pictures next to it"
+    );
+    desk.answers.take();
+}
+
+fn forgetting_closed_pages(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "aaa"), desk.file("b.md", "bbb"));
+    desk.files.open(&a);
+    let closed = objc2::rc::autoreleasepool(|_| {
+        desk.files.open(&b);
+        desk.type_at(0, "x");
+        desk.files.save();
+        let weak = objc2::rc::Weak::from_retained(&desk.editor());
+        desk.files.close_current();
+        weak
+    });
+    let started = Instant::now();
+    while closed.load().is_some() && started.elapsed() < Duration::from_secs(2) {
+        objc2::rc::autoreleasepool(|_| {
+            let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
+            NSRunLoop::currentRunLoop().runUntilDate(&soon);
+        });
+    }
+    assert!(closed.load().is_none(), "a closed page leaves memory");
+}
+
+fn lost_in_background(desk: &Desk) {
+    let [a, b, c] = ["a.md", "b.md", "c.md"].map(|name| desk.file(name, name));
+    desk.files.browse(&a);
+    desk.files.open(&b);
+    fs::remove_file(&a).unwrap();
+    desk.files.browse(&c);
+    assert_eq!(desk.tabs(), ["a •", "b", "[c]"], "the only copy stays");
+    fs::remove_file(&b).unwrap();
+    desk.answers.unsaved.set(Some(Unsaved::Discard));
+    assert!(desk.files.may_close());
+    assert_eq!(desk.answers.take(), ["unsaved a.md", "unsaved b.md"]);
+    desk.answers.unsaved.set(Some(Unsaved::Cancel));
+    desk.files.choose_tab(0);
+    assert!(!desk.files.close_current());
+    assert_eq!(desk.editor().source(), "a.md");
+}
+
+fn cancelled_quit(desk: &Desk) {
+    let (a, b) = (desk.file("a.md", "aaa"), desk.file("b.md", "bbb"));
+    desk.files.open(&a);
+    desk.files.open_new();
+    desk.type_at(0, "new");
+    desk.files.open(&b);
+    let place = desk.folder.join("saved.md");
+    *desk.answers.place.borrow_mut() = Some(place.clone());
+    desk.answers.unsaved.set(Some(Unsaved::Save));
+    assert!(desk.files.may_close());
+    assert_eq!(fs::read_to_string(&place).unwrap(), "new");
+    assert!(desk.files.close_current());
+    assert_eq!(desk.tabs(), ["a", "[saved]"]);
+    desk.type_at(0, "x");
+    assert_eq!(desk.tabs(), ["a", "[saved •]"]);
+}
+
+fn settings_anywhere(mtm: MainThreadMarker) {
+    let desk = Desk::new(mtm, "anywhere");
+    let page = desk.file("page.md", "page");
+    fs::create_dir(desk.folder.join("config")).unwrap();
+    let path = desk.file("config/settings.md", "- [x] Dark\n");
+    let preferences = Preferences::new(mtm, desk.files.clone(), path.clone(), || {});
+    desk.files.open(&page);
+    preferences.toggle_document();
+    let whole = desk.editor().source();
+    assert!(whole.contains("| Next tab |"));
+    let work = desk.files.work_folder().unwrap();
+    assert!(
+        files::same_file(&work, &desk.folder),
+        "a new file goes to the work folder"
+    );
+    preferences.toggle_document();
+    desk.files.reopen();
+    assert_eq!(desk.editor().source(), whole, "a reopened page is whole too");
+    assert!(!desk.files.is_edited());
+    desk.files.choose_tab(0);
+    preferences.choose(Theme::Light);
+    desk.files.next_tab(false);
+    let source = desk.editor().source();
+    assert!(
+        source.contains("- [x] Light") && source.contains("| Next tab |"),
+        "{source}"
+    );
+    assert!(!desk.files.is_edited());
+    preferences.toggle_document();
+    fs::write(&path, b"- [x] Light\n\xff\n").unwrap();
+    desk.files.reopen();
+    assert!(
+        desk.editor().source().contains("- [x] Light"),
+        "a damaged file is repaired"
+    );
+    assert_eq!(desk.answers.take(), Vec::<String>::new());
+    preferences.choose(Theme::Auto);
+    desk.answers.take();
+}
+
+fn clicking_tabs(mtm: MainThreadMarker) {
+    let mut desk = Desk::new(mtm, "clicks");
+    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(900.0, 700.0));
+    let window = app::window(mtm, frame);
+    let files = Files::new(mtm, window.clone(), Box::new(desk.answers.clone()), || {});
+    window.setContentView(Some(&files.page()));
+    window.setAlphaValue(0.0);
+    window.orderFrontRegardless();
+    (desk.window, desk.files) = (window, files);
+    let names = ["first.md", "second.md", "third.md"];
+    for name in names {
+        desk.files.open(&desk.file(name, name));
+    }
+    let app = NSApplication::sharedApplication(mtm);
+    let click = |index: usize, from_right: f64, count: isize| {
+        let tab = desk.files.bar().shown()[index].clone();
+        let size = tab.bounds().size;
+        let place = tab.convertPoint_toView(NSPoint::new(size.width - from_right, 16.0), None);
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, place, NSEventModifierFlags::empty(), NSProcessInfo::processInfo().systemUptime(),
+                desk.window.windowNumber(), None, 0, count, 1.0,
+            );
+            app.sendEvent(&event.unwrap());
+        }
+    };
+    let lights = desk
+        .window
+        .standardWindowButton(NSWindowButton::ZoomButton)
+        .unwrap();
+    let end = lights.convertPoint_toView(NSPoint::new(lights.bounds().size.width, 0.0), None);
+    let first = desk.files.bar().shown()[0].clone();
+    assert!(
+        first.convertPoint_toView(NSPoint::ZERO, None).x > end.x,
+        "tabs start after the lights"
+    );
+    click(0, 40.0, 1);
+    assert_eq!(desk.tabs(), ["[first]", "second", "third"]);
+    click(1, 5.0, 1);
+    assert_eq!(desk.tabs(), ["[first]", "third"], "the end of a tab closes it");
+    let other = desk.file("other.md", "other");
+    desk.files.browse(&other);
+    click(1, 40.0, 1);
+    click(1, 40.0, 2);
+    desk.files.browse(&desk.file("last.md", "last"));
+    assert_eq!(
+        desk.tabs(),
+        ["first", "other", "[last]", "third"],
+        "a double click keeps the tab"
+    );
 }

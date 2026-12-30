@@ -15,6 +15,7 @@ pub mod specials;
 pub mod style;
 pub mod table;
 pub mod table_keys;
+pub mod tabs;
 pub mod volumes;
 pub mod watch;
 pub mod workspace;

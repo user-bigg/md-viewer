@@ -15,6 +15,20 @@ pub const REVEAL_MARGIN: f64 = 24.0;
 pub const OVERDRAW: f64 = 240.0;
 pub const ZOOMS: [f64; 9] = [0.75, 0.85, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0, 2.5];
 
+pub const TAB_BAR: f64 = 38.0;
+pub const TAB_FONT: f64 = 13.0;
+pub const TAB_PADDING: f64 = 16.0;
+pub const TAB_MARK: f64 = 22.0;
+pub const TAB_MARK_GAP: f64 = 10.0;
+pub const TAB_DOT: f64 = 4.5;
+pub const TAB_CROSS: f64 = 6.0;
+pub const TAB_RULE: f64 = 22.0;
+pub const TAB_RULE_ALPHA: f64 = 0.22;
+pub const TAB_FOLDER_GAP: f64 = 5.0;
+pub const TAB_NARROWEST: f64 = 110.0;
+pub const TAB_FOLDER_NARROWEST: f64 = 16.0;
+pub const TAB_EDGE: f64 = 14.0;
+
 pub const SIDEBAR_WIDTH: f64 = 240.0;
 pub const SIDEBAR_NARROWEST: f64 = 160.0;
 pub const SIDEBAR_WIDEST: f64 = 420.0;
