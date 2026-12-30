@@ -20,7 +20,7 @@ use md_viewer::ui::{
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, sel};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFont,
-    NSFontAttributeName, NSTextInputClient, NSTextSelectionDataSource, NSWindow, NSWindowButton,
+    NSFontAttributeName, NSTextInputClient, NSTextSelectionDataSource, NSView, NSWindow, NSWindowButton,
     NSWindowStyleMask,
 };
 use objc2_foundation::{
@@ -85,6 +85,7 @@ struct Desk {
     window: Retained<NSWindow>,
     files: Rc<Files>,
     answers: Answers,
+    pressed: RefCell<Option<Retained<NSView>>>,
 }
 
 impl Desk {
@@ -114,6 +115,7 @@ impl Desk {
             window,
             files,
             answers,
+            pressed: RefCell::default(),
         }
     }
 
@@ -216,6 +218,9 @@ fn main() {
     cancelled_quit(&Desk::new(mtm, "quit"));
     settings_anywhere(mtm);
     clicking_tabs(mtm);
+    pages_beside(mtm);
+    closing_near_a_split(mtm);
+    reading_mode(&Desk::new(mtm, "reading"));
     check_settings(mtm);
     println!("files test passed");
 }
@@ -1245,15 +1250,221 @@ fn settings_anywhere(mtm: MainThreadMarker) {
     desk.answers.take();
 }
 
-fn clicking_tabs(mtm: MainThreadMarker) {
-    let mut desk = Desk::new(mtm, "clicks");
-    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(900.0, 700.0));
+fn shown_desk(mtm: MainThreadMarker, name: &str) -> Desk {
+    let mut desk = Desk::new(mtm, name);
+    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(1000.0, 700.0));
     let window = app::window(mtm, frame);
     let files = Files::new(mtm, window.clone(), Box::new(desk.answers.clone()), || {});
     window.setContentView(Some(&files.page()));
     window.setAlphaValue(0.0);
     window.orderFrontRegardless();
     (desk.window, desk.files) = (window, files);
+    desk
+}
+
+fn send(desk: &Desk, kind: NSEventType, place: NSPoint, flags: NSEventModifierFlags, count: isize) {
+    let time = NSProcessInfo::processInfo().systemUptime();
+    let number = desk.window.windowNumber();
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind, place, flags, time, number, None, 0, count, 1.0,
+    );
+    let event = event.unwrap();
+    let root = unsafe { desk.files.page().superview() }.unwrap();
+    let root = unsafe { root.superview() }.unwrap_or(root);
+    match kind {
+        NSEventType::LeftMouseDown => {
+            let view = root.hitTest(place).expect("something is under the mouse");
+            view.mouseDown(&event);
+            *desk.pressed.borrow_mut() = Some(view);
+        }
+        NSEventType::LeftMouseDragged => desk.pressed.borrow().as_ref().unwrap().mouseDragged(&event),
+        _ => desk.pressed.take().unwrap().mouseUp(&event),
+    }
+}
+
+fn pages_beside(mtm: MainThreadMarker) {
+    let desk = shown_desk(mtm, "beside");
+    let names = ["a.md", "b.md", "c.md", "d.md"];
+    for name in names {
+        desk.files.open(&desk.file(name, name));
+    }
+    let none = NSEventModifierFlags::empty();
+    let on_tab = |index: usize| {
+        let tab = desk.files.bar().shown()[index].clone();
+        tab.convertPoint_toView(NSPoint::new(20.0, 16.0), None)
+    };
+    let click = |place: NSPoint, flags| {
+        send(&desk, NSEventType::LeftMouseDown, place, flags, 1);
+        send(&desk, NSEventType::LeftMouseUp, place, flags, 1);
+    };
+    let command = NSEventModifierFlags::Command;
+    let width = || desk.editor().enclosingScrollView().unwrap().frame().size.width;
+    assert_eq!(width(), 1000.0);
+    click(on_tab(1), command);
+    assert_eq!(desk.tabs(), ["a", "[b]", "c", "d"]);
+    assert!((width() - 499.5).abs() < 1.0, "two pages share the window");
+    let left = desk.editor();
+    click(on_tab(2), command);
+    click(on_tab(0), command);
+    assert_eq!(desk.editor().source(), "a.md");
+    assert!(
+        (width() - 332.0).abs() < 2.0,
+        "only as many pages as can be read: {}",
+        width()
+    );
+    assert!(desk.editor().window().is_some() && left.window().is_some());
+    let mut frame = desk.window.frame();
+    frame.size.width = 500.0;
+    desk.window.setFrame_display(frame, true);
+    assert_eq!(width(), 500.0, "a narrow window shows the current page");
+    assert!(left.window().is_none());
+    frame.size.width = 1400.0;
+    desk.window.setFrame_display(frame, true);
+    assert!(left.window().is_some(), "the others come back");
+    assert!((width() - 349.0).abs() < 2.0, "{}", width());
+
+    assert!(desk.files.close_current());
+    assert!(
+        (width() - 466.0).abs() < 2.0,
+        "the others stay side by side: {}",
+        width()
+    );
+    click(on_tab(0), none);
+    assert_eq!(width(), 1400.0, "a plain click shows one page");
+    for index in 0..desk.files.tab_count() {
+        assert_eq!(desk.tabs()[index].contains('['), index == 0);
+    }
+
+    let from = on_tab(0);
+    let to = NSPoint::new(on_tab(2).x + 60.0, from.y);
+    send(&desk, NSEventType::LeftMouseDown, from, none, 1);
+    for step in 1..=10 {
+        let x = from.x + (to.x - from.x) * f64::from(step) / 10.0;
+        send(
+            &desk,
+            NSEventType::LeftMouseDragged,
+            NSPoint::new(x, from.y),
+            none,
+            1,
+        );
+    }
+    assert_eq!(desk.tabs(), ["c", "d", "[b]"], "a tab follows the mouse");
+    assert!(!desk.window.isMovable(), "the window stays while a tab moves");
+    send(&desk, NSEventType::LeftMouseUp, to, none, 1);
+    let started = Instant::now();
+    let is_even = || {
+        let mut end = None;
+        desk.files.bar().shown().iter().all(|tab| {
+            let frame = tab.frame();
+            let fits = end.is_none_or(|end: f64| (end - frame.origin.x).abs() < 0.01);
+            end = Some(frame.origin.x + frame.size.width);
+            fits
+        })
+    };
+    while !is_even() && started.elapsed() < Duration::from_secs(2) {
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
+        NSRunLoop::currentRunLoop().runUntilDate(&soon);
+    }
+    assert!(is_even(), "tabs settle next to each other");
+    assert!(desk.window.isMovable());
+
+    desk.files.choose_tab(0);
+    let left = desk.editor();
+    click(on_tab(2), command);
+    assert_eq!(desk.editor().source(), "b.md");
+    desk.files.toggle_reading();
+    let origin = left
+        .enclosingScrollView()
+        .unwrap()
+        .convertPoint_toView(NSPoint::new(120.0, 60.0), None);
+    let app = NSApplication::sharedApplication(mtm);
+    let event = |kind| {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind, origin, none, NSProcessInfo::processInfo().systemUptime(),
+            desk.window.windowNumber(), None, 0, 1, 1.0,
+        )
+        .unwrap()
+    };
+    app.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);
+    left.mouseDown(&event(NSEventType::LeftMouseDown));
+    app.discardEventsMatchingMask_beforeEvent(NSEventMask::LeftMouseUp, None);
+    assert_eq!(
+        desk.editor().source(),
+        "c.md",
+        "a click on a page makes it current"
+    );
+}
+
+fn closing_near_a_split(mtm: MainThreadMarker) {
+    let desk = shown_desk(mtm, "split");
+    for name in ["a.md", "b.md", "c.md", "d.md"] {
+        desk.files.open(&desk.file(name, name));
+    }
+    desk.type_at(0, "x");
+    desk.files.choose_tab(0);
+    desk.files.open_beside(&desk.folder.join("b.md"));
+    let is_split = || desk.editor().enclosingScrollView().unwrap().frame().size.width < 600.0;
+    assert!(is_split());
+    for answer in [Unsaved::Cancel, Unsaved::Discard] {
+        desk.answers.unsaved.set(Some(answer));
+        desk.files.close_tab(3);
+        assert!(is_split(), "a question about another tab keeps the pages");
+        assert_eq!(desk.tabs()[1], "[b]");
+    }
+    assert_eq!(desk.tabs(), ["a", "[b]", "c"]);
+    desk.files.open_beside(&desk.folder.join("a.md"));
+    assert_eq!(desk.tabs(), ["[a]", "b", "c"], "the chosen page is current");
+    assert!(is_split());
+
+    let place = |index: usize| {
+        let tab = desk.files.bar().shown()[index].clone();
+        tab.convertPoint_toView(NSPoint::new(20.0, 16.0), None)
+    };
+    let none = NSEventModifierFlags::empty();
+    let from = place(1);
+    send(&desk, NSEventType::LeftMouseDown, from, none, 1);
+    let step = |by: f64| {
+        let to = NSPoint::new(from.x + by, from.y);
+        send(&desk, NSEventType::LeftMouseDragged, to, none, 1);
+    };
+    step(10.0);
+    desk.files.close_tab(1);
+    step(60.0);
+    assert_eq!(desk.tabs(), ["[a]", "c"], "a closed tab moves nothing");
+    send(&desk, NSEventType::LeftMouseUp, from, none, 1);
+}
+
+fn reading_mode(desk: &Desk) {
+    let path = desk.file("a.md", "- [ ] task and [next](b.md)");
+    desk.file("b.md", "bbb");
+    desk.files.open(&path);
+    desk.type_at(0, "x");
+    desk.files.toggle_reading();
+    assert!(desk.files.is_reading() && !desk.editor().isEditable());
+    assert!(desk.editor().undoManager().is_none(), "undo is an edit too");
+    desk.files.open(&desk.folder.join("b.md"));
+    assert!(!desk.files.is_reading(), "every tab has its own mode");
+    desk.files.choose_tab(0);
+    assert!(desk.files.is_reading() && !desk.editor().isEditable());
+    desk.files.toggle_reading();
+    assert!(desk.editor().isEditable(), "the caret comes back");
+    desk.editor().undoManager().unwrap().undo();
+    assert_eq!(desk.tabs(), ["[a]", "b"]);
+
+    desk.type_at(0, "more ");
+    assert!(desk.files.save());
+    desk.files.toggle_reading();
+    fs::write(&path, "x").unwrap();
+    desk.files.check_disk();
+    desk.files.toggle_reading();
+    assert!(
+        !desk.editor().undoManager().unwrap().canUndo(),
+        "old edits do not apply to the new text"
+    );
+}
+
+fn clicking_tabs(mtm: MainThreadMarker) {
+    let desk = shown_desk(mtm, "clicks");
     let names = ["first.md", "second.md", "third.md"];
     for name in names {
         desk.files.open(&desk.file(name, name));
@@ -1287,12 +1498,12 @@ fn clicking_tabs(mtm: MainThreadMarker) {
     assert_eq!(desk.tabs(), ["[first]", "third"], "the end of a tab closes it");
     let other = desk.file("other.md", "other");
     desk.files.browse(&other);
-    click(1, 40.0, 1);
-    click(1, 40.0, 2);
+    click(2, 40.0, 1);
+    click(2, 40.0, 2);
     desk.files.browse(&desk.file("last.md", "last"));
     assert_eq!(
         desk.tabs(),
-        ["first", "other", "[last]", "third"],
+        ["first", "third", "other", "[last]"],
         "a double click keeps the tab"
     );
 }

@@ -7,19 +7,19 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityRadioButtonRole, NSBezierPath, NSColor, NSEvent, NSFont,
-    NSFontAttributeName, NSFontManager, NSFontTraitMask, NSForegroundColorAttributeName, NSGradient,
-    NSLineBreakMode, NSLineCapStyle, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringDrawing,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindowButton, NSWindowDidBecomeMainNotification,
-    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-    NSWindowDidResignMainNotification, NSWindowStyleMask,
+    NSAccessibility, NSAccessibilityRadioButtonRole, NSApplication, NSBezierPath, NSColor, NSEvent,
+    NSEventModifierFlags, NSFont, NSFontAttributeName, NSFontManager, NSFontTraitMask,
+    NSForegroundColorAttributeName, NSGradient, NSLineBreakMode, NSLineCapStyle, NSMutableParagraphStyle,
+    NSParagraphStyleAttributeName, NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSWindowButton, NSWindowDidBecomeMainNotification, NSWindowDidEnterFullScreenNotification,
+    NSWindowDidExitFullScreenNotification, NSWindowDidResignMainNotification, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSRect, NSSize, NSString,
-    NSUserDefaults, ns_string,
+    NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSProcessInfo, NSRect,
+    NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSUserDefaults, ns_string,
 };
 
-use super::theme;
+use super::{colors, theme};
 use crate::core::tabs::{self, Label};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub enum TabEvent {
     Chosen(usize),
     Kept(usize),
     Closed(usize),
+    Beside(usize),
+    Moved(usize, usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,14 +38,44 @@ pub struct TabLook {
     pub is_current: bool,
     pub is_temporary: bool,
     pub is_edited: bool,
+    pub is_beside: bool,
+    pub is_reading: bool,
 }
 
 type Handler = Box<dyn Fn(TabEvent)>;
+
+#[derive(Clone, Copy, Default)]
+struct Pill {
+    x: f64,
+    width: f64,
+    strength: f64,
+    goal_x: f64,
+    goal_width: f64,
+    goal_strength: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Push {
+    direction: isize,
+    since: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Grab {
+    index: usize,
+    offset: f64,
+}
 
 #[derive(Default)]
 pub struct BarIvars {
     tabs: RefCell<Vec<Retained<TabView>>>,
     offset: Cell<f64>,
+    room: Cell<(f64, f64)>,
+    pill: Cell<Pill>,
+    grab: Cell<Option<Grab>>,
+    link: RefCell<Option<Retained<AnyObject>>>,
+    ticked: Cell<f64>,
+    push: Cell<Push>,
     on_event: OnceCell<Handler>,
 }
 
@@ -86,7 +118,45 @@ define_class!(
 
         #[unsafe(method(activityChanged:))]
         fn activity_changed(&self, _notification: &NSNotification) {
-            self.arrange();
+            self.arrange(false);
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _area: NSRect) {
+            let pill = self.ivars().pill.get();
+            if pill.strength > 0.0 {
+                let ink = colors::hovered();
+                let alpha = ink.alphaComponent();
+                ink.colorWithAlphaComponent(alpha * pill.strength).setFill();
+                let middle = self.free_place().1;
+                rounded(pill.x, middle, pill.width).fill();
+            }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.find_mouse();
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, _event: &NSEvent) {
+            self.drop_tab();
+            self.find_mouse();
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.hover(None);
+        }
+
+        #[unsafe(method(tick:))]
+        fn tick(&self, _link: &AnyObject) {
+            let now = NSProcessInfo::processInfo().systemUptime();
+            let time = (now - self.ivars().ticked.replace(now)).clamp(0.0, 0.05);
+            self.push_on(now);
+            if !self.needs_ticks(self.glide(time)) {
+                self.stop();
+            }
         }
     }
 );
@@ -96,6 +166,20 @@ impl TabBar {
         let this = Self::alloc(mtm).set_ivars(BarIvars::default());
         let bar: Retained<Self> = unsafe { msg_send![super(this), init] };
         bar.setClipsToBounds(true);
+        let options = NSTrackingAreaOptions::MouseEnteredAndExited
+            | NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::ActiveAlways
+            | NSTrackingAreaOptions::InVisibleRect;
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                options,
+                Some(&bar),
+                None,
+            )
+        };
+        bar.addTrackingArea(&area);
         let center = NSNotificationCenter::defaultCenter();
         for name in unsafe {
             [
@@ -121,34 +205,40 @@ impl TabBar {
     }
 
     pub fn show(&self, looks: Vec<TabLook>) {
-        let mut is_changed = false;
-        {
-            let mut tabs = self.ivars().tabs.borrow_mut();
-            while tabs.len() > looks.len() {
-                if let Some(tab) = tabs.pop() {
-                    tab.removeFromSuperview();
-                }
-                is_changed = true;
-            }
-            let is_alone = looks.len() == 1;
-            for (index, look) in looks.into_iter().enumerate() {
-                if tabs.len() == index {
-                    let tab = TabView::new(self, index);
-                    self.addSubview(&tab);
-                    tabs.push(tab);
-                }
-                is_changed |= tabs[index].set_look(look, is_alone);
-            }
+        let mut before = self.ivars().tabs.take();
+        let mut is_changed = before.len() != looks.len();
+        let is_alone = looks.len() == 1;
+        let mut tabs = Vec::with_capacity(looks.len());
+        for (index, look) in looks.into_iter().enumerate() {
+            let known = before.iter().position(|tab| tab.shows(&look.path));
+            let tab = known.map(|known| before.remove(known)).unwrap_or_else(|| {
+                let tab = TabView::new(self);
+                self.addSubview(&tab);
+                tab
+            });
+            is_changed |= tab.ivars().index.replace(index) != index;
+            is_changed |= tab.set_look(look, is_alone);
+            tabs.push(tab);
         }
+        for tab in before {
+            tab.removeFromSuperview();
+        }
+        if let Some(grab) = self.ivars().grab.get() {
+            let dragged = tabs.iter().position(|tab| tab.ivars().is_dragged.get());
+            let grab = dragged.map(|index| Grab { index, ..grab });
+            self.ivars().grab.set(grab);
+        }
+        *self.ivars().tabs.borrow_mut() = tabs;
         if is_changed {
-            self.arrange();
+            self.arrange(true);
         }
     }
 
-    pub fn arrange(&self) {
+    pub fn arrange(&self, is_smooth: bool) {
         let tabs = self.shown();
         let (start, middle) = self.free_place();
         let room = (self.bounds().size.width - start - theme::TAB_EDGE).max(0.0);
+        self.ivars().room.set((start, start + room));
         let natural: Vec<f64> = tabs.iter().map(|tab| tab.natural_width()).collect();
         let current = tabs.iter().position(|tab| tab.is_current());
         let fit = tabs::fit(
@@ -161,17 +251,202 @@ impl TabBar {
         self.ivars().offset.set(fit.offset);
         let mut x = start - fit.offset;
         for (tab, width) in tabs.iter().zip(fit.widths) {
+            let ivars = tab.ivars();
             let is_inside = x > start - 1.0 && x + width < start + room + 1.0;
             tab.setHidden(!is_inside && !tab.is_current());
-            tab.ivars().middle.set(middle);
-            let frame = NSRect::new(NSPoint::new(x, 0.0), NSSize::new(width, theme::TAB_BAR));
-            if tab.frame() != frame {
-                tab.setFrame(frame);
+            ivars.middle.set(middle);
+            ivars.goal.set(x);
+            let size = NSSize::new(width, theme::TAB_BAR);
+            if tab.frame().size != size {
+                tab.setFrameSize(size);
             }
-            tab.find_mouse();
+            let is_new = !ivars.is_placed.replace(true);
+            if (is_new || !is_smooth) && !ivars.is_dragged.get() {
+                tab.setFrameOrigin(NSPoint::new(x, 0.0));
+            }
             tab.setNeedsDisplay(true);
             x += width;
         }
+        self.find_mouse();
+        self.start();
+    }
+
+    fn can_glide(&self) -> bool {
+        let is_calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        !is_calm && self.window().is_some_and(|window| window.isVisible())
+    }
+
+    fn start(&self) {
+        if !self.can_glide() {
+            self.glide(f64::MAX);
+            return;
+        }
+        if self.ivars().link.borrow().is_some() || !self.needs_ticks(self.glide(0.0)) {
+            return;
+        }
+        let now = NSProcessInfo::processInfo().systemUptime();
+        self.ivars().ticked.set(now);
+        let link: Retained<AnyObject> =
+            unsafe { msg_send![self, displayLinkWithTarget: self, selector: sel!(tick:)] };
+        let run_loop = NSRunLoop::currentRunLoop();
+        let mode = unsafe { NSRunLoopCommonModes };
+        let _: () = unsafe { msg_send![&*link, addToRunLoop: &*run_loop, forMode: mode] };
+        *self.ivars().link.borrow_mut() = Some(link);
+    }
+
+    fn stop(&self) {
+        if let Some(link) = self.ivars().link.take() {
+            let _: () = unsafe { msg_send![&*link, invalidate] };
+        }
+    }
+
+    fn glide(&self, time: f64) -> bool {
+        let toward = |from: f64, to: f64| tabs::glide(from, to, time, theme::GLIDE_TIME);
+        let mut is_moving = false;
+        for tab in self.shown() {
+            let (x, goal) = (tab.frame().origin.x, tab.ivars().goal.get());
+            if x != goal && !tab.ivars().is_dragged.get() {
+                let next = toward(x, goal);
+                tab.setFrameOrigin(NSPoint::new(next, 0.0));
+                is_moving |= next != goal;
+            }
+        }
+        let mut pill = self.ivars().pill.get();
+        let before = (pill.x, pill.width, pill.strength);
+        pill.x = toward(pill.x, pill.goal_x);
+        pill.width = toward(pill.width, pill.goal_width);
+        pill.strength = toward(pill.strength * 100.0, pill.goal_strength * 100.0) / 100.0;
+        self.ivars().pill.set(pill);
+        if before != (pill.x, pill.width, pill.strength) {
+            self.setNeedsDisplay(true);
+        }
+        is_moving || (pill.x, pill.width, pill.strength) != (pill.goal_x, pill.goal_width, pill.goal_strength)
+    }
+
+    fn find_mouse(&self) {
+        let Some(window) = self.window() else {
+            return;
+        };
+        let place = self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
+        let is_inside = (0.0..self.bounds().size.height).contains(&place.y);
+        let tabs = self.shown();
+        let under = tabs.iter().find(|tab| {
+            let from_left = place.x - tab.ivars().goal.get();
+            is_inside && !tab.isHidden() && (0.0..tab.frame().size.width).contains(&from_left)
+        });
+        self.hover(under.map(|tab| (&**tab, place.x - tab.ivars().goal.get())));
+    }
+
+    fn hover(&self, under: Option<(&TabView, f64)>) {
+        let is_dragging = self.ivars().grab.get().is_some();
+        let is_on_tab = under.is_some_and(|(tab, _)| !tab.ivars().is_alone.get());
+        if let Some(window) = self.window() {
+            window.setMovable(!is_on_tab && !is_dragging);
+        }
+        let is_active = NSApplication::sharedApplication(self.mtm()).isActive();
+        let under = under.filter(|_| is_active);
+        for tab in self.shown() {
+            let own = under.filter(|(under, _)| std::ptr::eq(*under, &*tab) && !is_dragging);
+            let is_on_cross = own.is_some_and(|(_, x)| x >= tab.frame().size.width - theme::TAB_MARK);
+            tab.hover(own.is_some(), is_on_cross);
+        }
+        let mut pill = self.ivars().pill.get();
+        match under.filter(|(tab, _)| !is_dragging && !tab.ivars().is_alone.get()) {
+            Some((tab, _)) => {
+                (pill.goal_x, pill.goal_width) = (tab.ivars().goal.get(), tab.frame().size.width);
+                pill.goal_strength = 1.0;
+                if pill.strength == 0.0 {
+                    (pill.x, pill.width) = (pill.goal_x, pill.goal_width);
+                }
+            }
+            None => pill.goal_strength = 0.0,
+        }
+        self.ivars().pill.set(pill);
+        self.start();
+    }
+
+    fn needs_ticks(&self, is_moving: bool) -> bool {
+        is_moving || self.pushed_index().is_some()
+    }
+
+    fn pushed_index(&self) -> Option<usize> {
+        let grab = self.ivars().grab.get()?;
+        let direction = self.ivars().push.get().direction;
+        let index = grab.index.checked_add_signed(direction)?;
+        (direction != 0 && index < self.ivars().tabs.borrow().len()).then_some(index)
+    }
+
+    fn push_on(&self, now: f64) {
+        let push = self.ivars().push.get();
+        if now - push.since < theme::TAB_PUSH_TIME {
+            return;
+        }
+        if let (Some(index), Some(grab)) = (self.pushed_index(), self.ivars().grab.get()) {
+            self.ivars().push.set(Push { since: now, ..push });
+            self.ivars().grab.set(Some(Grab { index, ..grab }));
+            self.tell(TabEvent::Moved(grab.index, index));
+        }
+    }
+
+    fn drag(&self, tab: &TabView, pressed: f64, mouse: f64) {
+        let is_known = self.shown().iter().any(|known| std::ptr::eq(&**known, tab));
+        if !is_known || self.ivars().grab.get().is_some() && !tab.ivars().is_dragged.get() {
+            return;
+        }
+        if self.ivars().grab.get().is_none() {
+            if (mouse - pressed).abs() < theme::TAB_PULL {
+                return;
+            }
+            self.ivars().grab.set(Some(Grab {
+                index: tab.ivars().index.get(),
+                offset: pressed - tab.frame().origin.x,
+            }));
+            tab.ivars().is_dragged.set(true);
+            self.addSubview(tab);
+            self.hover(None);
+        }
+        let Some(grab) = self.ivars().grab.get() else {
+            return;
+        };
+        let (start, end) = self.ivars().room.get();
+        let width = tab.frame().size.width;
+        let wanted = mouse - grab.offset;
+        let x = wanted.clamp(start, (end - width).max(start));
+        let direction = if wanted > x { 1 } else { -isize::from(wanted < x) };
+        let push = self.ivars().push.get();
+        if push.direction != direction {
+            let since = NSProcessInfo::processInfo().systemUptime();
+            self.ivars().push.set(Push { direction, since });
+            self.start();
+        }
+        tab.setFrameOrigin(NSPoint::new(x, 0.0));
+        tab.setNeedsDisplay(true);
+        let middle = x + width / 2.0;
+        let tabs = self.shown();
+        let is_left = |other: &&Retained<TabView>| {
+            let ivars = other.ivars();
+            let half = other.frame().size.width / 2.0;
+            !ivars.is_dragged.get() && ivars.goal.get() + half < middle
+        };
+        let index = tabs.iter().filter(is_left).count();
+        if index != grab.index {
+            self.ivars().grab.set(Some(Grab { index, ..grab }));
+            self.tell(TabEvent::Moved(grab.index, index));
+        }
+    }
+
+    fn drop_tab(&self) {
+        self.ivars().push.take();
+        if self.ivars().grab.take().is_none() {
+            self.find_mouse();
+            return;
+        }
+        for tab in self.shown() {
+            tab.ivars().is_dragged.set(false);
+            tab.setNeedsDisplay(true);
+        }
+        self.find_mouse();
+        self.start();
     }
 
     fn free_place(&self) -> (f64, f64) {
@@ -202,7 +477,12 @@ impl TabBar {
 
 pub struct TabIvars {
     bar: Weak<TabBar>,
-    index: usize,
+    index: Cell<usize>,
+    pressed: Cell<Option<f64>>,
+    is_waiting: Cell<bool>,
+    goal: Cell<f64>,
+    is_placed: Cell<bool>,
+    is_dragged: Cell<bool>,
     look: RefCell<Option<TabLook>>,
     is_alone: Cell<bool>,
     is_hovered: Cell<bool>,
@@ -249,17 +529,46 @@ define_class!(
             }
             let is_closing = self.is_on_mark(event);
             self.ivars().is_closing.set(is_closing);
-            if !is_closing {
-                self.tell(if event.clickCount() > 1 {
-                    TabEvent::Kept
-                } else {
-                    TabEvent::Chosen
-                });
+            if is_closing {
+                return;
+            }
+            if event.modifierFlags().contains(NSEventModifierFlags::Command) {
+                self.tell(TabEvent::Beside);
+                return;
+            }
+            if let Some(window) = self.window() {
+                window.setMovable(false);
+            }
+            self.ivars().pressed.set(Some(self.mouse_in_bar(event)));
+            let look = self.ivars().look.borrow();
+            let is_shown = look.as_ref().is_some_and(|look| look.is_beside);
+            drop(look);
+            self.ivars().is_waiting.set(is_shown && event.clickCount() == 1);
+            if event.clickCount() > 1 {
+                self.tell(TabEvent::Kept);
+            } else if !is_shown {
+                self.tell(TabEvent::Chosen);
+            }
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            if let (Some(pressed), Some(bar)) = (self.ivars().pressed.get(), self.ivars().bar.load()) {
+                bar.drag(self, pressed, self.mouse_in_bar(event));
             }
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
+            self.ivars().pressed.set(None);
+            let is_waiting = self.ivars().is_waiting.replace(false);
+            let was_dragged = self.ivars().is_dragged.get();
+            if let Some(bar) = self.ivars().bar.load() {
+                bar.drop_tab();
+            }
+            if is_waiting && !was_dragged {
+                self.tell(TabEvent::Chosen);
+            }
             if self.ivars().is_closing.replace(false) && self.is_on_mark(event) {
                 self.tell(TabEvent::Closed);
             }
@@ -273,21 +582,6 @@ define_class!(
             }
         }
 
-        #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, _event: &NSEvent) {
-            self.find_mouse();
-        }
-
-        #[unsafe(method(mouseMoved:))]
-        fn mouse_moved(&self, _event: &NSEvent) {
-            self.find_mouse();
-        }
-
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            self.hover(false, false);
-        }
-
         #[unsafe(method(accessibilityPerformPress))]
         fn press(&self) -> bool {
             self.tell(TabEvent::Chosen);
@@ -297,10 +591,15 @@ define_class!(
 );
 
 impl TabView {
-    fn new(bar: &TabBar, index: usize) -> Retained<Self> {
+    fn new(bar: &TabBar) -> Retained<Self> {
         let this = Self::alloc(bar.mtm()).set_ivars(TabIvars {
             bar: Weak::from(bar),
-            index,
+            index: Cell::new(0),
+            pressed: Cell::new(None),
+            is_waiting: Cell::new(false),
+            goal: Cell::new(0.0),
+            is_placed: Cell::new(false),
+            is_dragged: Cell::new(false),
             look: RefCell::default(),
             is_alone: Cell::new(true),
             is_hovered: Cell::new(false),
@@ -309,20 +608,6 @@ impl TabView {
             middle: Cell::new(theme::TAB_BAR / 2.0),
         });
         let tab: Retained<Self> = unsafe { msg_send![super(this), init] };
-        let options = NSTrackingAreaOptions::MouseEnteredAndExited
-            | NSTrackingAreaOptions::MouseMoved
-            | NSTrackingAreaOptions::ActiveInActiveApp
-            | NSTrackingAreaOptions::InVisibleRect;
-        let area = unsafe {
-            NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(),
-                NSRect::ZERO,
-                options,
-                Some(&tab),
-                None,
-            )
-        };
-        tab.addTrackingArea(&area);
         tab.setAccessibilityElement(true);
         tab.setAccessibilityRole(Some(unsafe { NSAccessibilityRadioButtonRole }));
         tab
@@ -366,8 +651,20 @@ impl TabView {
 
     fn tell(&self, event: fn(usize) -> TabEvent) {
         if let Some(bar) = self.ivars().bar.load() {
-            bar.tell(event(self.ivars().index));
+            bar.tell(event(self.ivars().index.get()));
         }
+    }
+
+    fn shows(&self, path: &str) -> bool {
+        let look = self.ivars().look.borrow();
+        look.as_ref().is_some_and(|look| look.path == path)
+    }
+
+    fn mouse_in_bar(&self, event: &NSEvent) -> f64 {
+        let bar = self.ivars().bar.load();
+        bar.map_or(0.0, |bar| {
+            bar.convertPoint_fromView(event.locationInWindow(), None).x
+        })
     }
 
     fn is_inside(&self, place: NSPoint) -> bool {
@@ -392,13 +689,6 @@ impl TabView {
         }
     }
 
-    fn find_mouse(&self) {
-        if let Some(window) = self.window() {
-            let place = self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
-            self.hover(self.is_inside(place), self.is_mark(place));
-        }
-    }
-
     fn natural_width(&self) -> f64 {
         let look = self.ivars().look.borrow();
         let Some(look) = look.as_ref() else {
@@ -408,7 +698,8 @@ impl TabView {
         let folder = look.label.folder.as_ref().map_or(0.0, |folder| {
             width_of(folder, &font(false)) + theme::TAB_FOLDER_GAP
         });
-        (theme::TAB_PADDING + name + folder + theme::TAB_MARK).ceil()
+        let lock = if look.is_reading { LOCK_ROOM } else { 0.0 };
+        (theme::TAB_PADDING + name + folder + lock + theme::TAB_MARK).ceil()
     }
 
     fn draw_look(&self, look: &TabLook) {
@@ -418,15 +709,28 @@ impl TabView {
         } else {
             (NSColor::secondaryLabelColor(), NSColor::tertiaryLabelColor())
         };
-        let color = if look.is_current { &strong } else { &pale };
-        if self.ivars().index > 0 {
+        let beside = strong.colorWithAlphaComponent(strong.alphaComponent() * theme::TAB_BESIDE_ALPHA);
+        let color = match (look.is_current, look.is_beside) {
+            (true, _) => &strong,
+            (_, true) => &beside,
+            _ => &pale,
+        };
+        let ivars = self.ivars();
+        if ivars.is_dragged.get() {
+            let width = self.bounds().size.width;
+            for ink in [NSColor::textBackgroundColor(), colors::chosen()] {
+                ink.setFill();
+                rounded(0.0, ivars.middle.get(), width).fill();
+            }
+        } else if ivars.index.get() > 0 {
             self.draw_rule();
         }
-        let ivars = self.ivars();
         let end = self.bounds().size.width - theme::TAB_MARK;
         let name_font = font(look.is_temporary);
         let folder_font = font(false);
-        let room = end - theme::TAB_PADDING;
+        let lock = if look.is_reading { LOCK_ROOM } else { 0.0 };
+        let text_limit = end - lock;
+        let room = text_limit - theme::TAB_PADDING;
         let name_width = width_of(&look.label.name, &name_font).min(room);
         self.draw_text(
             &look.label.name,
@@ -438,11 +742,15 @@ impl TabView {
         let mut text_end = theme::TAB_PADDING + name_width;
         if let Some(folder) = &look.label.folder {
             let x = text_end + theme::TAB_FOLDER_GAP;
-            let width = width_of(folder, &folder_font).min(end - x);
+            let width = width_of(folder, &folder_font).min(text_limit - x);
             if width > theme::TAB_FOLDER_NARROWEST {
                 self.draw_text(folder, &folder_font, &NSColor::tertiaryLabelColor(), x, width);
                 text_end = x + width;
             }
+        }
+        if look.is_reading {
+            self.draw_lock(text_end + theme::TAB_LOCK_GAP, &pale);
+            text_end += lock;
         }
         let x = text_end + theme::TAB_MARK_GAP;
         if ivars.is_hovered.get() && !ivars.is_alone.get() {
@@ -455,6 +763,26 @@ impl TabView {
             let dot = NSRect::new(NSPoint::new(x - size / 2.0, top), NSSize::new(size, size));
             NSBezierPath::bezierPathWithOvalInRect(dot).fill();
         }
+    }
+
+    fn draw_lock(&self, x: f64, color: &NSColor) {
+        let middle = self.ivars().middle.get();
+        let (width, height) = (theme::TAB_LOCK - 2.0, 5.5);
+        color.set();
+        let body = NSRect::new(NSPoint::new(x, middle - 0.5), NSSize::new(width, height));
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(body, 1.0, 1.0).fill();
+        let arch = NSBezierPath::bezierPath();
+        arch.setLineWidth(1.0);
+        let (left, right) = (x + 1.5, x + width - 1.5);
+        arch.moveToPoint(NSPoint::new(left, middle));
+        arch.lineToPoint(NSPoint::new(left, middle - 2.5));
+        arch.curveToPoint_controlPoint1_controlPoint2(
+            NSPoint::new(right, middle - 2.5),
+            NSPoint::new(left, middle - 5.0),
+            NSPoint::new(right, middle - 5.0),
+        );
+        arch.lineToPoint(NSPoint::new(right, middle));
+        arch.stroke();
     }
 
     fn draw_rule(&self) {
@@ -504,6 +832,17 @@ impl TabView {
         unsafe { NSString::from_str(text).drawInRect_withAttributes(place, Some(&attributes)) };
     }
 }
+
+fn rounded(x: f64, middle: f64, width: f64) -> Retained<NSBezierPath> {
+    let height = theme::TAB_HOVER_HEIGHT;
+    let place = NSRect::new(
+        NSPoint::new(x + theme::TAB_HOVER_INSET, middle - height / 2.0),
+        NSSize::new((width - theme::TAB_HOVER_INSET * 2.0).max(0.0), height),
+    );
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(place, theme::ROW_RADIUS, theme::ROW_RADIUS)
+}
+
+const LOCK_ROOM: f64 = theme::TAB_LOCK_GAP + theme::TAB_LOCK;
 
 fn font(is_italic: bool) -> Retained<NSFont> {
     let font = NSFont::systemFontOfSize(theme::TAB_FONT);

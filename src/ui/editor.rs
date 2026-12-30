@@ -25,8 +25,8 @@ use objc2_app_kit::{
     NSView, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize,
-    NSString, NSUInteger, NSURL, NSUndoManager, NSUndoManagerDidRedoChangeNotification,
+    NSArray, NSEdgeInsets, NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange,
+    NSRect, NSSize, NSString, NSUInteger, NSURL, NSUndoManager, NSUndoManagerDidRedoChangeNotification,
     NSUndoManagerDidUndoChangeNotification,
 };
 
@@ -55,6 +55,7 @@ use crate::core::{
     table_keys,
 };
 
+type PressHandler = Box<dyn Fn(&Editor)>;
 type LinkHandler = Box<dyn Fn(&str)>;
 type ShiftLines = fn(&[Block], &[u16], &Range<usize>, Shift) -> Option<(Edit, Range<usize>)>;
 type FormHandler = Box<dyn Fn(FormEvent) -> Option<String>>;
@@ -90,6 +91,10 @@ pub struct Ivars {
     selects_drawn: Cell<bool>,
     is_dragging: Cell<bool>,
     is_form: Cell<bool>,
+    is_reading: Cell<bool>,
+    shown_place: RefCell<Option<Range<usize>>>,
+    was_editable: Cell<bool>,
+    on_press: OnceCell<PressHandler>,
     is_marking: Cell<bool>,
     column_width: Cell<Option<f64>>,
     on_column: OnceCell<Box<dyn Fn(f64)>>,
@@ -239,7 +244,7 @@ define_class!(
 
         #[unsafe(method_id(undoManager))]
         fn undo_manager(&self) -> Option<Retained<NSUndoManager>> {
-            self.ivars().undo.get().filter(|_| !self.ivars().is_form.get()).cloned()
+            self.ivars().undo.get().filter(|_| !self.ivars().is_form.get() && !self.ivars().is_reading.get()).cloned()
         }
 
         #[unsafe(method(undoFinished:))]
@@ -271,6 +276,24 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             self.with_closed_prefixes(|| self.press_mouse(event));
+        }
+
+        #[unsafe(method(setEditable:))]
+        fn allow_edits(&self, is_wanted: bool) {
+            let is_allowed = is_wanted && !self.is_reading();
+            let _: () = unsafe { msg_send![super(self), setEditable: is_allowed] };
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            self.tell_press();
+            let _: () = unsafe { msg_send![super(self), rightMouseDown: event] };
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &AnyObject) -> bool {
+            self.tell_press();
+            unsafe { msg_send![super(self), performDragOperation: info] }
         }
 
         #[unsafe(method(performKeyEquivalent:))]
@@ -424,6 +447,15 @@ define_class!(
         #[unsafe(method(doCommandBySelector:))]
         fn do_command(&self, command: Sel) {
             let name = command.name().to_string_lossy();
+            if self.is_reading()
+                && let Some(scroll) = self.enclosingScrollView()
+            {
+                match name.as_ref() {
+                    "moveUp:" => return unsafe { msg_send![&*scroll, scrollLineUp: None::<&AnyObject>] },
+                    "moveDown:" => return unsafe { msg_send![&*scroll, scrollLineDown: None::<&AnyObject>] },
+                    _ => {}
+                }
+            }
             if name == "transpose:"
                 && (self.is_at_cell_edge(Direction::Back) || self.is_at_cell_edge(Direction::Forward))
             {
@@ -683,6 +715,7 @@ impl Editor {
 
     pub fn load(&self, source: &str, folder: &Path) {
         self.ivars().waiting.take();
+        self.ivars().is_reading.set(false);
         {
             let mut state = self.ivars().state.borrow_mut();
             state.blocks.clear();
@@ -695,7 +728,7 @@ impl Editor {
         self.setEditable(false);
         self.setString(&NSString::from_str(text.unwrap_or(source)));
         self.setSelectedRange(NSRange::new(0, 0));
-        if let Some(undo) = self.undoManager() {
+        if let Some(undo) = self.ivars().undo.get() {
             undo.removeAllActions();
         }
         self.ivars().stale.set(true);
@@ -754,8 +787,11 @@ impl Editor {
         let length = self.string().length();
         let start = place.selection.location.min(length);
         let end = place.selection.end().min(length);
-        self.setEditable(place.is_editing);
+        self.setEditable(place.is_editing && !self.is_reading());
         self.setSelectedRange(NSRange::new(start, end - start));
+        if !self.isEditable() {
+            self.move_caret(None);
+        }
         if let Some(mut top) = place.top {
             top.location = top.location.min(length as NSInteger);
             self.restore(&top);
@@ -775,21 +811,55 @@ impl Editor {
         redraw_all(self);
     }
 
-    pub fn reveal(&self, place: Range<usize>) {
+    pub fn reveal(&self, place: Range<usize>, below: f64) {
+        let range = self.show_place(place, below);
+        self.ivars().shown_place.take();
+        self.setSelectedRange(range);
+        self.move_caret(Some(range.location));
+        self.showFindIndicatorForRange(range);
+    }
+
+    pub fn show_place(&self, place: Range<usize>, below: f64) -> NSRange {
         let length = self.string().length();
         let range = NSRange::new(
             place.start.min(length),
             place.len().min(length - place.start.min(length)),
         );
-        self.setSelectedRange(range);
+        self.setSelectedRange(NSRange::new(range.location, 0));
         self.move_caret(Some(range.location));
-        let height = self.visibleRect().size.height;
         self.restore(&Anchor {
             location: range.location as NSInteger,
-            offset: self.textContainerOrigin().y - (height / 3.0).round(),
+            offset: self.textContainerOrigin().y - below / self.zoom(),
             image_height: None,
         });
-        self.showFindIndicatorForRange(range);
+        *self.ivars().shown_place.borrow_mut() = Some(range.location..range.end());
+        self.redraw();
+        range
+    }
+
+    pub fn shown_place(&self) -> Option<Range<usize>> {
+        self.ivars().shown_place.borrow().clone()
+    }
+
+    pub fn make_room(&self, room: f64) {
+        let Some(scroll) = self.enclosingScrollView() else {
+            return;
+        };
+        let was_at_top = scroll.contentView().bounds().origin.y <= 0.0;
+        scroll.setContentInsets(NSEdgeInsets {
+            top: room,
+            left: 0.0,
+            bottom: 0.0,
+            right: 0.0,
+        });
+        if room == 0.0 && self.ivars().shown_place.take().is_some() {
+            self.redraw();
+        }
+        if was_at_top {
+            let clip = scroll.contentView();
+            clip.scrollToPoint(NSPoint::new(clip.bounds().origin.x, -room / self.zoom()));
+            scroll.reflectScrolledClipView(&clip);
+        }
     }
 
     pub fn replace_all(&self, source: &str) {
@@ -828,7 +898,7 @@ impl Editor {
         }
         self.ivars().stale.set(true);
         self.restyle_changes();
-        if let Some(undo) = self.undoManager() {
+        if let Some(undo) = self.ivars().undo.get() {
             undo.removeAllActions();
         }
         let selection = moved(place.selection.location)..moved(place.selection.end());
@@ -875,6 +945,30 @@ impl Editor {
             }
         }
         is_own
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.ivars().is_reading.get()
+    }
+
+    pub fn set_reading(&self, is_reading: bool) {
+        self.finish_input();
+        let ivars = self.ivars();
+        if ivars.is_reading.replace(is_reading) == is_reading {
+            return;
+        }
+        if is_reading {
+            ivars.was_editable.set(self.isEditable());
+            self.setEditable(false);
+            self.move_caret(None);
+        } else {
+            self.setEditable(ivars.was_editable.get());
+            self.follow_selection();
+        }
+    }
+
+    pub fn on_press(&self, call: impl Fn(&Editor) + 'static) {
+        let _ = self.ivars().on_press.set(Box::new(call));
     }
 
     pub fn set_form(&self, is_form: bool) {
@@ -1484,8 +1578,9 @@ impl Editor {
         let point = self.convertPoint_fromView(location, None);
         let is_inside = contains(self.visibleRect(), point);
         let is_command = event.modifierFlags().contains(NSEventModifierFlags::Command);
-        let link = self.link_at(point).filter(|_| is_command && is_inside);
-        let hit = self.hit(point).filter(|_| is_inside);
+        let opens_links = is_command || self.is_reading();
+        let link = self.link_at(point).filter(|_| opens_links && is_inside);
+        let hit = self.hit(point).filter(|_| is_inside && !self.is_reading());
         let is_choice = is_inside && (self.shortcut_at(point).is_some() || self.restore_at(point).is_some());
         let pointer = if link.is_some() || is_choice {
             Pointer::Hand
@@ -2150,7 +2245,8 @@ impl Editor {
                 _ if inside < frame.size.height => anchor.offset,
                 _ => inset + (frame.size.height - LINE_EDGE).max(0.0),
             };
-            let top = (frame.origin.y + offset).max(0.0);
+            let highest = -scroll.contentInsets().top / self.zoom();
+            let top = (frame.origin.y + offset).max(highest);
             let bounds = clip.bounds();
             let is_in_place = (top - bounds.origin.y).abs() < 0.5;
             if is_in_place && attempt > 0 {
@@ -2172,7 +2268,14 @@ impl Editor {
         self.fit_caret();
     }
 
+    fn tell_press(&self) {
+        if let Some(call) = self.ivars().on_press.get() {
+            call(self);
+        }
+    }
+
     fn press_mouse(&self, event: &NSEvent) {
+        self.tell_press();
         self.finish_input();
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
         if event.modifierFlags().contains(NSEventModifierFlags::Command)
@@ -2183,6 +2286,14 @@ impl Editor {
         }
         if self.ivars().is_form.get() {
             self.press_form(event, point);
+            return;
+        }
+        if self.is_reading() {
+            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+            let is_plain = event.clickCount() == 1 && self.selectedRange().length == 0;
+            if let Some((_, target)) = self.link_at(point).filter(|_| is_plain) {
+                self.open_target(&target);
+            }
             return;
         }
         let plain = !event.modifierFlags().intersects(NSEventModifierFlags::Shift);

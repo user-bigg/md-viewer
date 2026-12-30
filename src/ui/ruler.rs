@@ -16,7 +16,7 @@ use objc2_app_kit::{
     NSView, NSWindowDidResignKeyNotification,
 };
 use objc2_foundation::{
-    NSDictionary, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString,
+    NSDictionary, NSNotification, NSNotificationCenter, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
 };
 
 use super::{editor::Editor, scroll::Scroll, theme};
@@ -32,6 +32,7 @@ struct Drag {
 pub struct Ivars {
     drag: Cell<Option<Drag>>,
     is_spent: Cell<bool>,
+    held_since: Cell<f64>,
     monitor: OnceCell<Retained<AnyObject>>,
 }
 
@@ -111,7 +112,7 @@ define_class!(
 
         #[unsafe(method(showIfActive))]
         fn show_if_active(&self) {
-            if self.is_active() {
+            if self.is_active() && self.is_mouse_near() {
                 self.show();
             }
         }
@@ -174,7 +175,7 @@ impl Ruler {
             let name = NSWindowDidResignKeyNotification;
             center.addObserver_selector_name_object(&ruler, sel!(windowLeft:), Some(name), None);
         }
-        let mask = NSEventMask::FlagsChanged | NSEventMask::KeyDown;
+        let mask = NSEventMask::FlagsChanged | NSEventMask::KeyDown | NSEventMask::MouseMoved;
         let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &watch) };
         if let Some(monitor) = monitor {
             let _ = ruler.ivars().monitor.set(monitor);
@@ -210,21 +211,22 @@ impl Ruler {
             self.hide();
             return;
         }
+        let now = NSProcessInfo::processInfo().systemUptime();
+        if event.r#type() == NSEventType::FlagsChanged {
+            self.ivars().held_since.set(now);
+        }
         if !has_command {
             self.ivars().is_spent.set(false);
         }
-        if !is_command(event.modifierFlags()) || !self.is_active() {
+        let is_held = is_command(event.modifierFlags()) && !self.ivars().is_spent.get();
+        if !is_held || !self.is_active() || !self.is_mouse_near() {
             self.hide();
             return;
         }
-        if self.ivars().is_spent.get() || !self.isHidden() {
+        if !self.isHidden() {
             return;
         }
-        let delay = if self.is_mouse_near() {
-            0.0
-        } else {
-            theme::RULER_DELAY
-        };
+        let delay = (theme::RULER_DELAY - (now - self.ivars().held_since.get())).max(0.0);
         let none = None::<&AnyObject>;
         self.forget_plan();
         let _: () = unsafe {

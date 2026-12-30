@@ -58,6 +58,47 @@ define_class!(
     }
 );
 
+define_class!(
+    #[unsafe(super(NSOutlineView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MDVOutline"]
+    struct Outline;
+
+    impl Outline {
+        #[unsafe(method(frameOfCellAtColumn:row:))]
+        fn cell_frame(&self, column: NSInteger, row: NSInteger) -> NSRect {
+            let mut frame: NSRect =
+                unsafe { msg_send![super(self), frameOfCellAtColumn: column, row: row] };
+            let shift = self.shift(row);
+            frame.origin.x -= shift;
+            frame.size.width += shift;
+            frame
+        }
+
+        #[unsafe(method(frameOfOutlineCellAtRow:))]
+        fn arrow_frame(&self, row: NSInteger) -> NSRect {
+            let mut frame: NSRect = unsafe { msg_send![super(self), frameOfOutlineCellAtRow: row] };
+            if frame.size.width > 0.0 {
+                frame.origin.x -= self.shift(row);
+                let height = self.rectOfRow(row).size.height;
+                frame.origin.y += ((height - theme::SIDEBAR_ROW) / 2.0).max(0.0);
+            }
+            frame
+        }
+    }
+);
+
+impl Outline {
+    fn shift(&self, row: NSInteger) -> f64 {
+        let first = self.itemAtRow(0).and_then(|item| item.downcast::<Item>().ok());
+        let has_projects = first.is_some_and(|item| item.ivars().kind == Kind::Project);
+        match has_projects && self.levelForRow(row) > 0 {
+            true => self.indentationPerLevel(),
+            false => 0.0,
+        }
+    }
+}
+
 impl Item {
     fn new(root: &str, node: Node) -> Retained<Self> {
         let name = match node.name.rsplit_once('.') {
@@ -77,13 +118,13 @@ impl Item {
         })
     }
 
-    fn header(root: &str, title: &str, is_first: bool) -> Retained<Self> {
+    fn header(root: &str, title: &str, is_first: bool, children: Vec<Retained<Self>>) -> Retained<Self> {
         Self::with(Entry {
             path: root.to_owned(),
             name: title.to_owned(),
             kind: Kind::Project,
             is_first,
-            children: Vec::new(),
+            children,
         })
     }
 
@@ -93,7 +134,7 @@ impl Item {
     }
 
     fn is_folder(&self) -> bool {
-        self.ivars().kind == Kind::Folder
+        self.ivars().kind != Kind::File
     }
 }
 
@@ -102,11 +143,13 @@ fn items_of(projects: &[Project]) -> Vec<Retained<Item>> {
     for (index, project) in projects.iter().enumerate() {
         let root = project.listing.root.to_string_lossy();
         let root = root.trim_end_matches('/');
-        if projects.len() > 1 {
-            items.push(Item::header(root, &project.title, index == 0));
-        }
         let nodes = workspace::tree(&project.listing.files).into_iter();
-        items.extend(nodes.map(|node| Item::new(root, node)));
+        let children = nodes.map(|node| Item::new(root, node));
+        if projects.len() > 1 {
+            items.push(Item::header(root, &project.title, index == 0, children.collect()));
+        } else {
+            items.extend(children);
+        }
     }
     items
 }
@@ -252,13 +295,16 @@ impl Sidebar {
         let fills =
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
         let view: Retained<Back> = unsafe { msg_send![Back::alloc(mtm), initWithFrame: frame] };
+        view.setClipsToBounds(true);
 
-        let outline = NSOutlineView::initWithFrame(NSOutlineView::alloc(mtm), frame);
+        let outline: Retained<Outline> = unsafe { msg_send![Outline::alloc(mtm), initWithFrame: frame] };
+        let outline = outline.into_super();
         let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("file"));
         column.setWidth(theme::SIDEBAR_WIDTH - 20.0);
         outline.addTableColumn(&column);
         unsafe { outline.setOutlineTableColumn(Some(&column)) };
         outline.setHeaderView(None);
+        outline.setAutoresizesOutlineColumn(false);
         outline.setStyle(NSTableViewStyle::Inset);
         outline.setRowHeight(theme::SIDEBAR_ROW);
         outline.setIndentationPerLevel(14.0);
@@ -366,11 +412,18 @@ impl Sidebar {
             .map(|item| item.ivars().path.clone());
         if !is_same {
             let expanded = self.expanded();
+            let closed = self.closed_projects();
             let roots = items_of(projects);
             let _old_roots = ivars.roots.replace(roots);
             ivars.projects.borrow_mut().clone_from(projects);
             outline.reloadData();
-            self.expand(|path| expanded.contains(path));
+            self.expand(|item| {
+                let path = &item.ivars().path;
+                match item.ivars().kind {
+                    Kind::Project => !closed.contains(path),
+                    _ => expanded.contains(path),
+                }
+            });
             if !is_moved && let Some(selected) = &selected {
                 self.select_row(selected);
             }
@@ -397,13 +450,23 @@ impl Sidebar {
             .collect()
     }
 
-    fn expand(&self, is_wanted: impl Fn(&str) -> bool) {
+    fn closed_projects(&self) -> HashSet<String> {
+        let outline = &self.ivars().outline;
+        let roots = self.ivars().roots.borrow();
+        let projects = roots.iter().filter(|item| item.ivars().kind == Kind::Project);
+        projects
+            .filter(|item| !unsafe { outline.isItemExpanded(Some(item)) })
+            .map(|item| item.ivars().path.clone())
+            .collect()
+    }
+
+    fn expand(&self, is_wanted: impl Fn(&Item) -> bool) {
         let outline = &self.ivars().outline;
         let mut row = 0;
         while row < outline.numberOfRows() {
             if let Some(item) = self.item_at(row)
                 && item.is_folder()
-                && is_wanted(&item.ivars().path)
+                && is_wanted(&item)
             {
                 unsafe { outline.expandItem(Some(&item)) };
             }
@@ -423,7 +486,7 @@ impl Sidebar {
         }
         self.expand(|folder| {
             current
-                .strip_prefix(folder)
+                .strip_prefix(folder.ivars().path.as_str())
                 .is_some_and(|rest| rest.starts_with('/'))
         });
         self.select_row(current);

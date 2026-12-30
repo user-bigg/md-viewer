@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use super::workspace::EXTENSIONS;
 
@@ -94,6 +97,18 @@ pub fn fit(natural: &[f64], room: f64, least: f64, current: Option<usize>, befor
     });
     let offset = offset.min(total - room).max(0.0);
     Fit { widths, offset }
+}
+
+pub fn shown_beside(count: usize, current: usize, fits: usize, first: usize) -> Range<usize> {
+    let shown = count.min(fits.max(1));
+    let least = (current + 1).saturating_sub(shown);
+    let start = first.clamp(least, current.max(least)).min(count - shown);
+    start..start + shown
+}
+
+pub fn glide(from: f64, to: f64, time: f64, pace: f64) -> f64 {
+    let next = to + (from - to) * (-time / pace).exp();
+    if (next - to).abs() < 0.25 { to } else { next }
 }
 
 const LONGEST_TRAIL: usize = 100;
@@ -192,6 +207,32 @@ mod tests {
         assert_eq!(at(9, 0.0), 300.0);
         assert_eq!(at(9, 900.0), 300.0);
         assert_eq!(at(3, 100.0), 100.0, "a visible tab does not move the row");
+    }
+
+    #[test]
+    fn shows_only_pages_that_fit() {
+        assert_eq!(shown_beside(3, 0, 5, 0), 0..3);
+        assert_eq!(shown_beside(4, 0, 2, 1), 0..2);
+        assert_eq!(shown_beside(4, 3, 2, 0), 2..4);
+        assert_eq!(shown_beside(4, 2, 1, 0), 2..3);
+        assert_eq!(
+            shown_beside(3, 1, 2, 1),
+            1..3,
+            "a visible page stays in its place"
+        );
+        assert_eq!(shown_beside(0, 0, 3, 0), 0..0);
+    }
+
+    #[test]
+    fn glides_without_overshooting() {
+        let mut place = 0.0;
+        for _ in 0..200 {
+            let next = glide(place, 100.0, 1.0 / 120.0, 0.055);
+            assert!(next >= place && next <= 100.0);
+            place = next;
+        }
+        assert_eq!(place, 100.0);
+        assert_eq!(glide(5.0, 9.0, 10.0, 0.055), 9.0);
     }
 
     #[test]

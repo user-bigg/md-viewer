@@ -33,6 +33,10 @@ pub fn chosen() -> Retained<NSColor> {
     dynamic(color([0.0; 3], 0.08), color([1.0; 3], 0.1))
 }
 
+pub fn hovered() -> Retained<NSColor> {
+    dynamic(color([0.0; 3], 0.05), color([1.0; 3], 0.07))
+}
+
 pub fn edge() -> Retained<NSColor> {
     dynamic(color([0.0; 3], 0.16), color([1.0; 3], 0.14))
 }

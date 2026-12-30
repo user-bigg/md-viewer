@@ -41,6 +41,7 @@ pub enum Action {
     Bigger,
     Smaller,
     NormalSize,
+    Reading,
     Settings,
 }
 
@@ -58,7 +59,7 @@ impl Action {
     }
 }
 
-const ACTIONS: [(Action, &str, &str); 18] = [
+const ACTIONS: [(Action, &str, &str); 19] = [
     (Action::NewFile, "New file", "⌘N"),
     (Action::OpenFile, "Open file", "⌘O"),
     (Action::Save, "Save", "⌘S"),
@@ -76,6 +77,7 @@ const ACTIONS: [(Action, &str, &str); 18] = [
     (Action::Bigger, "Bigger text", "⌘+"),
     (Action::Smaller, "Smaller text", "⌘-"),
     (Action::NormalSize, "Normal text", "⌘0"),
+    (Action::Reading, "Reading mode", "⌘E"),
     (Action::Settings, "Settings", "⌘,"),
 ];
 

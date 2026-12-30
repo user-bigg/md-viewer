@@ -42,11 +42,16 @@ impl Project {
 pub fn projects(roots: Vec<PathBuf>, known: &[Project]) -> Vec<Project> {
     let labels = tabs::folder_labels(&roots).into_iter();
     let is_alone = roots.len() == 1;
+    let names: Vec<String> = roots.iter().map(|root| project_name(root)).collect();
     let titles: Vec<String> = labels
-        .map(|label| match label.folder {
-            _ if is_alone => String::new(),
-            Some(folder) => format!("{folder}/{}", label.name),
-            None => label.name,
+        .zip(&names)
+        .map(|(label, name)| {
+            let is_unique = names.iter().filter(|other| *other == name).count() == 1;
+            match label.folder {
+                _ if is_alone => String::new(),
+                Some(folder) if !is_unique => format!("{folder}/{}", label.name),
+                _ => name.clone(),
+            }
         })
         .collect();
     let known_all = known;
@@ -62,6 +67,19 @@ pub fn projects(roots: Vec<PathBuf>, known: &[Project]) -> Vec<Project> {
             listing: listing(root),
         })
         .collect()
+}
+
+fn project_name(root: &Path) -> String {
+    let name = |path: &Path| {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        name.to_string_lossy().into_owned()
+    };
+    let is_repository = |folder: &Path| folder.join(".git").exists();
+    let is_inside = !is_repository(root) && root.ancestors().skip(1).any(is_repository);
+    match root.parent().filter(|_| is_inside) {
+        Some(parent) => format!("{}/{}", name(parent), name(root)),
+        None => name(root),
+    }
 }
 
 fn absorbed(root: PathBuf, known: &[Project]) -> Listing {
@@ -280,6 +298,22 @@ mod tests {
             ["docs/one.md"],
             "files are known before the folder is read again"
         );
+    }
+
+    #[test]
+    fn names_a_folder_inside_a_repository_with_its_parent() {
+        let base = env::temp_dir().join(format!("mdv-names-{}", std::process::id()));
+        let docs = base.join("site/docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::create_dir_all(base.join("site/.git")).unwrap();
+        fs::create_dir_all(base.join("plain/docs")).unwrap();
+        let titles = |roots: &[PathBuf]| -> Vec<String> {
+            let projects = projects(roots.to_vec(), &[]);
+            projects.into_iter().map(|project| project.title).collect()
+        };
+        assert_eq!(titles(&[docs.clone(), base.join("site")]), ["site/docs", "site"]);
+        assert_eq!(titles(&[docs, base.join("plain/docs")]), ["site/docs", "docs"]);
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -22,7 +22,9 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 - Every tab has a text view of its own. Sharing one would mean putting the undo history, the caret and the scroll position aside on every switch, and AppKit ties undo to the view. A hidden view leaves the window and drops its drawing, which takes several times more memory than the text; a closed one is freed.
 - A temporary tab passes its view on to the next file, so browsing hundreds of files creates one view.
 - The preview of the palette is a page laid over the current one, not a tab: it leaves no trace in the tabs, the history or the recent files, and the page below keeps its place.
-- Only the file of the current tab is watched. The others are compared with the disk when they come to the front. Before a tab is closed or replaced, the app only looks whether its file still exists: if not, the tab holds the only copy.
+- The tabs lie in the title bar, where macOS drags the window by itself, before the app sees the press. The window is therefore made immovable while the pointer is over a tab, not when it is pressed.
+- Moving tabs run on the display link of the bar, which exists only while something moves: an idle app draws nothing.
+- Only the files on screen are watched. The others are compared with the disk when they come to the front. Before a tab is closed or replaced, the app only looks whether its file still exists: if not, the tab holds the only copy.
 
 ## Threads
 

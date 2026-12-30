@@ -12,7 +12,10 @@ use std::{
 };
 
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::ProtocolObject};
-use objc2_app_kit::{NSEvent, NSSplitView, NSSplitViewDividerStyle, NSView, NSWindow, NSWindowOrderingMode};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSSplitView, NSSplitViewDividerStyle, NSView,
+    NSWindow, NSWindowOrderingMode,
+};
 use objc2_foundation::{NSRect, NSString};
 
 use super::{
@@ -87,7 +90,17 @@ impl Browser {
         let weak = Rc::downgrade(&browser);
         browser.sidebar.on_open(move |file| {
             if let Some(browser) = weak.upgrade() {
-                if !browser.files.browse(Path::new(file)) {
+                let event = NSApplication::sharedApplication(browser.mtm).currentEvent();
+                let is_beside = event.is_some_and(|event| {
+                    event.r#type() == NSEventType::LeftMouseDown
+                        && event.modifierFlags().contains(NSEventModifierFlags::Command)
+                });
+                let path = Path::new(file);
+                let is_open = match is_beside {
+                    true => browser.files.can_open(path) && browser.files.open_beside(path),
+                    false => browser.files.browse(path),
+                };
+                if !is_open {
                     browser.sidebar.forget_selection();
                     browser.refresh();
                 }
@@ -97,17 +110,14 @@ impl Browser {
         let weak = Rc::downgrade(&browser);
         browser.sidebar.on_keep(move |file| {
             if let Some(browser) = weak.upgrade() {
-                let path = Path::new(file);
-                if browser.files.browse(path) {
-                    browser.files.open(path);
-                }
+                browser.files.keep(Path::new(file));
             }
         });
         let weak = Rc::downgrade(&browser);
-        browser.palette.on_preview(move |found| {
+        browser.palette.on_preview(move |found, bottom| {
             if let Some(browser) = weak.upgrade() {
                 match found {
-                    Some(found) => browser.files.preview(&found.path, found.place.clone()),
+                    Some(found) => browser.files.preview(&found.path, found.place.clone(), bottom),
                     None => browser.files.end_preview(false),
                 }
             }
@@ -135,7 +145,7 @@ impl Browser {
                 let is_open = browser.files.browse(&found.path);
                 browser.files.focus_page();
                 if is_open && let Some(place) = found.place.clone() {
-                    browser.files.reveal(place);
+                    browser.files.reveal(place, browser.palette.bottom());
                 }
             }
         });

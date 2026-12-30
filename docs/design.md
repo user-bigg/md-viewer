@@ -13,6 +13,8 @@ The window is the document. No toolbar, status bar or mode switches. Tabs are th
 - Tables are edited in place: cells are ordinary text, and the pipes stay hidden. The source never shows, whether the table is narrow or wide, and the grid does not move when the caret enters. A click on the empty part of a cell puts the caret into that cell, not into the closest text. A click below a table that ends the file goes to the empty last line, and text typed there starts a paragraph instead of a new row.
 - A file opens for reading: at the top, without a caret, and arrow keys scroll. Clicking the text places the caret and starts editing. Clicking a checkbox only toggles it, and clicking an image does nothing.
 
+- `⌘E` turns the tab into a page for reading, with a small lock beside its name: no caret and no accidental edits, not even undo or checkboxes. Text can be selected and copied, and a plain click opens a link, because it cannot mean anything else there. Every tab has its own mode.
+
 Editing keys are described in `docs/keys.md`.
 
 ## Typography
@@ -49,12 +51,12 @@ The window opens with the size and at the place it had last time. Both live in t
 
 `⌘+` scales the whole page: text, images, spacing and the column, which then wraps to the window. Proportions stay the same at every size. The size is remembered in the same preferences. `⌘=` works like `⌘+`, without `⇧`. The sidebar and the palette keep the system size.
 
-Hold `⌘` at the top of a page, and a ruler hangs from the edge of the window. Drag anywhere along it to make the column wider or narrower.
+Point at the top of a page and hold `⌘`, and a ruler hangs from the edge of the window. Drag anywhere along it to make the column wider or narrower.
 
 - It counts characters, not points: the length of a line is what makes reading easy or hard, and it stays the same at every text size. The number comes from the letters of the open document.
 - The strokes stand still and the edges move, as on a real ruler. Strokes outside the column fade away, so the eye goes to the edges. While dragging, two lines run down from them and show where the text will end.
 - Two dots mark the usual width. The edges stick to it, and a double click brings it back. Pulled to the side of the window, the column fills it and follows it.
-- `⌘` belongs to shortcuts first. The ruler waits a moment before it shows, unless the pointer is already there, and any other key sends it away. It lives only in the empty margin at the top, so it never covers text.
+- `⌘` belongs to shortcuts first. The ruler shows only while the pointer is in the empty margin at the top, after a moment, and any other key sends it away. Without the pointer there, every `⌘1` would make it jump.
 - The width is kept in the system preferences next to the text size.
 
 ## Tabs
@@ -62,6 +64,9 @@ Hold `⌘` at the top of a page, and a ruler hangs from the edge of the window. 
 - The title bar has the color of the page, so the window is one sheet. The tabs stand in it as plain words, without boxes: all in one weight, the current one dark and the others pale. One difference is enough; a bold tab would be louder than the page. Between them hangs a thin stroke that fades at both ends, a relative of the ruler: it tells where the folder of one tab ends and the name of the next begins. A single file is just a title.
 - Files with the same name show the first folder that tells them apart. A dot marks unsaved text, and turns into a pale cross under the pointer. The place for it is always kept, so nothing moves.
 - Browsing must not leave a trail of tabs. A file chosen in the sidebar, in the palette or by a link opens in a temporary tab, in italics, and the next one takes its place. An edit or a double click, on the tab or in the sidebar, keeps it. A file opened on purpose, from Finder or with `⌘O`, stays at once.
+- New tabs go to the end, in the order of opening. A tab moves by dragging, and the others make room for it; the window moves by the empty part of the bar. A tab that was moved stays, like one that was edited.
+- `⌘` with a click on a tab, or on a file in the sidebar, shows its page beside the current one; the same click on a tab takes it away, and a plain click shows one page again. There is no fixed number of pages: as many as fit at 320 pt, about 40 characters a line. In a narrower window the rest wait and come back when it grows; the current page always shows. Commands go to the page that was clicked last, and its name is a little stronger.
+- Under the pointer a tab gets a soft gray plate that glides from tab to tab. This and dragging are the only motion in the app, because they follow the hand: they can be caught halfway, and are off when the system asks for less motion.
 - Closing a tab returns to the one used before it, not to its neighbor. `⇧⌘T` brings a closed tab back to its old place.
 - `⌘[` and `⌘]` walk through the visited files, because links lead from one document to another. A file comes back at the line where it was left.
 - Tabs shrink when they do not fit, down to a readable width; then only those around the current one show.
@@ -77,7 +82,7 @@ Hold `⌘` at the top of a page, and a ruler hangs from the edge of the window. 
 - Tables have no frame: a line under the header and thin lines between rows. Columns are as wide as their text, 28 pt apart, and the first one lines up with the body. If the table does not fit, text wraps inside its cells.
 - Hidden characters show as a small badge with a yellow warning sign and a code: `\0`, `\x07`, `U+200B`. A file must not hide anything from its reader. Resting the pointer on a badge says “Invisible character”, the same for all of them: the code on the badge is enough for those who want to know more. This covers control characters, zero-width characters and text direction overrides, which lose their effect on screen. Tabs, no-break spaces and joined emoji are ordinary text.
 - Links have a thin line under the text, at 40 % of the link color, with gaps around descenders. The line marks a link without relying on color alone and stays quieter than the text. It is always there: nothing changes on hover except the pointer.
-- `⌘` with a click opens a link; a plain click only places the caret. `http`, `https` and `mailto` links open in the default app, links to Markdown files in a tab. Nothing else opens: a document must not start apps or open other local files with a click. Bare `http://` and `https://` addresses are links too.
+- `⌘` with a click opens a link; a plain click only places the caret, except in reading mode. `http`, `https` and `mailto` links open in the default app, links to Markdown files in a tab. Nothing else opens: a document must not start apps or open other local files with a click. Bare `http://` and `https://` addresses are links too.
 - An image is drawn when it stands alone in a one-line paragraph. Inside a sentence it shows its description, in italics. A missing or remote image does the same; the viewer never goes online. Images may live outside the folder of the document, because `../assets` is common. Files not downloaded from iCloud count as remote, and so do network volumes, except the one the document is on.
 - Images fit the column, up to 420 pt high. One click does nothing, so the page never jumps. A double click shows its source above it, with the caret in it. The page scrolls only if that line would be off screen, and leaves 24 pt above it. Resting the pointer on an image shows its description.
 - Colors come from the system and follow its appearance, unless the settings choose light or dark. Four exceptions: the sidebar and the palette are plain grays, each a step away from the page, because the system tints its own materials with the wallpaper and the page is neutral; code has its own palette, links on dark are lighter and softer, because the system blue is too saturated there, and found text has its own colors. The accent and link colors are only for checked boxes and links. The matching letters in the palette stand out by strength, like the current tab.
@@ -86,9 +91,10 @@ Hold `⌘` at the top of a page, and a ruler hangs from the edge of the window. 
 ## Files
 
 - One window. The sidebar and the palette open files inside it. The sidebar is closed by default and reaches the top of the window. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
-- The folder of an open file is a project. A file outside the known projects adds its folder, and a folder leaves together with its last tab, so there is no list of projects to look after. It leaves after the time of a double click: rows must not move between two clicks. With several projects the sidebar puts the name of each above its files; a single one needs no name. The sidebar lists `.md`, `.markdown` and `.mdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
+- The folder of an open file is a project. A file outside the known projects adds its folder, and a folder leaves together with its last tab, so there is no list of projects to look after. It leaves after the time of a double click: rows must not move between two clicks. With several projects the sidebar puts the name of each above its files, and a click on the name folds them; a single one needs no name. A folder inside a repository is named with its parent, `site/docs`, because `docs` alone could belong to anything. The sidebar lists `.md`, `.markdown` and `.mdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
 - Hidden files, `node_modules`, `bower_components`, build caches and folders named `Library` are left out. Of the home folder, anything above it and the top folders of the disk, only the top level is listed: walking it would take long and bring up permission requests. The list stops at 20,000 files.
 - The palette covers all projects and shows the folder next to the name. Until you type, it starts with the open tabs, the previous one on top: `⌘P` and `Enter` switch between two files. Then it fuzzy-matches names and folders. Content search uses the same palette and opens the file at the match. It also sees unsaved text. It skips files not downloaded from iCloud, because reading them would download them. It shows up to 20 matches of a file and 200 in all.
+- The palette takes at most the upper half of the window, with 3 to 9 rows, and the lower half belongs to the text. The found line stands right below the palette, marked in the text itself, and stays there after `Enter`, unless it is at the very beginning of the file, where the page returns to its usual top. A page seen from its beginning starts below the palette too: what is being chosen must not be covered by the list it is chosen from.
 - The page shows the selected file at once, `Enter` opens it, and `Esc` brings back the old page as it was, with its caret. Opening the palette alone changes nothing. Of a large file only the beginning is shown, because the preview must keep up with the arrow keys; files not downloaded from iCloud have none. A click on the shown page opens it.
 - A capital letter in the query makes both searches match case.
 - The selected row is gray, not the accent color, so the list stays quieter than the page.
@@ -109,6 +115,7 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 | `⌘G` / `⇧⌘G` | next / previous match |
 | `⌘B` | toggle the sidebar |
 | `⌘S` | save |
+| `⌘E` | reading mode |
 | `⌘+` / `⌘−` / `⌘0` | text size |
 | `⌘,` | settings, and close them |
 

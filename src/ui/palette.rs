@@ -48,7 +48,7 @@ define_class!(
 
 type QueryHandler = Box<dyn Fn(Mode, &str)>;
 type ChoiceHandler = Box<dyn Fn(&Found)>;
-type PreviewHandler = Box<dyn Fn(Option<&Found>)>;
+type PreviewHandler = Box<dyn Fn(Option<&Found>, f64)>;
 
 pub struct Ivars {
     panel: Retained<Panel>,
@@ -67,6 +67,8 @@ pub struct Ivars {
     is_on_page: OnceCell<Box<dyn Fn(NSPoint) -> bool>>,
     has_stepped: Cell<bool>,
     previewed: RefCell<Option<Found>>,
+    bottom: Cell<f64>,
+    previewed_at: Cell<f64>,
 }
 
 define_class!(
@@ -227,6 +229,8 @@ impl Palette {
             is_on_page: OnceCell::new(),
             has_stepped: Cell::new(false),
             previewed: RefCell::default(),
+            bottom: Cell::new(0.0),
+            previewed_at: Cell::new(0.0),
         });
         let palette: Retained<Self> = unsafe { msg_send![super(this), init] };
         let ivars = palette.ivars();
@@ -251,7 +255,7 @@ impl Palette {
         let _ = self.ivars().on_choice.set(Box::new(call));
     }
 
-    pub fn on_preview(&self, call: impl Fn(Option<&Found>) + 'static) {
+    pub fn on_preview(&self, call: impl Fn(Option<&Found>, f64) + 'static) {
         let _ = self.ivars().on_preview.set(Box::new(call));
     }
 
@@ -307,12 +311,14 @@ impl Palette {
             .ok()
             .filter(|_| is_wanted);
         let found = row.and_then(|row| ivars.found.borrow().get(row).cloned());
-        if *ivars.previewed.borrow() == found {
+        let bottom = ivars.bottom.get();
+        let is_in_place = ivars.previewed_at.replace(bottom) == bottom;
+        if *ivars.previewed.borrow() == found && is_in_place {
             return;
         }
         ivars.previewed.borrow_mut().clone_from(&found);
         if let Some(call) = ivars.on_preview.get() {
-            call(found.as_ref());
+            call(found.as_ref(), bottom);
         }
     }
 
@@ -420,7 +426,7 @@ impl Palette {
     }
 
     fn run(&self, command: Sel) -> bool {
-        let page = theme::PALETTE_ROWS as NSInteger - 1;
+        let page = self.most_rows() as NSInteger - 1;
         if command == sel!(moveDown:) {
             self.step(1);
         } else if command == sel!(moveUp:) {
@@ -480,6 +486,18 @@ impl Palette {
         }
     }
 
+    fn most_rows(&self) -> usize {
+        let parent = self.ivars().panel.parentWindow();
+        let window = parent.map_or(f64::MAX, |parent| parent.frame().size.height);
+        let around = theme::PALETTE_TOP + theme::PALETTE_FIELD + theme::PALETTE_LIST_EDGE * 2.0;
+        let rows = (window * theme::PALETTE_SHARE - around) / self.row_height();
+        (rows as usize).clamp(theme::PALETTE_FEWEST, theme::PALETTE_ROWS)
+    }
+
+    pub fn bottom(&self) -> f64 {
+        self.ivars().bottom.get()
+    }
+
     fn place(&self) {
         let ivars = self.ivars();
         let rows = ivars
@@ -487,7 +505,7 @@ impl Palette {
             .borrow()
             .len()
             .max(usize::from(ivars.is_nothing.get()));
-        let shown = rows.min(theme::PALETTE_ROWS) as f64;
+        let shown = rows.min(self.most_rows()) as f64;
         let list = if rows == 0 {
             0.0
         } else {
@@ -507,6 +525,7 @@ impl Palette {
         ivars
             .scroll
             .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width - 2.0, list)));
+        ivars.bottom.set(theme::PALETTE_TOP + height);
         let Some(parent) = ivars.panel.parentWindow() else {
             return;
         };

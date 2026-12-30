@@ -365,7 +365,12 @@ impl Fragment {
     fn matches(&self) -> Option<Vec<(Range<usize>, bool)>> {
         let (editor, start) = self.editor_and_start()?;
         let length = self.text()?.length();
-        let mut matches = editor.finder()?.matches_in(start..start + length);
+        let shown = editor.shown_place();
+        let shown = shown.filter(|shown| shown.start < start + length && shown.end > start);
+        let mut matches = match shown {
+            Some(shown) => vec![(shown, true)],
+            None => editor.finder()?.matches_in(start..start + length),
+        };
         for (range, _) in &mut matches {
             *range = range.start.saturating_sub(start)..(range.end - start).min(length);
         }

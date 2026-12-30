@@ -13,8 +13,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
-    NSBackingStoreType, NSColor, NSMenuItem, NSModalResponseOK, NSOpenPanel, NSTextFinderAction, NSTextView,
-    NSTitlebarSeparatorStyle, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSBackingStoreType, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSMenuItem,
+    NSModalResponseOK, NSOpenPanel, NSTextFinderAction, NSTextView, NSTitlebarSeparatorStyle, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSUndoManager, NSUserDefaults,
@@ -159,6 +160,24 @@ define_class!(
             if let Some(index) = index {
                 self.files().choose_tab(index);
             }
+        }
+
+        #[unsafe(method(toggleReading:))]
+        fn toggle_reading(&self, _sender: Option<&AnyObject>) {
+            self.files().toggle_reading();
+        }
+
+        #[unsafe(method(validateMenuItem:))]
+        fn validate(&self, item: &NSMenuItem) -> bool {
+            let is_reading_item = item.action() == Some(sel!(toggleReading:));
+            if is_reading_item {
+                item.setState(if self.files().is_reading() {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+            }
+            !is_reading_item || !self.files().is_settings_open()
         }
 
         #[unsafe(method(goBack:))]

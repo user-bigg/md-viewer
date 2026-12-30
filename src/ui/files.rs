@@ -129,13 +129,15 @@ pub struct Files {
     ask: Box<dyn Ask>,
     tabs: RefCell<Vec<Rc<Tab>>>,
     current: RefCell<Option<Rc<Tab>>>,
+    group: RefCell<Vec<Rc<Tab>>>,
     places: RefCell<HashMap<PathBuf, Place>>,
     closed: RefCell<Vec<Closed>>,
     trail: RefCell<Trail>,
     preview: RefCell<Option<Preview>>,
     preview_page: RefCell<Option<(Retained<Editor>, Retained<NSScrollView>)>>,
-    watch: RefCell<Option<Watch>>,
+    watch: RefCell<Vec<Watch>>,
     is_asking: Cell<bool>,
+    keeps_group: Cell<bool>,
     zoom: Cell<f64>,
     column: Cell<f64>,
     on_disk_change: fn(),
@@ -163,6 +165,7 @@ impl Files {
             ask,
             tabs: RefCell::default(),
             current: RefCell::default(),
+            group: RefCell::default(),
             places: RefCell::default(),
             closed: RefCell::default(),
             trail: RefCell::default(),
@@ -170,6 +173,7 @@ impl Files {
             preview_page: RefCell::default(),
             watch: RefCell::default(),
             is_asking: Cell::new(false),
+            keeps_group: Cell::new(false),
             zoom: Cell::new(1.0),
             column: Cell::new(theme::COLUMN_WIDTH),
             on_disk_change,
@@ -202,20 +206,111 @@ impl Files {
     }
 
     fn follow_tab(&self, event: TabEvent) {
-        let (TabEvent::Chosen(index) | TabEvent::Kept(index) | TabEvent::Closed(index)) = event;
-        let Some(tab) = self.tabs.borrow().get(index).cloned() else {
+        let tab_at = |index: usize| self.tabs.borrow().get(index).cloned();
+        match event {
+            TabEvent::Chosen(index) => self.choose_tab(index),
+            TabEvent::Beside(index) => {
+                if let Some(tab) = tab_at(index) {
+                    self.toggle_beside(&tab);
+                }
+            }
+            TabEvent::Closed(index) => {
+                self.close_tab(index);
+            }
+            TabEvent::Kept(index) => {
+                if let Some(tab) = tab_at(index) {
+                    tab.is_temporary.set(false);
+                    self.show_state();
+                }
+            }
+            TabEvent::Moved(from, to) => self.move_tab(from, to),
+        }
+    }
+
+    fn move_tab(&self, from: usize, to: usize) {
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            if from.max(to) >= tabs.len() {
+                return;
+            }
+            let tab = tabs.remove(from);
+            tab.is_temporary.set(false);
+            tabs.insert(to, tab);
+        }
+        self.show_pages();
+        self.show_state();
+    }
+
+    fn beside(&self) -> Vec<Rc<Tab>> {
+        let group = self.group.borrow();
+        let mut tabs = self.all();
+        tabs.retain(|tab| group.iter().any(|known| Rc::ptr_eq(known, tab)));
+        tabs
+    }
+
+    fn is_beside(&self, tab: &Rc<Tab>) -> bool {
+        self.group.borrow().iter().any(|known| Rc::ptr_eq(known, tab))
+    }
+
+    fn toggle_beside(&self, tab: &Rc<Tab>) {
+        if !self.is_beside(tab) {
+            self.group.borrow_mut().push(tab.clone());
+            self.go(tab);
+            self.focus_page();
+            return;
+        }
+        if self.beside().len() == 1 {
+            return;
+        }
+        self.group.borrow_mut().retain(|known| !Rc::ptr_eq(known, tab));
+        if self.is_current(tab) {
+            if let Some(next) = self.most_recent(&self.beside()) {
+                self.go(&next);
+            }
+        } else {
+            self.show_pages();
+            self.watch_current();
+            self.show_state();
+        }
+        self.focus_page();
+    }
+
+    fn most_recent(&self, tabs: &[Rc<Tab>]) -> Option<Rc<Tab>> {
+        let recent = self.recent.borrow();
+        let mut known = recent.iter();
+        let found = known.find_map(|path| tabs.iter().find(|tab| *tab.path.borrow() == *path));
+        found.or_else(|| tabs.first()).cloned()
+    }
+
+    fn show_pages(&self) {
+        let tabs = self.beside();
+        let current = tabs.iter().position(|tab| self.is_current(tab)).unwrap_or(0);
+        let pages = tabs.iter().map(|tab| tab.scroll.clone()).collect();
+        self.stage.show(pages, current);
+        self.fit_look();
+    }
+
+    fn follow_press(&self, editor: &Editor) {
+        let tab = self
+            .beside()
+            .into_iter()
+            .find(|tab| std::ptr::eq(&*tab.editor, editor));
+        if let Some(tab) = tab.filter(|tab| !self.is_current(tab)) {
+            self.go(&tab);
+        }
+    }
+
+    pub fn toggle_reading(&self) {
+        let Some(tab) = self.current().filter(|tab| !tab.is_settings.get()) else {
             return;
         };
-        match event {
-            TabEvent::Chosen(_) => self.choose(&tab),
-            TabEvent::Closed(_) => {
-                self.close(&tab);
-            }
-            TabEvent::Kept(_) => {
-                tab.is_temporary.set(false);
-                self.show_state();
-            }
-        }
+        tab.editor.set_reading(!tab.editor.is_reading());
+        self.show_state();
+        self.focus_page();
+    }
+
+    pub fn is_reading(&self) -> bool {
+        self.current().is_some_and(|tab| tab.editor.is_reading())
     }
 
     pub fn on_change(&self, call: impl Fn() + 'static) {
@@ -253,7 +348,7 @@ impl Files {
     }
 
     fn fit_look(&self) {
-        if let Some(tab) = self.current() {
+        for tab in self.beside() {
             self.fit_editor(&tab.editor);
         }
         if let Some(editor) = self.previewed() {
@@ -268,11 +363,13 @@ impl Files {
         editor.set_column_width(self.column.get());
     }
 
-    pub fn preview(&self, path: &Path, place: Option<Range<usize>>) {
+    pub fn preview(&self, path: &Path, place: Option<Range<usize>>, bottom: f64) {
         let known = self.preview.take();
         if let Some((tab, before)) = known.as_ref().and_then(|preview| preview.tab.as_ref()) {
+            tab.editor.make_room(0.0);
             tab.editor.go_to(before);
         }
+        let below = below_palette(bottom);
         let editor = if let Some(tab) = self.tab_of(path).filter(|tab| self.is_fresh(tab)) {
             let before = tab.editor.place();
             self.stage.cover(Some(&tab.scroll));
@@ -313,8 +410,9 @@ impl Files {
             editor
         };
         self.fit_editor(&editor);
+        editor.make_room((below - theme::VERTICAL_INSET * editor.zoom()).max(0.0));
         if let Some(place) = place {
-            editor.reveal(place);
+            editor.show_place(place, below);
         }
         self.show_state();
     }
@@ -330,10 +428,14 @@ impl Files {
             self.stage.cover(None);
             return;
         };
+        if let Some((tab, _)) = &preview.tab {
+            tab.editor.make_room(0.0);
+        }
         match (preview.tab, page) {
             (Some((tab, before)), _) if !is_chosen => tab.editor.go_to(&before),
             (None, Some((editor, _))) if is_chosen => {
                 let path = files::real_path(&preview.path);
+                editor.make_room(0.0);
                 self.places.borrow_mut().insert(path, editor.place());
             }
             _ => {}
@@ -441,9 +543,9 @@ impl Files {
         edited.map(|tab| (tab.path(), tab.editor.source())).collect()
     }
 
-    pub fn reveal(&self, place: Range<usize>) {
+    pub fn reveal(&self, place: Range<usize>, bottom: f64) {
         if let Some(editor) = self.editor() {
-            editor.reveal(place);
+            editor.reveal(place, below_palette(bottom));
         }
     }
 
@@ -488,6 +590,30 @@ impl Files {
         self.open_text(path, false)
     }
 
+    pub fn keep(&self, path: &Path) {
+        if let Some(tab) = self.tab_of(path) {
+            tab.is_temporary.set(false);
+            self.show_state();
+        } else if self.browse(path) {
+            self.open(path);
+        }
+    }
+
+    pub fn open_beside(&self, path: &Path) -> bool {
+        if let Some(tab) = self.tab_of(path) {
+            if self.is_beside(&tab) {
+                self.go(&tab);
+            } else {
+                self.toggle_beside(&tab);
+            }
+            return true;
+        }
+        self.keeps_group.set(true);
+        let is_open = self.open(path);
+        self.keeps_group.set(false);
+        is_open
+    }
+
     fn open_text(&self, path: &Path, is_temporary: bool) -> bool {
         if let Some(tab) = self.tab_of(path) {
             if !is_temporary {
@@ -505,17 +631,8 @@ impl Files {
                     keeps_copy,
                 }),
             },
-            None => match files::read(path) {
-                Ok(source) => Text {
-                    source,
-                    is_on_disk: true,
-                    draft: None,
-                },
-                Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Text {
-                    source: String::new(),
-                    is_on_disk: false,
-                    draft: None,
-                },
+            None => match read_page(path) {
+                Ok(text) => text,
                 Err(error) => {
                     self.error("Cannot open", path, &error);
                     return false;
@@ -540,7 +657,6 @@ impl Files {
             None => self.new_page(),
         };
         let place = self.places.borrow_mut().remove(&path);
-        let folder = folder_of(&path);
         let is_form = self.is_settings(&path);
         let tab = Rc::new(Tab {
             path: RefCell::new(path),
@@ -555,18 +671,15 @@ impl Files {
         });
         {
             let mut tabs = self.tabs.borrow_mut();
-            let place_of = |wanted: &Rc<Tab>| tabs.iter().position(|tab| Rc::ptr_eq(tab, wanted));
-            match replaced.and_then(place_of) {
-                Some(index) => tabs[index] = tab.clone(),
-                None => {
-                    let current = self.current().and_then(|current| place_of(&current));
-                    let index = current.map_or(tabs.len(), |index| index + 1);
-                    tabs.insert(index, tab.clone());
-                }
-            }
+            tabs.retain(|tab| !replaced.is_some_and(|replaced| Rc::ptr_eq(tab, replaced)));
+            tabs.push(tab.clone());
         }
+        if !self.keeps_group.get() {
+            self.group.borrow_mut().clear();
+        }
+        self.group.borrow_mut().push(tab.clone());
         self.mount(&tab);
-        tab.editor.load(&text.source, &folder);
+        tab.editor.load(&text.source, &folder_of(&tab.path()));
         tab.editor.set_form(is_form);
         if let Some(place) = place {
             tab.editor.go_to(&place);
@@ -586,6 +699,12 @@ impl Files {
             }
         });
         let this = self.this.clone();
+        editor.on_press(move |editor| {
+            if let Some(files) = this.upgrade() {
+                files.follow_press(editor);
+            }
+        });
+        let this = self.this.clone();
         editor.on_link(move |target| {
             if let Some(files) = this.upgrade() {
                 files.open_link(target);
@@ -597,6 +716,7 @@ impl Files {
         editor.on_column_change(move |width| {
             if let Some(files) = this.upgrade() {
                 files.column.set(width);
+                files.fit_look();
                 if let Some(call) = files.on_column.get() {
                     call(width);
                 }
@@ -629,7 +749,13 @@ impl Files {
     }
 
     fn activate(&self, tab: &Rc<Tab>) {
+        *self.group.borrow_mut() = vec![tab.clone()];
+        self.go(tab);
+    }
+
+    fn go(&self, tab: &Rc<Tab>) {
         if self.is_current(tab) {
+            self.show_pages();
             self.show_state();
             return;
         }
@@ -652,8 +778,7 @@ impl Files {
             None => true,
         };
         *self.current.borrow_mut() = Some(tab.clone());
-        self.stage.show(&tab.scroll);
-        self.fit_look();
+        self.show_pages();
         if is_page_focused {
             self.focus_page();
         }
@@ -737,6 +862,11 @@ impl Files {
         }
     }
 
+    pub fn close_tab(&self, index: usize) -> bool {
+        let tab = self.tabs.borrow().get(index).cloned();
+        tab.is_some_and(|tab| self.close(&tab))
+    }
+
     pub fn close_current(&self) -> bool {
         self.current().is_some_and(|tab| self.close(&tab))
     }
@@ -753,10 +883,18 @@ impl Files {
         self.end_preview(false);
         tab.editor.finish_input();
         self.find_lost();
-        if tab.is_edited() {
+        let (before, group) = (self.current(), self.group.borrow().clone());
+        if tab.is_edited() && self.is_beside(tab) {
+            self.go(tab);
+        } else if tab.is_edited() {
             self.activate(tab);
         }
-        if tab.is_edited() && !self.may_lose(tab) {
+        let may_close = !tab.is_edited() || self.may_lose(tab);
+        if let Some(before) = before.filter(|before| !Rc::ptr_eq(before, tab)) {
+            *self.group.borrow_mut() = group;
+            self.go(&before);
+        }
+        if !may_close {
             return false;
         }
         let index = self.all().iter().position(|known| Rc::ptr_eq(known, tab));
@@ -771,20 +909,21 @@ impl Files {
             closed.retain(|known| known.path != path);
             closed.push(Closed { path, index });
         }
+        self.group.borrow_mut().retain(|known| !Rc::ptr_eq(known, tab));
         if !self.is_current(tab) {
+            self.show_pages();
+            self.watch_current();
             self.show_state();
             return true;
         }
-        let recent = self.recent.borrow().clone();
-        let tabs = self.all();
-        let mut known = recent.iter();
-        let next = known.find_map(|path| tabs.iter().find(|tab| *tab.path.borrow() == *path));
-        match next.or_else(|| tabs.get(index.min(tabs.len().saturating_sub(1)))) {
-            Some(next) => self.activate(next),
-            None => {
-                self.current.take();
-                self.watch.take();
-            }
+        let neighbors = self.beside();
+        if let Some(next) = self.most_recent(&neighbors) {
+            self.go(&next);
+        } else if let Some(next) = self.most_recent(&self.all()) {
+            self.activate(&next);
+        } else {
+            self.current.take();
+            self.watch.take();
         }
         true
     }
@@ -848,6 +987,9 @@ impl Files {
             Some(preview) => preview.tab.as_ref().map(|(tab, _)| tab),
             None => Some(current),
         };
+        let beside = self.beside();
+        let is_beside =
+            |tab: &Rc<Tab>| preview.is_none() && beside.iter().any(|known| Rc::ptr_eq(known, tab));
         for (tab, mut label) in tabs.iter().zip(tabs::labels(&paths)) {
             let path = tab.path();
             if tab.is_settings.get() {
@@ -862,6 +1004,8 @@ impl Files {
                 is_current: shown.is_some_and(|shown| Rc::ptr_eq(tab, shown)),
                 is_temporary: tab.is_temporary.get(),
                 is_edited: tab.is_edited(),
+                is_beside: is_beside(tab),
+                is_reading: tab.editor.is_reading(),
             });
         }
         self.bar().show(looks);
@@ -869,11 +1013,9 @@ impl Files {
 
     fn watch_current(&self) {
         let notify = self.on_disk_change;
-        let watch = self
-            .current()
-            .filter(|tab| !tab.is_new.get())
-            .and_then(|tab| Watch::new(&tab.path(), notify));
-        *self.watch.borrow_mut() = watch;
+        let tabs = self.beside().into_iter().filter(|tab| !tab.is_new.get());
+        let watches = tabs.filter_map(|tab| Watch::new(&tab.path(), notify)).collect();
+        *self.watch.borrow_mut() = watches;
     }
 
     pub fn save(&self) -> bool {
@@ -959,9 +1101,15 @@ impl Files {
         if self.is_asking.get() {
             return;
         }
-        let Some(tab) = self.current().filter(|tab| !tab.is_new.get()) else {
+        for tab in self.beside() {
+            self.check_tab(&tab);
+        }
+    }
+
+    fn check_tab(&self, tab: &Rc<Tab>) {
+        if tab.is_new.get() {
             return;
-        };
+        }
         let path = tab.path();
         if let Some(Draft { disk, .. }) = tab.draft.get() {
             if disk == disk_state(&path) || files::read(&path).is_err() {
@@ -1003,7 +1151,7 @@ impl Files {
         }
         self.show_state();
         if is_edited {
-            self.check_disk();
+            self.check_tab(tab);
         }
     }
 
@@ -1056,6 +1204,25 @@ impl Files {
         let title = format!("{title} “{}”", name_of(path));
         self.asking(|ask| ask.show_error(&title, &error.to_string()));
     }
+}
+
+fn read_page(path: &Path) -> io::Result<Text> {
+    let page = |source: String, is_on_disk: bool| Text {
+        source,
+        is_on_disk,
+        draft: None,
+    };
+    match files::read(path) {
+        Ok(source) => Ok(page(source, true)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+            Ok(page(String::new(), false))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn below_palette(bottom: f64) -> f64 {
+    bottom + theme::PREVIEW_GAP - theme::TAB_BAR
 }
 
 fn preview_text(path: &Path) -> Option<(String, bool)> {

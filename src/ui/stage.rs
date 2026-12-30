@@ -1,16 +1,22 @@
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+};
 
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject,
 };
-use objc2_app_kit::{NSColor, NSScrollView, NSView};
+use objc2_app_kit::{NSColor, NSCompositingOperation, NSScrollView, NSView, NSWindowOrderingMode};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{tabs::TabBar, theme};
+use crate::core::tabs;
 
 pub struct Ivars {
     bar: Retained<TabBar>,
-    page: RefCell<Option<Retained<NSScrollView>>>,
+    pages: RefCell<Vec<Retained<NSScrollView>>>,
+    current: Cell<usize>,
+    first: Cell<usize>,
     cover: RefCell<Option<Retained<NSScrollView>>>,
 }
 
@@ -42,6 +48,13 @@ define_class!(
         fn draw(&self, area: NSRect) {
             NSColor::textBackgroundColor().setFill();
             objc2_app_kit::NSRectFill(area);
+            NSColor::separatorColor().setFill();
+            let (_, frames) = self.places();
+            for frame in frames.iter().skip(1) {
+                let place = NSPoint::new(frame.origin.x - 1.0, frame.origin.y);
+                let line = NSRect::new(place, NSSize::new(1.0, frame.size.height));
+                objc2_app_kit::NSRectFillUsingOperation(line, NSCompositingOperation::SourceOver);
+            }
         }
     }
 );
@@ -61,7 +74,9 @@ impl Stage {
     pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             bar: TabBar::new(mtm),
-            page: RefCell::default(),
+            pages: RefCell::default(),
+            current: Cell::new(0),
+            first: Cell::new(0),
             cover: RefCell::default(),
         });
         let stage: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -84,44 +99,78 @@ impl Stage {
         )
     }
 
-    pub fn show(&self, page: &Retained<NSScrollView>) {
-        let before = self.ivars().page.replace(Some(page.clone()));
-        if before.as_ref() == Some(page) {
-            return;
+    pub fn show(&self, pages: Vec<Retained<NSScrollView>>, current: usize) {
+        self.ivars().current.set(current);
+        *self.ivars().pages.borrow_mut() = pages;
+        self.arrange_pages();
+    }
+
+    fn places(&self) -> (Range<usize>, Vec<NSRect>) {
+        let whole = self.page_frame();
+        let count = self.ivars().pages.borrow().len();
+        let fits = ((whole.size.width / theme::PAGE_BESIDE) as usize).max(1);
+        let shown = tabs::shown_beside(count, self.ivars().current.get(), fits, self.ivars().first.get());
+        let number = shown.len().max(1);
+        let width = (whole.size.width - (number - 1) as f64) / number as f64;
+        let edge = |index: usize| (index as f64 * (width + 1.0)).round();
+        let frames = (0..shown.len()).map(|index| {
+            let (start, end) = (edge(index), edge(index + 1) - 1.0);
+            NSRect::new(
+                NSPoint::new(start, whole.origin.y),
+                NSSize::new((end - start).max(0.0), whole.size.height),
+            )
+        });
+        (shown.clone(), frames.collect())
+    }
+
+    fn arrange_pages(&self) {
+        let (shown, frames) = self.places();
+        self.ivars().first.set(shown.start);
+        let pages = self.ivars().pages.borrow()[shown].to_vec();
+        let cover = self.ivars().cover.borrow().clone();
+        for (page, frame) in pages.iter().zip(frames) {
+            if page.frame() != frame {
+                page.setFrame(frame);
+            }
+            if unsafe { page.superview() }.is_none() {
+                self.addSubview_positioned_relativeTo(
+                    page,
+                    NSWindowOrderingMode::Below,
+                    cover.as_deref().map(|cover| -> &NSView { cover }),
+                );
+            }
         }
-        page.setFrame(self.page_frame());
-        self.addSubview(page);
-        if let Some(before) = before {
-            before.removeFromSuperview();
-            forget_drawing(&before);
+        for view in self.subviews() {
+            if let Ok(page) = view.downcast::<NSScrollView>()
+                && !pages.contains(&page)
+                && cover.as_ref() != Some(&page)
+            {
+                page.removeFromSuperview();
+                forget_drawing(&page);
+            }
         }
+        self.setNeedsDisplay(true);
     }
 
     pub fn cover(&self, page: Option<&Retained<NSScrollView>>) {
-        let page = page.filter(|page| self.ivars().page.borrow().as_ref() != Some(page));
-        let before = self.ivars().cover.replace(page.cloned());
-        if before.as_ref() == page {
-            return;
-        }
+        let shown = self.ivars().pages.borrow()[self.places().0].to_vec();
+        let page = page.filter(|page| !shown.contains(page));
+        *self.ivars().cover.borrow_mut() = page.cloned();
         if let Some(page) = page {
             page.setFrame(self.page_frame());
             self.addSubview(page);
         }
-        if let Some(before) = before.filter(|before| self.ivars().page.borrow().as_ref() != Some(before)) {
-            before.removeFromSuperview();
-            forget_drawing(&before);
-        }
+        self.arrange_pages();
     }
 
     fn arrange(&self) {
         let width = self.bounds().size.width;
         let bar = NSRect::new(NSPoint::ZERO, NSSize::new(width, theme::TAB_BAR));
         self.ivars().bar.setFrame(bar);
-        self.ivars().bar.arrange();
-        let page = self.ivars().page.borrow().clone();
-        let cover = self.ivars().cover.borrow().clone();
-        for page in page.into_iter().chain(cover) {
-            page.setFrame(self.page_frame());
+        self.ivars().bar.arrange(false);
+        self.arrange_pages();
+        if let Some(cover) = self.ivars().cover.borrow().clone() {
+            cover.setFrame(self.page_frame());
         }
     }
 }

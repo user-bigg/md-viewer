@@ -70,6 +70,7 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
                 ("Bigger", sel!(makeBigger:), Chosen(Action::Bigger)),
                 ("Smaller", sel!(makeSmaller:), Chosen(Action::Smaller)),
                 ("Actual Size", sel!(makeNormal:), Chosen(Action::NormalSize)),
+                ("Reading Mode", sel!(toggleReading:), Chosen(Action::Reading)),
             ],
         ),
     ];

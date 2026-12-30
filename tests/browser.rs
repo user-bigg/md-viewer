@@ -199,6 +199,26 @@ fn sidebar(desk: &Desk) {
         rows[0] == "work" && rows.ends_with(&["other".to_owned(), "alone".to_owned()])
     });
     assert!(desk.rows().contains(&"docs".to_owned()));
+    let work = list.itemAtRow(0).unwrap();
+    unsafe { list.collapseItem(Some(&work)) };
+    assert_eq!(
+        desk.rows(),
+        ["work", "other", "alone"],
+        "a project folds like a folder"
+    );
+    fs::write(desk.folder.join("other/more.md"), "").unwrap();
+    desk.browser.refresh_if_shown();
+    desk.wait("the new file", || desk.rows().contains(&"more".to_owned()));
+    assert_eq!(
+        desk.rows(),
+        ["work", "other", "alone", "more"],
+        "and stays folded"
+    );
+    fs::remove_file(desk.folder.join("other/more.md")).unwrap();
+    desk.browser.refresh_if_shown();
+    desk.wait("the old list", || desk.rows().len() == 3);
+    let work = list.itemAtRow(0).unwrap();
+    unsafe { list.expandItem(Some(&work)) };
     let last = list.numberOfRows() - 1;
     assert_eq!(list.selectedRow(), last);
     list.selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(last as usize - 1), false);
@@ -321,7 +341,7 @@ fn preview(desk: &Desk) {
     desk.wait("a match in this page", || {
         desk.files
             .previewed()
-            .is_some_and(|editor| editor.selectedRange().length == 6)
+            .is_some_and(|editor| editor.shown_place().is_some_and(|place| place.len() == 6))
     });
     desk.press(sel!(cancelOperation:));
     assert_eq!(
