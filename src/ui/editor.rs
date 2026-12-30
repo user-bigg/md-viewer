@@ -3,14 +3,13 @@ use std::{
     ffi::c_void,
     ops::Range,
     path::{Path, PathBuf},
-    ptr::{NonNull, null_mut},
+    ptr::NonNull,
 };
 
-use block2::RcBlock;
 use objc2::{
-    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, Bool, NSObjectProtocol, ProtocolObject, Sel},
+    runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{
@@ -18,11 +17,11 @@ use objc2_app_kit::{
     NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypeString, NSScrollView,
     NSSelectionAffinity, NSTextContainer, NSTextContentManagerDelegate, NSTextContentStorage,
     NSTextContentStorageDelegate, NSTextDelegate, NSTextElement, NSTextFinderAction, NSTextInputClient,
-    NSTextInsertionIndicator, NSTextLayoutFragment, NSTextLayoutFragmentEnumerationOptions,
-    NSTextLayoutManager, NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextRange,
-    NSTextSelectionDataSource, NSTextStorage, NSTextStorageDelegate, NSTextStorageEditActions,
-    NSTextStorageObserving, NSTextView, NSTextViewDelegate, NSTextViewportLayoutController, NSToolTipTag,
-    NSView, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWorkspace,
+    NSTextInsertionIndicator, NSTextLayoutFragment, NSTextLayoutManager, NSTextLayoutManagerDelegate,
+    NSTextLocation, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSTextStorage,
+    NSTextStorageDelegate, NSTextStorageEditActions, NSTextStorageObserving, NSTextView, NSTextViewDelegate,
+    NSTextViewportLayoutController, NSToolTipTag, NSView, NSWindowDidBecomeKeyNotification,
+    NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSCopying, NSEdgeInsets, NSInteger, NSNotFound, NSNotification,
@@ -49,13 +48,15 @@ use crate::core::{
     keys::{self, Edit, Key},
     lines::{self, LineKind, MarkerKind},
     links,
-    markdown::{self, Block, SpanKind},
+    markdown::{self, Block},
     nest, offsets,
     settings::{self, Action, Shortcut},
     style::{Face, StyledLine, TableLook},
     table::{self, Direction, RowKind},
     table_keys,
 };
+
+mod hints;
 
 type FilesHandler = Box<dyn Fn(Vec<PathBuf>)>;
 type PressHandler = Box<dyn Fn(&Editor)>;
@@ -186,8 +187,6 @@ impl Hit {
 const CELLS_TYPE: &str = "md-viewer.table-cells";
 const WAITING_NOTE: &str = "Press new keys, ⌫ to turn off, Esc to cancel";
 const LETTERS_MEASURED: usize = 4_000;
-const BADGE_HINT: &str = "Invisible character";
-const HINT_DELAY: f64 = 0.1;
 const SCROLL_PERIOD: f64 = 0.05;
 const BOM: &str = "\u{feff}";
 const NEAR_TEXT: usize = 12_000;
@@ -1740,146 +1739,6 @@ impl Editor {
         let local = NSPoint::new(point.x - frame.origin.x, point.y - frame.origin.y);
         let (range, target) = fragment.downcast::<Fragment>().ok()?.link_at(local)?;
         Some((NSRange::new(start + range.start, range.len()), target))
-    }
-
-    pub fn prepare_hints_later(&self) {
-        let none = None::<&AnyObject>;
-        unsafe {
-            let class: &AnyClass = Self::class();
-            let _: () = msg_send![
-                class,
-                cancelPreviousPerformRequestsWithTarget: self,
-                selector: sel!(prepareHints),
-                object: none
-            ];
-            let _: () = msg_send![self, performSelector: sel!(prepareHints), withObject: none, afterDelay: HINT_DELAY];
-        }
-    }
-
-    pub fn hint_of(&self, tag: NSToolTipTag) -> Option<String> {
-        let index = self.ivars().hints.borrow().iter().position(|hint| *hint == tag)?;
-        self.ivars()
-            .hinted
-            .borrow()
-            .get(index)
-            .map(|(_, text)| text.clone())
-    }
-
-    pub fn hinted_areas(&self) -> Vec<(NSRect, String)> {
-        self.ivars().hinted.borrow().clone()
-    }
-
-    fn prepare_hints(&self) {
-        if self.ivars().stale.get() {
-            return;
-        }
-        let badges = self.shown_hints();
-        if *self.ivars().hinted.borrow() == badges {
-            return;
-        }
-        for tag in self.ivars().hints.take() {
-            self.removeToolTip(tag);
-        }
-        let add = |(bounds, _): &(NSRect, String)| unsafe {
-            self.addToolTipRect_owner_userData(*bounds, self, null_mut())
-        };
-        let tags = badges.iter().map(add).collect();
-        self.ivars().hints.replace(tags);
-        self.ivars().hinted.replace(badges);
-    }
-
-    fn image_hint(&self, line: &Fragment, start: usize) -> Option<(NSRect, String)> {
-        let bounds = line.image_bounds()?;
-        let source = self.with_block(start, |block, local| {
-            let line = block.lines.iter().find(|line| line.range.contains(&local))?;
-            let mut spans = block.spans.iter();
-            let image =
-                spans.find(|span| span.kind == SpanKind::Image && line.range.contains(&span.range.start))?;
-            Some(NSRange::new(
-                block.start + image.content.start,
-                image.content.len(),
-            ))
-        })?;
-        let text = markdown::plain_description(&self.text(source));
-        let decoration = line.decoration()?;
-        let origin = self.textContainerOrigin();
-        let x = origin.x + theme::GUTTER + theme::indent(&decoration.details().look.nesting);
-        let y = origin.y + line.layoutFragmentFrame().origin.y + bounds.origin.y;
-        let bounds = NSRect::new(NSPoint::new(x, y), bounds.size);
-        (!text.trim().is_empty()).then_some((bounds, text))
-    }
-
-    fn shown_hints(&self) -> Vec<(NSRect, String)> {
-        let badges = RefCell::new(Vec::new());
-        let Some(manager) = self.textLayoutManager() else {
-            return Vec::new();
-        };
-        let Some(shown) = manager.textViewportLayoutController().viewportRange() else {
-            return Vec::new();
-        };
-        let bottom = {
-            let visible = self.visibleRect();
-            visible.origin.y + visible.size.height - self.textContainerOrigin().y
-        };
-        let collect = RcBlock::new(|fragment: NonNull<NSTextLayoutFragment>| {
-            let fragment = unsafe { fragment.as_ref() };
-            if fragment.layoutFragmentFrame().origin.y > bottom {
-                return Bool::NO;
-            }
-            if let Some(line) = fragment.downcast_ref::<Fragment>() {
-                let marks = self.badges_in(line).into_iter();
-                let mut badges = badges.borrow_mut();
-                badges.extend(marks.map(|bounds| (bounds, BADGE_HINT.to_owned())));
-                let start = manager.offsetFromLocation_toLocation(
-                    &manager.documentRange().location(),
-                    &line.rangeInElement().location(),
-                );
-                badges.extend(self.image_hint(line, start as usize));
-                let usual = self.usual_shortcut(start as usize);
-                let area = usual.and_then(|usual| Some((self.restore_area(line)?, usual.1)));
-                badges.extend(area.map(|(bounds, usual)| (bounds, format!("Restore {usual}"))));
-            }
-            Bool::YES
-        });
-        let options = NSTextLayoutFragmentEnumerationOptions::empty();
-        manager.enumerateTextLayoutFragmentsFromLocation_options_usingBlock(
-            Some(&shown.location()),
-            options,
-            &collect,
-        );
-        drop(collect);
-        let visible = self.visibleRect();
-        let mut badges = badges.into_inner();
-        badges.retain(|(bounds, _)| meets(*bounds, visible));
-        badges
-    }
-
-    fn badges_in(&self, line: &Fragment) -> Vec<NSRect> {
-        let Some(decoration) = line.decoration().filter(|line| line.details().look.has_specials) else {
-            return Vec::new();
-        };
-        let origin = self.textContainerOrigin();
-        let frame = line.layoutFragmentFrame();
-        let moved = |bounds: NSRect, x: f64| {
-            let y = origin.y + frame.origin.y + bounds.origin.y;
-            NSRect::new(NSPoint::new(origin.x + x + bounds.origin.x, y), bounds.size)
-        };
-        let badges = line.badges().into_iter();
-        let mut badges: Vec<_> = badges.map(|badge| moved(badge.bounds, frame.origin.x)).collect();
-        let details = decoration.details();
-        let live = details.look.table.and_then(|table| table.live);
-        let left = theme::GUTTER + theme::indent(&details.look.nesting);
-        let top = line.drawn_top();
-        for (column, cell) in details.row.iter().flat_map(|row| row.cells.iter().enumerate()) {
-            if live.is_some_and(|live| live.column == column) {
-                continue;
-            }
-            for mut part in fragment::parts_in_cell(&cell.text, cell.bounds, &cell.badges()) {
-                part.frame.origin.y += top;
-                badges.push(moved(part.frame, left));
-            }
-        }
-        badges
     }
 
     pub fn is_active(&self) -> bool {
