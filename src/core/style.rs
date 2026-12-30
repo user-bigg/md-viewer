@@ -385,6 +385,9 @@ fn apply(style: &mut Style, span: &Span, segment: &Range<usize>, caret: Option<u
         SpanKind::Link => style.link |= in_content,
         SpanKind::Image => style.italic = true,
         SpanKind::Escape => style.is_escape = !in_content,
+        SpanKind::Break => {}
+        SpanKind::OpenBreak if !keep => return,
+        SpanKind::OpenBreak => {}
     }
     if !in_content && style.visibility != Visibility::Hidden {
         style.visibility = if keep {
@@ -569,6 +572,41 @@ mod tests {
         let table = "| `a \\| b` | c \\| d |\n|---|---|";
         assert_eq!(visible(table, None), "a | bc | d");
         assert_eq!(visible(table, Some(5)), "`a \\| b`c | d");
+    }
+
+    #[test]
+    fn hides_the_backslash_of_a_line_break() {
+        let source = "> a\\\n> b";
+        assert_eq!(visible(source, None), "a\nb");
+        assert_eq!(visible(source, Some(4)), "a\\\nb");
+        assert_eq!(visible(source, Some(8)), "a\nb");
+        assert_eq!(visible("a\\\n", None), "a\\\n", "it breaks nothing yet");
+    }
+
+    #[test]
+    fn a_backslash_above_the_empty_line_with_the_caret_is_pale() {
+        let is_pale = |source: &str, caret: Option<usize>| {
+            let units: Vec<u16> = source.encode_utf16().collect();
+            let place = units.iter().position(|unit| *unit == u16::from(b'\\')).unwrap();
+            let block = &parse(source)[0];
+            let lines = style(block, caret, &|_| true);
+            let (_, style) = lines[0]
+                .runs
+                .iter()
+                .find(|(range, _)| range.contains(&place))
+                .unwrap();
+            assert_ne!(style.visibility, Visibility::Hidden, "{source:?}");
+            style.visibility == Visibility::Pale
+        };
+        for source in ["я\\\n", "a\\\r\n", "> a\\\n> ", "- a\\\n  ", "**a**\\\n"] {
+            let end = source.encode_utf16().count();
+            assert!(is_pale(source, Some(end)), "{source:?}");
+            assert!(!is_pale(source, None), "{source:?}");
+        }
+        assert!(is_pale("a\\\n\n\nb", Some(3)));
+        assert!(!is_pale("a\\\n\n\nb", Some(4)));
+        assert!(!is_pale("a\\", Some(2)));
+        assert!(!is_pale("- a\\\n- ", Some(7)));
     }
 
     #[test]

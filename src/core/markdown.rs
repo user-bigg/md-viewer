@@ -28,6 +28,8 @@ pub enum SpanKind {
     Link,
     Image,
     Escape,
+    Break,
+    OpenBreak,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,7 +141,54 @@ pub fn parse(source: &str) -> Vec<Block> {
     }
     collector.starts.dedup();
     let lines = lines::split(source, &collector.regions, &collector.containers);
+    for span in open_breaks(source, &lines) {
+        let next = collector
+            .starts
+            .partition_point(|start| *start <= span.range.start);
+        if collector
+            .starts
+            .get(next)
+            .is_some_and(|start| *start <= span.range.end)
+        {
+            continue;
+        }
+        let spans = &mut collector.spans;
+        let index = spans.partition_point(|other| other.range.start <= span.range.start);
+        spans.insert(index, span);
+    }
     tile(source, &collector.starts, collector.spans, lines)
+}
+
+fn open_breaks(source: &str, lines: &[Line]) -> Vec<Span> {
+    let text = |line: &Line| lines::without_newline(&source[line.prefix.end..line.range.end]).to_owned();
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let is_candidate = line.kind == lines::LineKind::Text
+            && source[line.range.clone()]
+                .trim_end_matches(['\n', '\r', '\u{2029}'])
+                .ends_with('\\');
+        if !is_candidate {
+            continue;
+        }
+        let content = text(line);
+        let slashes = content.len() - content.trim_end_matches('\\').len();
+        let place = line.prefix.end + content.len();
+        let end = match lines.get(index + 1) {
+            Some(next) if next.marker.is_some() || !text(next).trim().is_empty() => continue,
+            Some(next) => next.prefix.end + text(next).len(),
+            None if place == source.len() => continue,
+            None => source.len(),
+        };
+        if slashes % 2 == 1 {
+            found.push(Span {
+                kind: SpanKind::OpenBreak,
+                range: place - 1..end,
+                content: place..end,
+                target: None,
+            });
+        }
+    }
+    found
 }
 
 pub fn parse_as(source: &str, format: Format) -> Vec<Block> {
@@ -322,6 +371,15 @@ impl Collector {
                 }
                 self.read_until = range.end;
                 self.link_bare_addresses(source, range);
+            }
+            Event::HardBreak if source[range.clone()].starts_with('\\') => {
+                let end = range.start + 1;
+                self.spans.push(Span {
+                    kind: SpanKind::Break,
+                    range: range.start..end,
+                    content: end..end,
+                    target: None,
+                });
             }
             Event::Rule => self.regions.push(Region {
                 range,
@@ -687,6 +745,31 @@ mod tests {
             "<div>\\*</div>",
         ] {
             assert_eq!(escapes(source), Vec::<usize>::new(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn finds_backslashes_that_break_lines() {
+        let breaks = |source: &str| -> Vec<usize> {
+            let found = spans(source).into_iter();
+            found
+                .filter(|(kind, ..)| *kind == SpanKind::Break)
+                .map(|(_, range, _)| range.start)
+                .collect()
+        };
+        assert_eq!(breaks("я\\\nb\\\r\nc"), [1, 4]);
+        assert_eq!(breaks("> a\\\n> **b\\\n> c**"), [3, 10]);
+        assert_eq!(breaks("- a\\\n  b"), [3]);
+        for source in [
+            "a\\",
+            "a\\\n",
+            "a  \nb",
+            "a\\\\\nb",
+            "`a\\\nb`",
+            "# a\\\nb",
+            "```\na\\\nb\n```",
+        ] {
+            assert_eq!(breaks(source), Vec::<usize>::new(), "{source:?}");
         }
     }
 

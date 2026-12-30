@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::{
     lines::{Line, LineKind, MarkerKind, Nesting, without_newline},
-    markdown::Block,
+    markdown::{self, Block, SpanKind},
     table,
     table_keys::{self, TableKeys},
 };
@@ -113,9 +113,12 @@ pub fn edit(block: &Block, text: &[u16], caret: usize, key: Key, newline: &str) 
         Some(index) => index,
         None => {
             let last = block.lines.last()?;
-            let text = String::from_utf16_lossy(&text[last.range.clone()]);
-            if caret != block.len || without_newline(&text) != text {
+            let source = String::from_utf16_lossy(&text[last.range.clone()]);
+            if caret != block.len {
                 return None;
+            }
+            if without_newline(&source) != source {
+                return edit_after_last_line(block, text, key, newline);
             }
             block.lines.len() - 1
         }
@@ -139,16 +142,40 @@ pub fn edit(block: &Block, text: &[u16], caret: usize, key: Key, newline: &str) 
         return table.press(caret, key);
     }
     match key {
-        Key::Delete
-        | Key::Tab
-        | Key::BackTab
-        | Key::Pipe
-        | Key::Backslash
-        | Key::ClearBefore
-        | Key::ClearAfter => None,
-        Key::Enter => context.enter(caret),
+        Key::Delete => context.delete(caret),
+        Key::Tab | Key::BackTab | Key::Pipe | Key::Backslash | Key::ClearBefore | Key::ClearAfter => None,
+        Key::Enter => context.enter_without_breaks(caret),
         Key::ShiftEnter => context.shift_enter(caret),
         Key::Backspace => context.backspace(caret),
+    }
+}
+
+fn edit_after_last_line(block: &Block, text: &[u16], key: Key, newline: &str) -> Option<Edit> {
+    let place = unfinished_break(block.lines.last()?, text)?;
+    match key {
+        Key::Enter | Key::ShiftEnter => {
+            let edit = Edit::new(text.len()..text.len(), newline.to_owned());
+            Some(without_backslash(edit, text, place))
+        }
+        Key::Backspace => Some(Edit::new(place..text.len(), String::new())),
+        _ => None,
+    }
+}
+
+fn unfinished_break(line: &Line, text: &[u16]) -> Option<usize> {
+    let source = String::from_utf16_lossy(&text[line.prefix.end..line.range.end]);
+    let content = without_newline(&source);
+    let slashes = content.len() - content.trim_end_matches('\\').len();
+    let is_break = line.kind == LineKind::Text && slashes % 2 == 1;
+    is_break.then(|| line.prefix.end + utf16_len(content) - 1)
+}
+
+fn without_backslash(edit: Edit, text: &[u16], place: usize) -> Edit {
+    let kept = String::from_utf16_lossy(&text[place + 1..edit.range.start]);
+    Edit {
+        range: place..edit.range.end,
+        text: kept + &edit.text,
+        caret: edit.caret - 1,
     }
 }
 
@@ -181,6 +208,57 @@ impl Context<'_> {
         let line = self.line();
         let text = self.slice(line.prefix.end..line.range.end);
         without_newline(&text).chars().all(|ch| matches!(ch, ' ' | '\t'))
+    }
+
+    fn has_break_at(&self, place: usize) -> bool {
+        let mut spans = self.block.spans.iter();
+        spans.any(|span| span.kind == SpanKind::Break && span.range.start == place)
+    }
+
+    fn break_above(&self) -> Option<usize> {
+        let place = unfinished_break(self.previous()?, self.text)?;
+        let is_unfinished = self.line().marker.is_none() && self.is_empty();
+        (is_unfinished || self.has_break_at(place)).then_some(place)
+    }
+
+    fn starts_line(&self, caret: usize) -> bool {
+        self.slice(self.line().prefix.end..caret).trim().is_empty()
+    }
+
+    fn can_break(&self, caret: usize, next: &str) -> bool {
+        let before = self.slice(self.line().prefix.end..caret);
+        if self.starts_line(caret)
+            || before.ends_with("  ")
+            || matches!(self.line().kind, LineKind::Heading(_))
+        {
+            return false;
+        }
+        let (head, tail) = (self.slice(0..caret), self.slice(caret..self.text.len()));
+        let blocks = markdown::parse(&format!("{head}\\{next}x{tail}"));
+        blocks.iter().any(|block| {
+            let mut spans = block.spans.iter();
+            spans.any(|span| span.kind == SpanKind::Break && block.start + span.range.start == caret)
+        })
+    }
+
+    fn enter_without_breaks(&self, caret: usize) -> Option<Edit> {
+        let caret = caret + usize::from(self.has_break_at(caret));
+        let own = caret.checked_sub(1).filter(|&place| self.has_break_at(place));
+        let own = own.filter(|&place| place >= self.line().prefix.end);
+        let above = self.break_above().filter(|_| self.starts_line(caret));
+        let edit = self.enter(caret);
+        if own.is_none() && above.is_none() {
+            return edit;
+        }
+        let edit = edit.unwrap_or_else(|| Edit::new(caret..caret, self.newline.to_owned()));
+        let places = own.into_iter().chain(above);
+        Some(places.fold(edit, |edit, place| without_backslash(edit, self.text, place)))
+    }
+
+    fn delete(&self, caret: usize) -> Option<Edit> {
+        let place = caret.checked_sub(1).filter(|&place| self.has_break_at(place))?;
+        let next = self.block.lines.get(self.index + 1)?;
+        (place >= self.line().prefix.end).then(|| Edit::new(place..next.prefix.end, String::new()))
     }
 
     fn enter(&self, caret: usize) -> Option<Edit> {
@@ -241,12 +319,27 @@ impl Context<'_> {
         if is_verbatim(&line.kind) {
             return Some(self.code_line(caret));
         }
-        let text = format!("{}{}", self.newline, continuation(line));
-        Some(Edit::new(caret..caret, text))
+        let is_after_break = caret > line.prefix.end && self.has_break_at(caret - 1);
+        let caret = caret - usize::from(is_after_break);
+        let next = format!("{}{}", self.newline, continuation(line));
+        if self.can_break(caret, &next) {
+            return Some(Edit::new(caret..caret, format!("\\{next}")));
+        }
+        let edit = Edit::new(caret..caret, next);
+        Some(match self.break_above().filter(|_| self.starts_line(caret)) {
+            Some(place) => without_backslash(edit, self.text, place),
+            None => edit,
+        })
     }
 
     fn backspace(&self, caret: usize) -> Option<Edit> {
         let line = self.line();
+        if caret == line.prefix.end
+            && line.marker.is_none()
+            && let Some(place) = self.break_above()
+        {
+            return Some(Edit::new(place..caret, String::new()));
+        }
         if caret != line.prefix.end || line.prefix.is_empty() || line.nesting.is_empty() {
             return None;
         }
@@ -480,7 +573,7 @@ mod tests {
                 ("👋\r- a|", "👋\r- a\r- |"),
             ],
         );
-        check(Key::ShiftEnter, &[("|", "\n|"), ("a|\r\n", "a\r\n|\r\n")]);
+        check(Key::ShiftEnter, &[("|", "\n|"), ("a|\r\n", "a\\\r\n|\r\n")]);
     }
 
     #[test]
@@ -538,17 +631,73 @@ mod tests {
         check(
             Key::ShiftEnter,
             &[
-                ("a|", "a\n|"),
+                ("a|", "a\\\n|"),
+                ("a|b", "a\\\n|b"),
                 ("a  |", "a  \n|"),
-                ("- a|", "- a\n  |"),
-                ("- [ ] a|", "- [ ] a\n  |"),
-                ("10. a|", "10. a\n    |"),
-                ("> a|", "> a\n> |"),
+                ("- a|", "- a\\\n  |"),
+                ("* a|\n* b", "* a\\\n  |\n* b"),
+                ("- [ ] a|", "- [ ] a\\\n  |"),
+                ("10. a|", "10. a\\\n    |"),
+                ("> a|", "> a\\\n> |"),
                 ("```\na|\n```", "```\na\n|\n```"),
                 ("```\n  a|b\n```", "```\n  a\n  |b\n```"),
                 ("> ```\n> \ta|\n> ```", "> ```\n> \ta\n> \t|\n> ```"),
             ],
         );
+    }
+
+    #[test]
+    fn shift_enter_writes_a_backslash_only_where_it_breaks_the_line() {
+        check(
+            Key::ShiftEnter,
+            &[
+                ("# a|", "# a\n|"),
+                ("a|\n===", "a\n|\n==="),
+                ("a\n|b", "a\n\n|b"),
+                ("`a|b`", "`a\n|b`"),
+                ("**a|b**", "**a\\\n|b**"),
+                ("<div>|</div>", "<div>\n|</div>"),
+                ("[a]: b|", "[a]: b\n|"),
+                ("a\\|", "a\\\n|"),
+                ("a\\|\nb", "a\\\n|\\\nb"),
+                ("a\\\n|", "a\n\n|"),
+                ("> a\\\n> |", "> a\n> \n> |"),
+            ],
+        );
+    }
+
+    #[test]
+    fn keys_leave_no_backslash_without_a_line_break() {
+        check(
+            Key::Enter,
+            &[
+                ("a\\\n|", "a\n\n|"),
+                ("a\\\r\n|", "a\r\n\r\n|"),
+                ("a\\\n|\n\nb", "a\n\n|\n\nb"),
+                ("a\\\n|b", "a\n\n|b"),
+                ("a\\|\nb", "a\n\n|\nb"),
+                ("a|\\\nb", "a\n\n|\nb"),
+                ("> a\\\n> |", "> a\n\n|"),
+                ("- a\\\n  b|", "- a\\\n  b\n- |"),
+                ("1. a\\|\n   b\n2. c", "1. a\n2. |\n   b\n3. c"),
+                ("- a\\\n- |", "- a\\\n\n|"),
+            ],
+        );
+        check(
+            Key::Backspace,
+            &[
+                ("a\\\n|", "a|"),
+                ("a\\\n|b", "a|b"),
+                ("> a\\\n> |b", "> a|b"),
+                ("- a\\\n  |", "- a|"),
+                ("a\\\\\n|b", "a\\\\|b"),
+            ],
+        );
+        let source = "> a\\\n> b";
+        let text: Vec<u16> = source.encode_utf16().collect();
+        let block = &parse(source)[0];
+        let joined = edit(block, &text, 4, Key::Delete, "\n");
+        assert_eq!(joined, Some(Edit::new(3..7, String::new())));
     }
 
     #[test]

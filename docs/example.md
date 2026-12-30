@@ -14,6 +14,9 @@ More links: a bare address https://example.com, an email <mail@example.com>, [a 
 
 [example]: https://example.com
 
+A backslash at the end of a line\
+starts a new line in the same paragraph.
+
 В русском тексте: **жирный**, *курсив*, ~~зачёркнутый~~, `код` и [ссылка](https://example.com). Emoji: 👋🏽 🚀 👨‍👩‍👧.
 
 # Heading 1

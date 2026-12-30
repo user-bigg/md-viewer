@@ -323,7 +323,7 @@ fn check_keys(window: &NSWindow, editor: &Editor) {
     editor.setEditable(true);
     select(editor, 21);
     unsafe { editor.insertLineBreak(None) };
-    assert_eq!(editor.string().to_string(), source.replace("Draw", "Draw\n  "));
+    assert_eq!(editor.string().to_string(), source.replace("Draw", "Draw\\\n  "));
     editor.undoManager().unwrap().undo();
     assert_eq!(editor.string().to_string(), source);
 
@@ -2498,6 +2498,7 @@ fn check_random_edits(window: &NSWindow, editor: &Editor) {
         "| a | b |\n|---|---|\n| c | d |\n",
         "|",
         "===",
+        "a\\\nb",
         "\n\n",
     ];
     let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
