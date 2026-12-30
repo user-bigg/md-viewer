@@ -100,6 +100,7 @@ fn main() {
     check_unusual_text(&window, &editor);
     check_long_code(&window, &editor);
     check_tables(&window, &editor);
+    check_writing_tools(&window, &editor);
     check_selection(&window, &editor);
     check_clicks(&window, &editor);
     check_hints(&window, &editor);
@@ -931,6 +932,27 @@ fn segments(editor: &Editor, range: Range<usize>, kind: NSTextLayoutManagerSegme
     manager.enumerateTextSegmentsInRange_type_options_usingBlock(&range, kind, options, &collect);
     drop(collect);
     found.into_inner()
+}
+
+fn check_writing_tools(window: &NSWindow, editor: &Editor) {
+    edit(window, editor, "one\n\ntwo\n");
+    for caret in [0, 2, 9] {
+        editor.setSelectedRange(NSRange::new(caret, 0));
+        let _: () = unsafe { msg_send![editor, updateWritingToolsSelection] };
+    }
+    let nothing: Option<&NSTextRange> = None;
+    let collect =
+        RcBlock::new(|_: *mut NSTextRange, _: NSRect, _: f64, _: NonNull<NSTextContainer>| Bool::YES);
+    let manager = editor.textLayoutManager().unwrap();
+    let _: () = unsafe {
+        msg_send![
+            &*manager,
+            enumerateTextSegmentsInRange: nothing,
+            type: NSTextLayoutManagerSegmentType::Standard,
+            options: NSTextLayoutManagerSegmentOptions::RangeNotRequired,
+            usingBlock: &*collect
+        ]
+    };
 }
 
 fn check_selection(window: &NSWindow, editor: &Editor) {

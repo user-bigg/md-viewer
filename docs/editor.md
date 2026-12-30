@@ -51,6 +51,7 @@ Styling must never change characters. That would put formatting into the undo hi
 - The text view must stay on TextKit 2, which lays out only the visible part of the document.
 - Accessing `layoutManager` on the text view silently switches it to TextKit 1. Use `textLayoutManager`; if it is nil, the switch has happened.
 - `textLineFragments` can be nil before layout, although the bindings declare it as always present. Read it through `Fragment::lines`, or the app crashes.
+- AppKit passes no range to `enumerateTextSegmentsInRange` when Writing Tools ask about a caret without a selection, although the headers promise one. `Layout` must accept that, or the app crashes while idle.
 - `NSTextTable` also forces TextKit 1, so tables are built by hand. See below.
 - Never edit the text storage or lay out the viewport inside a method that AppKit calls while it resizes the text view, such as `setFrameSize:` or `viewDidEndLiveResize`. AppKit keeps the viewport range across these calls without retaining it, and crashes when a new layout replaces it. The scroll view does this work after AppKit has finished. In `viewDidEndLiveResize` the editor holds the range itself during the call to AppKit and restores the place after it.
 - Do not let the text container track the width of the view. AppKit then keeps the old width while the window is dragged and wraps the text only on release. The scroll view sets the width at every step instead.

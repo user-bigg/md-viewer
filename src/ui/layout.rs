@@ -42,13 +42,13 @@ define_class!(
         #[unsafe(method(enumerateTextSegmentsInRange:type:options:usingBlock:))]
         fn enumerate_segments(
             &self,
-            range: &NSTextRange,
+            range: Option<&NSTextRange>,
             kind: NSTextLayoutManagerSegmentType,
             options: NSTextLayoutManagerSegmentOptions,
             block: &SegmentBlock<'_>,
         ) {
-            let start = self.place(&range.location());
-            let end = self.place(&range.endLocation());
+            let start = range.and_then(|range| self.place(&range.location()));
+            let end = range.and_then(|range| self.place(&range.endLocation()));
             let is_selection = kind == NSTextLayoutManagerSegmentType::Selection;
             let fitted = RcBlock::new(
                 |part: *mut NSTextRange, frame: CGRect, baseline: f64, container: NonNull<NSTextContainer>| {
