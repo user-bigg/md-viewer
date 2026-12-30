@@ -289,7 +289,7 @@ fn style_attributes(style: Style) -> Retained<Attributes> {
 
 fn look_attributes(details: Details) -> Retained<Attributes> {
     let look = &details.look;
-    let mut height = theme::line_height(&look.kind);
+    let mut height = theme::line_height_of(look);
     let mut space_after = 0.0;
     if let Some((_, size)) = &details.image {
         if look.revealed {

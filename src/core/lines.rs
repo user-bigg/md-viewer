@@ -89,6 +89,7 @@ pub struct Line {
     pub gap: Gap,
     pub first: bool,
     pub last: bool,
+    pub is_open: bool,
     pub hashes: usize,
     pub fingerprint: u64,
     pub specials: Vec<(Range<usize>, char)>,
@@ -189,6 +190,7 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
             gap,
             first,
             last,
+            is_open: false,
             hashes,
             fingerprint: hasher.finish(),
             specials: specials::find(full),
@@ -203,10 +205,35 @@ pub fn split(source: &str, regions: &[Region], containers: &[Container]) -> Vec<
         });
         start = end;
     }
+    open_blank_lines(source, &mut lines);
     for line in &mut lines {
         line.reveal.start = line.reveal.start.min(line.range.start);
     }
     lines
+}
+
+fn open_blank_lines(source: &str, lines: &mut [Line]) {
+    let depth = |line: &Line| {
+        let quotes = line.nesting.iter().filter(|nesting| **nesting == Nesting::Quote);
+        quotes.count()
+    };
+    let has_end = source.ends_with(['\n', '\r']);
+    let mut place = 0;
+    for index in 0..lines.len() {
+        let own = depth(&lines[index]);
+        let before = index.checked_sub(1).map(|before| &lines[before]);
+        let is_next = before.is_some_and(|line| line.kind == LineKind::Blank && depth(line) == own);
+        place = match (is_next, index) {
+            (true, _) => place + 1,
+            (false, 0) => 1,
+            (false, _) => 0,
+        };
+        let below = lines.get(index + 1).map(depth);
+        let ends_quote = below.unwrap_or(0) < own;
+        let is_typed = below.is_none() && !has_end;
+        let line = &mut lines[index];
+        line.is_open = line.kind == LineKind::Blank && (place % 2 == 1 || ends_quote || is_typed);
+    }
 }
 
 fn nesting(container: &Container) -> Nesting {
@@ -398,4 +425,42 @@ fn terminated_lines(source: &str) -> impl Iterator<Item = &str> {
         rest = tail;
         Some(line)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::core::markdown::parse;
+
+    #[test]
+    fn opens_the_blank_line_for_the_next_paragraph() {
+        let opened = |source: &str| -> Vec<usize> {
+            let blocks = parse(source);
+            let lines = blocks.iter().flat_map(|block| &block.lines);
+            let lines = lines.enumerate().filter(|(_, line)| line.is_open);
+            lines.map(|(index, _)| index).collect()
+        };
+        for (source, lines) in [
+            ("a\n\nb", vec![]),
+            ("a\n\n\nb", vec![2]),
+            ("a\n\n\n\nb", vec![2]),
+            ("a\n\n\n\n\nb", vec![2, 4]),
+            ("a\n\n", vec![]),
+            ("a\n\n\n", vec![2]),
+            ("\n\nb", vec![0]),
+            ("> ", vec![0]),
+            ("> a\n>\n> ", vec![2]),
+            ("> a\n>\n> \n\nb", vec![2]),
+            ("> a\n>\n> b", vec![]),
+            ("- a  \n  \n- b", vec![]),
+            (">a\n>\n\nb", vec![1]),
+            (">a  \n>\n\nb", vec![1]),
+            (">a\n>\n>\n\nb", vec![2]),
+            ("> > a\n> >\n> b", vec![1]),
+            ("> a\n>\n", vec![1]),
+            ("- a\n\n- b", vec![]),
+            ("```\na\n\n\n\n```", vec![]),
+        ] {
+            assert_eq!(opened(source), lines, "{source:?}");
+        }
+    }
 }

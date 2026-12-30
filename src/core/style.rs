@@ -49,6 +49,7 @@ pub struct Look {
     pub marker: Option<MarkerKind>,
     pub hanging: String,
     pub revealed: bool,
+    pub is_open: bool,
     pub gap: Gap,
     pub first: bool,
     pub last: bool,
@@ -286,16 +287,29 @@ fn look(line: &Line, caret: Option<usize>, can_show_image: &dyn Fn(&str) -> bool
         },
         has_specials: !line.specials.is_empty(),
         table: None,
-        nesting: line.nesting.clone(),
+        nesting: shown_nesting(line),
         joined_above: line.joined_above,
         joined_below: line.joined_below,
         marker: line.marker.map(|marker| marker.kind).filter(|_| !prefix_revealed),
         hanging,
         revealed,
+        is_open: line.is_open,
         gap: line.gap,
         first: line.first,
         last: line.last,
     }
+}
+
+fn shown_nesting(line: &Line) -> Vec<Nesting> {
+    let mut nesting = line.nesting.clone();
+    let indent = line.prefix_text.rsplit('>').next().unwrap_or_default();
+    let is_left = nesting.contains(&Nesting::Quote) && indent.len() < 2;
+    if line.kind == LineKind::Blank && line.marker.is_none() && is_left {
+        while nesting.last() == Some(&Nesting::Item) {
+            nesting.pop();
+        }
+    }
+    nesting
 }
 
 fn token_at(tokens: &Tokens, offset: usize) -> Option<Token> {

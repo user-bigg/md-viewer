@@ -938,7 +938,8 @@ pub fn letters_bottom(line: &NSTextLineFragment, kind: &LineKind) -> f64 {
     let own = line.glyphOrigin().y;
     let height = line.typographicBounds().size.height;
     match kind {
-        LineKind::Text | LineKind::Blank => own.min(height - theme::TEXT_DESCENT),
+        LineKind::Text | LineKind::Blank | LineKind::Code => own.min(height - theme::TEXT_DESCENT),
+        LineKind::Table if height == theme::TABLE_LINE => own.min(height - theme::TEXT_DESCENT),
         _ => own,
     }
 }

@@ -39,6 +39,7 @@ fn main() {
     let mut cases = Cases::new();
     cases.run("first_steps", || check_first_steps(&window, &editor));
     cases.run("caret_height", || check_caret_height(&editor));
+    cases.run("first_letter", || check_first_letter(&window, &editor));
     cases.run("image_clicks", || check_image_clicks(&window, &editor));
     cases.run("keys", || check_keys(&window, &editor));
     cases.run("page_stays_still", || check_page_stays_still(&window, &editor));
@@ -220,6 +221,68 @@ fn check_caret_height(editor: &Editor) {
             empty,
             place(),
             "a letter moves the caret only sideways after {text:?}"
+        );
+    }
+}
+
+fn check_first_letter(window: &NSWindow, editor: &Editor) {
+    let enter = sel!(insertNewline:);
+    let shift = sel!(insertLineBreak:);
+    let blocks = [
+        "abc",
+        "# abc",
+        "- abc",
+        "- [ ] abc",
+        "1. abc",
+        "> abc",
+        "> - abc",
+        "> > abc",
+        "- > abc",
+    ];
+    let tails = ["", "\n\nafter", "\n\n- after"];
+    let table = "| a | b |\n|---|---|\n| c | d |";
+    let mut cases = vec![
+        ("> ```\n> abc\n> ```".to_owned(), vec![enter]),
+        (table.to_owned(), vec![enter]),
+    ];
+    for block in blocks {
+        for tail in tails {
+            let source = format!("{block}{tail}");
+            cases.extend([vec![enter], vec![enter, enter]].map(|keys| (source.clone(), keys)));
+            if !block.contains('#') && !tail.contains('-') {
+                cases.push((source, vec![shift]));
+            }
+        }
+    }
+    let look = || {
+        let manager = editor.textLayoutManager().unwrap();
+        let place = NSRect::new(NSPoint::ZERO, NSSize::new(2.0, 24.0));
+        draw(window);
+        let caret = editor.caret_frame(place);
+        manager.ensureLayoutForRange(&manager.documentRange());
+        let end = manager.documentRange().endLocation();
+        let last = manager.locationFromLocation_withOffset(&end, -1).unwrap();
+        let last = manager.textLayoutFragmentForLocation(&last).unwrap();
+        let has_tail = editor.source().ends_with("after");
+        let bottom = last.layoutFragmentFrame().origin.y + last.layoutFragmentFrame().size.height;
+        (caret.origin.y, caret.size.height, has_tail.then_some(bottom))
+    };
+    for (source, keys) in cases {
+        edit(window, editor, &source);
+        let end = source
+            .find("abc")
+            .map_or_else(|| source.rfind(" |").unwrap(), |start| start + 3);
+        select(editor, end);
+        for key in keys {
+            let _: () = unsafe { msg_send![editor, doCommandBySelector: key] };
+        }
+        let empty = (editor.source(), look());
+        insert(editor, "x");
+        assert_eq!(
+            empty.1,
+            look(),
+            "the first letter in {:?} moves something",
+            empty.0
         );
     }
 }

@@ -1,6 +1,6 @@
 use crate::core::{
     lines::{Gap, LineKind, Nesting},
-    style::Face,
+    style::{Face, Look},
 };
 
 pub const COLUMN_WIDTH: f64 = 640.0;
@@ -192,6 +192,13 @@ pub fn line_height(kind: &LineKind) -> f64 {
         LineKind::Underline => 12.0,
         LineKind::Blank => 12.0,
         _ => 24.0,
+    }
+}
+
+pub fn line_height_of(look: &Look) -> f64 {
+    match look.is_open {
+        true => line_height(&LineKind::Text),
+        false => line_height(&look.kind),
     }
 }
 

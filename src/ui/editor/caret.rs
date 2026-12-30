@@ -20,13 +20,17 @@ impl Editor {
         for view in self.subviews() {
             if let Ok(caret) = view.downcast::<NSTextInsertionIndicator>() {
                 let frame = caret.frame();
-                let place = self.caret_place(frame);
-                let fitted = self.fitted_caret(place).unwrap_or(place);
+                let fitted = self.caret_frame(frame);
                 if fitted != frame {
                     caret.setFrame(fitted);
                 }
             }
         }
+    }
+
+    pub fn caret_frame(&self, caret: NSRect) -> NSRect {
+        let place = self.caret_place(caret);
+        self.fitted_caret(place).unwrap_or(place)
     }
 
     fn caret_place(&self, caret: NSRect) -> NSRect {
@@ -120,9 +124,10 @@ impl Editor {
         let is_extra = line.characterRange().length == 0;
         let decoration = fragment.decoration();
         let is_gap = !is_extra
-            && decoration
-                .as_ref()
-                .is_some_and(|decoration| decoration.details().look.kind == LineKind::Blank);
+            && decoration.as_ref().is_some_and(|decoration| {
+                let look = &decoration.details().look;
+                look.kind == LineKind::Blank && !look.is_open
+            });
         let is_tight = is_gap && !self.has_room_below(&fragment);
         let bottom = match &decoration {
             Some(decoration) if !is_extra => letters_bottom(&line, &decoration.details().look.kind),

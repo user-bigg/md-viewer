@@ -172,7 +172,10 @@ impl State {
     fn usual_height(&self, line: &Line, hidden: usize, is_fenced: bool) -> f64 {
         let room = self.styler.column() - theme::indent(&line.nesting);
         let above = theme::gap(line.gap);
-        let height = theme::line_height(&line.kind);
+        let height = match line.is_open {
+            true => theme::line_height(&LineKind::Text),
+            false => theme::line_height(&line.kind),
+        };
         let letters = (line.range.end - line.prefix.end).saturating_sub(hidden + 1);
         let is_row = |kind: RowKind| line.row.as_ref().is_some_and(|row| row.kind == kind);
         if is_row(RowKind::Delimiter) {
