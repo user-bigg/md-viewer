@@ -588,6 +588,7 @@ define_class!(
         #[unsafe(method(layout))]
         fn layout(&self) {
             let _: () = unsafe { msg_send![super(self), layout] };
+            self.stretch_layers();
             self.fit_caret();
         }
     }
@@ -2704,6 +2705,18 @@ impl Editor {
         self.fit_width();
         if let Some(anchor) = anchor {
             self.restore(&anchor);
+        }
+        self.stretch_layers();
+    }
+
+    fn stretch_layers(&self) {
+        let size = self.frame().size;
+        for view in self.subviews() {
+            let is_layer = view.class().name().to_bytes().starts_with(b"_NSText");
+            let frame = view.frame();
+            if is_layer && frame.origin.y == 0.0 && frame.size.height < size.height {
+                view.setFrameSize(NSSize::new(frame.size.width, size.height));
+            }
         }
     }
 

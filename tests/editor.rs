@@ -72,6 +72,9 @@ fn main() {
     cases.run("random_edits", || check_random_edits(&window, &editor));
     cases.run("links", || check_links(&window, &editor));
     cases.run("resizing", || check_resizing(&window, &editor));
+    cases.run("end_while_resizing", || {
+        check_end_while_resizing(&window, &editor)
+    });
     cases.run("image_while_resizing", || {
         check_image_while_resizing(&window, &editor)
     });
@@ -528,6 +531,46 @@ fn check_long_code(window: &NSWindow, editor: &Editor) {
     });
 }
 
+fn check_end_while_resizing(window: &NSWindow, editor: &Editor) {
+    let original = window.contentView().unwrap().frame().size;
+    window.setAlphaValue(0.0);
+    window.setIgnoresMouseEvents(true);
+    window.orderFrontRegardless();
+    let words = "several words in a cell ".repeat(3);
+    let rows: String = (0..30).map(|row| format!("| row {row} | {words} |\n")).collect();
+    let table = format!("text\n\n| a | b |\n|---|---|\n{rows}\n");
+    let source = (include_str!("../docs/example.md").to_owned() + &table).repeat(10);
+    editor.load(&source, Path::new("docs"));
+    let scroll = editor.enclosingScrollView().unwrap();
+    let clip = scroll.contentView();
+    let draw = || NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01));
+    for share in [0.6, 0.85, 0.95] {
+        clip.scrollToPoint(NSPoint::new(0.0, editor.frame().size.height * share));
+        scroll.reflectScrolledClipView(&clip);
+        draw();
+        scroll.viewWillStartLiveResize();
+        editor.viewWillStartLiveResize();
+        for step in 0..24 {
+            let width = f64::from(420 + step * 367 % 880);
+            window.setContentSize(NSSize::new(width, 700.0));
+            let started = Instant::now();
+            draw();
+            while blank_height(editor) >= 1.0 {
+                let blank = blank_height(editor);
+                assert!(
+                    started.elapsed() < Duration::from_secs(3),
+                    "{blank} pt stay blank at {share} of the text, width {width}"
+                );
+                draw();
+            }
+        }
+        editor.viewDidEndLiveResize();
+        scroll.viewDidEndLiveResize();
+        draw();
+    }
+    window.setContentSize(original);
+}
+
 fn check_image_while_resizing(window: &NSWindow, editor: &Editor) {
     let source = include_str!("../docs/example.md");
     let original = window.frame().size;
@@ -618,9 +661,13 @@ fn blank_height(editor: &Editor) -> f64 {
         .subviews()
         .iter()
         .filter(|view| view.class().name().to_bytes() == b"_NSTextContentView")
-        .flat_map(|view| view.subviews().to_vec())
-        .map(|view| view.frame())
-        .map(|frame| (frame.origin.y, frame.origin.y + frame.size.height))
+        .flat_map(|layer| {
+            let edge = layer.frame().size.height;
+            let lines = layer.subviews().to_vec().into_iter();
+            lines.map(move |line| (line.frame(), edge))
+        })
+        .map(|(frame, edge)| (frame.origin.y, (frame.origin.y + frame.size.height).min(edge)))
+        .filter(|(top, bottom)| top < bottom)
         .collect();
     drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut position = visible.origin.y.max(48.0);
