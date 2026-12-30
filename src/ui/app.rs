@@ -1,7 +1,7 @@
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use dispatch2::DispatchQueue;
@@ -18,13 +18,13 @@ use objc2_app_kit::{
     NSTitlebarSeparatorStyle, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString, NSURL, NSUndoManager, NSUserDefaults,
-    ns_string,
+    NSArray, NSNotification, NSRect, NSSize, NSString, NSURL, NSUndoManager, NSUserDefaults, ns_string,
 };
 
 use super::{
     alerts::Alerts,
     browser::Browser,
+    desk::Desk,
     drops,
     files::Files,
     palette::Mode,
@@ -32,16 +32,16 @@ use super::{
     theme,
 };
 
-use crate::core::{settings::Theme, workspace::EXTENSIONS};
+use crate::core::{settings::Theme, tabs, workspace::EXTENSIONS};
 
 const DISK_CHECK_DELAY: f64 = 0.1;
 
 #[derive(Default)]
 struct Ivars {
-    files: OnceCell<Rc<Files>>,
-    browser: OnceCell<Rc<Browser>>,
-    preferences: OnceCell<Rc<Preferences>>,
-    is_closing: Cell<bool>,
+    desks: RefCell<Vec<Rc<Desk>>>,
+    front: RefCell<Weak<Desk>>,
+    closed: RefCell<Vec<Rc<Desk>>>,
+    is_quitting: Cell<bool>,
     is_check_planned: Cell<bool>,
 }
 
@@ -60,14 +60,10 @@ define_class!(
             if !self.files().has_document() {
                 self.open_last_tabs();
             }
-            if !self.files().has_document() && !self.choose_file() {
+            let is_empty = !self.desks().iter().any(|desk| desk.files.has_document());
+            if is_empty && !self.choose_file() {
                 NSApplication::sharedApplication(self.mtm()).terminate(None);
             }
-        }
-
-        #[unsafe(method(applicationWillTerminate:))]
-        fn will_terminate(&self, _notification: &NSNotification) {
-            self.remember_tabs();
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -77,7 +73,18 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            if self.ivars().is_closing.get() || self.files().may_close() {
+            let may_quit = self.desks().iter().all(|desk| {
+                if !desk.files.edited_paths().is_empty() {
+                    desk.window.makeKeyAndOrderFront(None);
+                }
+                desk.files.may_close()
+            });
+            if may_quit {
+                self.remember_tabs();
+                if !self.desks().is_empty() {
+                    self.desk().window.saveFrameUsingName(ns_string!("Window"));
+                }
+                self.ivars().is_quitting.set(true);
                 NSApplicationTerminateReply::TerminateNow
             } else {
                 NSApplicationTerminateReply::TerminateCancel
@@ -88,30 +95,69 @@ define_class!(
         fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
             for url in urls {
                 if let Some(path) = url.path() {
-                    self.files().open(Path::new(&path.to_string()));
+                    let path = PathBuf::from(path.to_string());
+                    let mut desks = self.desks();
+                    let front = self.desk();
+                    desks.sort_by_key(|desk| !Rc::ptr_eq(desk, &front));
+                    let owner = desks.iter().find(|desk| desk.has_file(&path));
+                    let desk = owner.cloned().unwrap_or_else(|| self.desk());
+                    desk.window.makeKeyAndOrderFront(None);
+                    desk.files.open(&path);
                 }
             }
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
-            self.files().check_disk();
-            self.preferences().reload();
-            self.browser().refresh_if_shown();
+            self.check_desks();
         }
     }
 
     unsafe impl NSWindowDelegate for AppDelegate {
         #[unsafe(method(windowShouldClose:))]
-        fn should_close(&self, _window: &NSWindow) -> bool {
-            let may_close = self.files().may_close();
-            self.ivars().is_closing.set(may_close);
+        fn should_close(&self, window: &NSWindow) -> bool {
+            let may_close = self
+                .desk_of(window)
+                .is_none_or(|desk| desk.files.may_close());
+            if may_close && self.desks().len() == 1 {
+                self.remember_tabs();
+            }
             may_close
         }
 
+        #[unsafe(method(windowWillClose:))]
+        fn will_close(&self, notification: &NSNotification) {
+            let window = notification.object().and_then(|window| window.downcast::<NSWindow>().ok());
+            if let Some(window) = window {
+                if !self.ivars().is_quitting.get() {
+                    window.saveFrameUsingName(ns_string!("Window"));
+                }
+                if let Some(desk) = self.desk_of(&window) {
+                    self.ivars()
+                        .desks
+                        .borrow_mut()
+                        .retain(|known| !Rc::ptr_eq(known, &desk));
+                    self.ivars().closed.borrow_mut().push(desk);
+                    let none = None::<&AnyObject>;
+                    let _: () = unsafe {
+                        msg_send![self, performSelector: sel!(forgetClosed), withObject: none, afterDelay: 0.0f64]
+                    };
+                }
+            }
+        }
+
+        #[unsafe(method(windowDidBecomeMain:))]
+        fn did_become_main(&self, notification: &NSNotification) {
+            let window = notification.object().and_then(|window| window.downcast::<NSWindow>().ok());
+            if let Some(desk) = window.and_then(|window| self.desk_of(&window)) {
+                *self.ivars().front.borrow_mut() = Rc::downgrade(&desk);
+            }
+        }
+
         #[unsafe(method_id(windowWillReturnUndoManager:))]
-        fn undo_manager(&self, _window: &NSWindow) -> Option<Retained<NSUndoManager>> {
-            self.files().front_editor().and_then(|editor| editor.undoManager())
+        fn undo_manager(&self, window: &NSWindow) -> Option<Retained<NSUndoManager>> {
+            let editor = self.desk_of(window).and_then(|desk| desk.files.front_editor());
+            editor.and_then(|editor| editor.undoManager())
         }
     }
 
@@ -124,7 +170,9 @@ define_class!(
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &AnyObject) -> bool {
             let files = drops::files_in(info).unwrap_or_default();
-            self.files().open_dropped(&files);
+            let window: Option<Retained<NSWindow>> = unsafe { msg_send![info, draggingDestinationWindow] };
+            let desk = window.and_then(|window| self.desk_of(&window));
+            desk.unwrap_or_else(|| self.desk()).files.open_dropped(&files);
             !files.is_empty()
         }
 
@@ -138,10 +186,20 @@ define_class!(
             self.files().open_new();
         }
 
+        #[unsafe(method(newWindow:))]
+        fn new_window(&self, _sender: Option<&AnyObject>) {
+            let near = self.desk();
+            let desk = self.add_desk();
+            desk.place_near(&near.window);
+            desk.files.open_blank(near.files.work_folder());
+            desk.window.makeKeyAndOrderFront(None);
+            desk.files.focus_page();
+        }
+
         #[unsafe(method(closeTab:))]
         fn close_tab(&self, sender: Option<&AnyObject>) {
             let app = NSApplication::sharedApplication(self.mtm());
-            let own = self.files().window();
+            let own = self.desk().window.clone();
             let front = app.keyWindow().filter(|window| **window != *own);
             if let Some(front) = front {
                 front.performClose(sender);
@@ -284,12 +342,15 @@ define_class!(
             self.set_zoom(Some(1.0));
         }
 
+        #[unsafe(method(forgetClosed))]
+        fn forget_closed(&self) {
+            let _closed = self.ivars().closed.take();
+        }
+
         #[unsafe(method(checkDisk))]
         fn check_disk(&self) {
             self.ivars().is_check_planned.set(false);
-            self.files().check_disk();
-            self.preferences().reload();
-            self.browser().refresh_if_shown();
+            self.check_desks();
         }
 
         #[unsafe(method(checkDiskSoon))]
@@ -311,23 +372,96 @@ impl AppDelegate {
         unsafe { msg_send![super(this), init] }
     }
 
+    fn desks(&self) -> Vec<Rc<Desk>> {
+        self.ivars().desks.borrow().clone()
+    }
+
+    fn desk(&self) -> Rc<Desk> {
+        let front = self.ivars().front.borrow().upgrade();
+        let desks = self.ivars().desks.borrow();
+        let front = front.filter(|front| desks.iter().any(|desk| Rc::ptr_eq(desk, front)));
+        front
+            .or_else(|| desks.last().cloned())
+            .expect("the app ends with its last window")
+    }
+
+    fn desk_of(&self, window: &NSWindow) -> Option<Rc<Desk>> {
+        self.desks().into_iter().find(|desk| *desk.window == *window)
+    }
+
+    fn check_desks(&self) {
+        let desks = self.desks();
+        if desks.is_empty() || desks.iter().any(|desk| desk.files.is_asking()) {
+            return;
+        }
+        let front = self.desk();
+        front.check_disk();
+        for desk in desks.iter().filter(|desk| !Rc::ptr_eq(desk, &front)) {
+            desk.check_disk_like(&front);
+        }
+    }
+
+    fn add_desk(&self) -> Rc<Desk> {
+        let mtm = self.mtm();
+        let near = self.desks().last().cloned();
+        let desk = Desk::new(
+            mtm,
+            Box::new(Alerts(mtm)),
+            settings::usual_path(),
+            disk_changed,
+            near.as_deref(),
+        );
+        desk.window.setDelegate(Some(ProtocolObject::from_ref(self)));
+        desk.window
+            .registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let zoom = defaults.doubleForKey(ns_string!("Zoom"));
+        let column = defaults.doubleForKey(ns_string!("Column"));
+        if column > 0.0 {
+            let column = column.clamp(theme::NARROW_COLUMN, theme::FULL_COLUMN);
+            desk.files.set_column_width(column);
+        }
+        if theme::ZOOMS.contains(&zoom) {
+            desk.files.set_zoom(zoom);
+        }
+        let delegate = objc2::rc::Weak::from(self);
+        desk.files.on_column_change(move |width| {
+            NSUserDefaults::standardUserDefaults().setDouble_forKey(width, ns_string!("Column"));
+            for desk in delegate.load().iter().flat_map(|delegate| delegate.desks()) {
+                desk.files.set_column_width(width);
+            }
+        });
+        self.ivars().desks.borrow_mut().push(desk.clone());
+        desk
+    }
+
     fn remember_tabs(&self) {
+        if self.desks().is_empty() {
+            return;
+        }
         let defaults = NSUserDefaults::standardUserDefaults();
         if !self.preferences().current().opens_last_tabs {
-            defaults.removeObjectForKey(ns_string!("Tabs"));
+            for key in ["Windows", "Tabs", "Tab"] {
+                defaults.removeObjectForKey(&NSString::from_str(key));
+            }
             return;
         }
-        let (paths, current) = self.files().saved_paths();
-        if paths.is_empty() {
-            return;
-        }
-        let paths: Vec<_> = paths
+        let windows: Vec<_> = self
+            .desks()
             .iter()
-            .map(|path| NSString::from_str(&path.to_string_lossy()))
+            .map(|desk| (desk.files.saved_paths(), desk.window.stringWithSavedFrame()))
+            .filter(|((paths, _), _)| !paths.is_empty())
+            .map(|((paths, current), frame)| {
+                NSString::from_str(&tabs::remembered(&paths, current, &frame.to_string()))
+            })
             .collect();
-        let paths = NSArray::from_retained_slice(&paths);
-        unsafe { defaults.setObject_forKey(Some(&paths), ns_string!("Tabs")) };
-        defaults.setInteger_forKey(current as isize, ns_string!("Tab"));
+        if windows.is_empty() {
+            return;
+        }
+        let windows = NSArray::from_retained_slice(&windows);
+        unsafe { defaults.setObject_forKey(Some(&windows), ns_string!("Windows")) };
+        defaults.removeObjectForKey(ns_string!("Tabs"));
+        defaults.removeObjectForKey(ns_string!("Tab"));
     }
 
     fn open_last_tabs(&self) {
@@ -335,32 +469,61 @@ impl AppDelegate {
             return;
         }
         let defaults = NSUserDefaults::standardUserDefaults();
-        let paths = defaults.stringArrayForKey(ns_string!("Tabs"));
-        let wanted = usize::try_from(defaults.integerForKey(ns_string!("Tab"))).unwrap_or(0);
-        let paths: Vec<PathBuf> = paths
+        let windows = defaults.stringArrayForKey(ns_string!("Windows"));
+        let mut windows: Vec<String> = windows
             .iter()
             .flatten()
-            .map(|path| PathBuf::from(path.to_string()))
+            .map(|window| window.to_string())
             .collect();
-        let current = paths.get(wanted).cloned();
-        for path in paths.iter().filter(|path| path.is_file()) {
-            self.files().open(path);
+        if windows.is_empty() {
+            let tabs = defaults.stringArrayForKey(ns_string!("Tabs"));
+            let tabs: Vec<PathBuf> = tabs
+                .iter()
+                .flatten()
+                .map(|path| PathBuf::from(path.to_string()))
+                .collect();
+            let current = usize::try_from(defaults.integerForKey(ns_string!("Tab"))).unwrap_or(0);
+            windows.push(tabs::remembered(&tabs, current, ""));
         }
-        if let Some(current) = current.filter(|path| path.is_file()) {
-            self.files().open(&current);
+        for window in windows {
+            let window = tabs::recalled(&window);
+            let paths: Vec<&PathBuf> = window.paths.iter().filter(|path| path.is_file()).collect();
+            if paths.is_empty() {
+                continue;
+            }
+            let mut desk = self.desks().last().cloned().unwrap_or_else(|| self.desk());
+            if desk.files.has_document() {
+                let near = desk.window.clone();
+                desk = self.add_desk();
+                desk.place_near(&near);
+                desk.window.makeKeyAndOrderFront(None);
+            }
+            if let Some(frame) = &window.frame {
+                desk.window.setFrameFromString(&NSString::from_str(frame));
+            }
+            for path in paths {
+                desk.files.open(path);
+            }
+            if let Some(current) = window.current.filter(|path| desk.files.has_tab(path)) {
+                desk.files.open(&current);
+            }
+            desk.files.focus_page();
+        }
+        let desks = self.desks();
+        if let Some(empty) = desks.iter().skip(1).find(|desk| !desk.files.has_document()) {
+            empty.window.close();
         }
     }
 
-    fn files(&self) -> &Files {
-        self.ivars()
-            .files
-            .get()
-            .expect("files are set before the app runs")
+    fn files(&self) -> Rc<Files> {
+        self.desk().files.clone()
     }
 
     fn set_zoom(&self, zoom: Option<f64>) {
         if let Some(zoom) = zoom {
-            self.files().set_zoom(zoom);
+            for desk in self.desks() {
+                desk.files.set_zoom(zoom);
+            }
             NSUserDefaults::standardUserDefaults().setDouble_forKey(zoom, ns_string!("Zoom"));
         }
     }
@@ -384,18 +547,12 @@ impl AppDelegate {
         unsafe { editor.performTextFinderAction(Some(&item)) };
     }
 
-    fn preferences(&self) -> &Preferences {
-        self.ivars()
-            .preferences
-            .get()
-            .expect("the settings are read before the app runs")
+    fn preferences(&self) -> Rc<Preferences> {
+        self.desk().preferences.clone()
     }
 
-    fn browser(&self) -> &Browser {
-        self.ivars()
-            .browser
-            .get()
-            .expect("the browser is set before the app runs")
+    fn browser(&self) -> Rc<Browser> {
+        self.desk().browser.clone()
     }
 
     fn choose_file(&self) -> bool {
@@ -430,38 +587,18 @@ pub fn run(path: Option<&Path>) -> bool {
     let mtm = MainThreadMarker::new().expect("the app starts on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     let delegate = AppDelegate::new(mtm);
 
-    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(960.0, 760.0));
-    let window = window(mtm, frame);
-    window.setTitle(ns_string!("MD Viewer"));
-    let files = Files::new(mtm, window.clone(), Box::new(Alerts(mtm)), disk_changed);
-    let browser = Browser::new(mtm, window.clone(), files.clone(), frame);
-    let _ = delegate.ivars().files.set(files.clone());
-    let _ = delegate.ivars().browser.set(browser);
-    let preferences = Preferences::new(mtm, files.clone(), settings::usual_path(), disk_changed);
-    let _ = delegate.ivars().preferences.set(preferences);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    window.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
-    if path.is_some_and(|path| !files.open(path)) {
+    let desk = delegate.add_desk();
+    if path.is_some_and(|path| !desk.files.open(path)) {
         return false;
     }
-    let zoom = NSUserDefaults::standardUserDefaults().doubleForKey(ns_string!("Zoom"));
-    let column = NSUserDefaults::standardUserDefaults().doubleForKey(ns_string!("Column"));
-    if column > 0.0 {
-        let column = column.clamp(theme::NARROW_COLUMN, theme::FULL_COLUMN);
-        files.set_column_width(column);
-    }
-    files.on_column_change(|width| {
-        NSUserDefaults::standardUserDefaults().setDouble_forKey(width, ns_string!("Column"));
-    });
-    if theme::ZOOMS.contains(&zoom) {
-        files.set_zoom(zoom);
-    }
-    remember_frame(&window, ns_string!("Window"));
-    window.makeKeyAndOrderFront(None);
-    files.focus_page();
+    remember_frame(&desk.window, ns_string!("Window"));
+    desk.window.makeKeyAndOrderFront(None);
+    desk.files.focus_page();
+    drop(desk);
     app.activate();
     app.run();
     true

@@ -50,6 +50,38 @@ fn labels_with(paths: &[PathBuf], name_of: impl Fn(&Path) -> String) -> Vec<Labe
         .collect()
 }
 
+const SEPARATOR: char = '\u{1F}';
+
+pub struct RememberedWindow {
+    pub paths: Vec<PathBuf>,
+    pub current: Option<PathBuf>,
+    pub frame: Option<String>,
+}
+
+pub fn remembered(paths: &[PathBuf], current: usize, frame: &str) -> String {
+    let paths = paths.iter().map(|path| path.to_string_lossy().into_owned());
+    let parts: Vec<String> = [current.to_string(), frame.to_owned()]
+        .into_iter()
+        .chain(paths)
+        .collect();
+    parts.join(&SEPARATOR.to_string())
+}
+
+pub fn recalled(window: &str) -> RememberedWindow {
+    let mut parts = window.split(SEPARATOR);
+    let current: Option<usize> = parts.next().and_then(|current| current.parse().ok());
+    let (paths, others): (Vec<&str>, Vec<&str>) = parts.partition(|part| part.starts_with('/'));
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    RememberedWindow {
+        current: current.and_then(|current| paths.get(current).cloned()),
+        paths,
+        frame: others
+            .first()
+            .filter(|frame| !frame.is_empty())
+            .map(|frame| (*frame).to_owned()),
+    }
+}
+
 pub fn short_name(path: &Path) -> String {
     let is_document = path
         .extension()
@@ -184,6 +216,18 @@ mod tests {
             ["README a/x", "README b", "README y"]
         );
         assert_eq!(shown(&["/a/x.md", "/a/x.markdown"]), ["x a", "x a"]);
+    }
+
+    #[test]
+    fn remembers_a_window() {
+        let paths = ["/a/one, two.md", "/b/три.md"].map(PathBuf::from);
+        let window = recalled(&remembered(&paths, 1, "1 2 3 4"));
+        assert_eq!(window.paths, paths);
+        assert_eq!(window.current.as_ref(), Some(&paths[1]));
+        assert_eq!(window.frame.as_deref(), Some("1 2 3 4"));
+        assert!(recalled("").paths.is_empty());
+        let plain = recalled("9\u{1F}/a.md");
+        assert_eq!((plain.paths.len(), plain.current, plain.frame), (1, None, None));
     }
 
     #[test]

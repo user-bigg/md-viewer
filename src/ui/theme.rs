@@ -15,6 +15,10 @@ pub const REVEAL_MARGIN: f64 = 24.0;
 pub const OVERDRAW: f64 = 240.0;
 pub const ZOOMS: [f64; 9] = [0.75, 0.85, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0, 2.5];
 
+pub const WINDOW_WIDTH: f64 = 960.0;
+pub const WINDOW_HEIGHT: f64 = 760.0;
+pub const WINDOW_STEP: f64 = 24.0;
+
 pub const TAB_BAR: f64 = 38.0;
 pub const TAB_FONT: f64 = 13.0;
 pub const TAB_PADDING: f64 = 16.0;

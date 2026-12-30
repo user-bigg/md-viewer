@@ -19,6 +19,7 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 
 ## Tabs
 
+- Every window has its own files, sidebar, palette and settings, joined in `Desk`. Windows know nothing of each other and meet only on disk. The delegate keeps the few common things in step: the text size, the column width, and the settings, which the front window reads for all, so that a mistake is reported once.
 - Every tab has a text view of its own. Sharing one would mean putting the undo history, the caret and the scroll position aside on every switch, and AppKit ties undo to the view. A hidden view leaves the window and drops its drawing, which takes several times more memory than the text; a closed one is freed.
 - A temporary tab passes its view on to the next file, so browsing hundreds of files creates one view.
 - The preview of the palette is a page laid over the current one, not a tab: it leaves no trace in the tabs, the history or the recent files, and the page below keeps its place.

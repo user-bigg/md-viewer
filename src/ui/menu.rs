@@ -11,11 +11,13 @@ enum Keys {
 
 use Keys::{Chosen, Fixed};
 
+pub const WINDOWS: &str = "Window";
+
 type Item = (&'static str, Sel, Keys);
 
 pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
     let bar = NSMenu::new(mtm);
-    let menus: [(&str, Vec<Item>); 5] = [
+    let menus: [(&str, Vec<Item>); 6] = [
         (
             "MD Viewer",
             vec![
@@ -27,6 +29,7 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
             "File",
             vec![
                 ("New", sel!(newFile:), Chosen(Action::NewFile)),
+                ("New Window", sel!(newWindow:), Chosen(Action::NewWindow)),
                 ("Open…", sel!(openDocument:), Chosen(Action::OpenFile)),
                 ("Reopen Closed Tab", sel!(reopenTab:), Chosen(Action::ReopenTab)),
                 ("Save", sel!(saveDocument:), Chosen(Action::Save)),
@@ -75,6 +78,13 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
                 ("Reading Mode", sel!(toggleReading:), Chosen(Action::Reading)),
             ],
         ),
+        (
+            WINDOWS,
+            vec![
+                ("Minimize", sel!(performMiniaturize:), Fixed("⌘M")),
+                ("Zoom", sel!(performZoom:), Fixed("")),
+            ],
+        ),
     ];
     for (title, items) in menus {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
@@ -93,6 +103,7 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
             add_themes(&menu, mtm, settings.theme);
         }
         let item = NSMenuItem::new(mtm);
+        item.setTitle(&NSString::from_str(title));
         item.setSubmenu(Some(&menu));
         bar.addItem(&item);
     }

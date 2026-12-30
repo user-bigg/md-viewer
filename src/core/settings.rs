@@ -25,6 +25,7 @@ impl Theme {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     NewFile,
+    NewWindow,
     OpenFile,
     ReopenTab,
     Save,
@@ -61,8 +62,9 @@ impl Action {
     }
 }
 
-const ACTIONS: [(Action, &str, &str); 21] = [
+const ACTIONS: [(Action, &str, &str); 22] = [
     (Action::NewFile, "New file", "⌘N"),
+    (Action::NewWindow, "New window", "⇧⌘N"),
     (Action::OpenFile, "Open file", "⌘O"),
     (Action::Save, "Save", "⌘S"),
     (Action::ReopenTab, "Reopen closed tab", "⇧⌘T"),
@@ -85,10 +87,11 @@ const ACTIONS: [(Action, &str, &str); 21] = [
     (Action::Settings, "Settings", "⌘,"),
 ];
 
-const FIXED: [(&str, &str); 18] = [
+const FIXED: [(&str, &str); 19] = [
     ("Quit", "⌘Q"),
     ("Close Tab", "⌘W"),
     ("Close Window", "⇧⌘W"),
+    ("Minimize", "⌘M"),
     ("Tab 1", "⌘1"),
     ("Tab 2", "⌘2"),
     ("Tab 3", "⌘3"),

@@ -11,7 +11,7 @@ use std::{
 use md_viewer::core::files;
 use md_viewer::core::settings::{Action, Settings, Theme};
 use md_viewer::ui::{
-    app,
+    app, desk,
     editor::Editor,
     files::{Ask, Files, Unsaved},
     menu,
@@ -223,6 +223,7 @@ fn main() {
     reading_mode(&Desk::new(mtm, "reading"));
     other_formats(&Desk::new(mtm, "formats"));
     walking_through_versions(&Desk::new(mtm, "versions"));
+    separate_windows(mtm);
     check_settings(mtm);
     println!("files test passed");
 }
@@ -602,7 +603,7 @@ fn check_settings(mtm: MainThreadMarker) {
     let page = desk.file("page.md", "page");
     desk.files.open(&page);
     let path = desk.folder.join("config/md-viewer/settings.md");
-    let preferences = Preferences::new(mtm, desk.files.clone(), path.clone(), || {});
+    let preferences = Preferences::new(mtm, desk.files.clone(), path.clone(), || {}, None);
     let shown = |action: Action| {
         let shortcut = preferences.current().shortcut(action);
         shortcut.map(|shortcut| shortcut.to_string()).unwrap_or_default()
@@ -949,7 +950,7 @@ fn check_settings(mtm: MainThreadMarker) {
     fs::write(&target, b"\xff- [x] Dark\n- [x] Light\n").unwrap();
     let link = linked.folder.join("settings.md");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    let preferences = Preferences::new(mtm, linked.files.clone(), link.clone(), || {});
+    let preferences = Preferences::new(mtm, linked.files.clone(), link.clone(), || {}, None);
     preferences.toggle_document();
     assert!(linked.files.save());
     assert!(link.is_symlink(), "a link to dotfiles stays a link");
@@ -961,7 +962,7 @@ fn check_settings(mtm: MainThreadMarker) {
     let changed = || {
         DISK_CHANGES.fetch_add(1, Ordering::Relaxed);
     };
-    let preferences = Preferences::new(mtm, late.files.clone(), path.clone(), changed);
+    let preferences = Preferences::new(mtm, late.files.clone(), path.clone(), changed, None);
     let wait = |last: usize| {
         let started = Instant::now();
         while DISK_CHANGES.load(Ordering::Relaxed) == last {
@@ -1217,7 +1218,7 @@ fn settings_anywhere(mtm: MainThreadMarker) {
     let page = desk.file("page.md", "page");
     fs::create_dir(desk.folder.join("config")).unwrap();
     let path = desk.file("config/settings.md", "- [x] Dark\n");
-    let preferences = Preferences::new(mtm, desk.files.clone(), path.clone(), || {});
+    let preferences = Preferences::new(mtm, desk.files.clone(), path.clone(), || {}, None);
     desk.files.open(&page);
     preferences.toggle_document();
     let whole = desk.editor().source();
@@ -1434,6 +1435,87 @@ fn closing_near_a_split(mtm: MainThreadMarker) {
     step(60.0);
     assert_eq!(desk.tabs(), ["[a]", "c"], "a closed tab moves nothing");
     send(&desk, NSEventType::LeftMouseUp, from, none, 1);
+}
+
+fn separate_windows(mtm: MainThreadMarker) {
+    let base = Desk::new(mtm, "windows");
+    let [a, b, c] = ["a.md", "b.md", "c.md"].map(|name| base.file(name, name));
+    let settings = base.folder.join("settings/settings.md");
+    let open = || desk::Desk::new(mtm, Box::new(base.answers.clone()), settings.clone(), || {}, None);
+    let first = open();
+    first.files.open(&a);
+    let window = objc2::rc::autoreleasepool(|_| {
+        let second = open();
+        second.place_near(&first.window);
+        second.files.open_blank(first.files.work_folder());
+        let folder = second.files.work_folder().unwrap();
+        assert!(
+            files::same_file(&folder, &base.folder),
+            "a new window starts in the same folder"
+        );
+        assert!(second.files.may_close(), "an empty page asks nothing");
+        assert!(second.preferences.toggle_document());
+        assert_eq!(second.files.tab_count(), 2, "settings do not take the empty page");
+        assert!(second.preferences.toggle_document());
+        assert_eq!(second.files.tab_count(), 1);
+        second.files.open(&b);
+        assert_eq!(second.files.tab_count(), 1, "the first file takes the empty page");
+        second.files.open_new();
+        second.files.open(&c);
+        assert_eq!(second.files.tab_count(), 3, "a page made on purpose stays");
+        assert!(second.has_file(&b) && !first.has_file(&b));
+        assert_eq!(first.files.tab_count(), 1);
+        first.browser.toggle_sidebar();
+        assert!(!second.browser.is_sidebar_open());
+
+        second.files.open(&a);
+        let editor = second.files.editor().unwrap();
+        editor.setEditable(true);
+        unsafe { editor.insertText_replacementRange(&NSString::from_str("new "), NSRange::new(0, 0)) };
+        assert!(!first.files.is_edited());
+        assert!(second.files.save());
+        first.check_disk();
+        assert_eq!(
+            first.files.editor().unwrap().source(),
+            "new a.md",
+            "a save reaches the other window"
+        );
+        second.preferences.choose(Theme::Dark);
+        first.check_disk();
+        assert_eq!(first.preferences.current().theme, Theme::Dark);
+        second.preferences.choose(Theme::Auto);
+        first.check_disk();
+        second.preferences.choose(Theme::Dark);
+        first.check_disk();
+        let good = fs::read(&settings).unwrap();
+        fs::write(&settings, b"\xff\xfe\x00").unwrap();
+        first.check_disk();
+        let ask = Box::new(base.answers.clone());
+        let third = desk::Desk::new(mtm, ask, settings.clone(), || {}, Some(&first));
+        assert_eq!(
+            third.preferences.current().theme,
+            Theme::Dark,
+            "a damaged file changes nothing"
+        );
+        fs::write(&settings, good).unwrap();
+        second.preferences.choose(Theme::Auto);
+        first.check_disk();
+        let app = NSApplication::sharedApplication(mtm);
+        assert!(app.windowsMenu().is_some());
+        (Rc::downgrade(&second), objc2::rc::Weak::from_retained(&editor))
+    });
+    let started = Instant::now();
+    while window.1.load().is_some() && started.elapsed() < Duration::from_secs(2) {
+        objc2::rc::autoreleasepool(|_| {
+            let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
+            NSRunLoop::currentRunLoop().runUntilDate(&soon);
+        });
+    }
+    assert!(
+        window.0.upgrade().is_none() && window.1.load().is_none(),
+        "a closed window leaves memory"
+    );
+    assert_eq!(base.answers.take(), Vec::<String>::new());
 }
 
 fn walking_through_versions(desk: &Desk) {

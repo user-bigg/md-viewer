@@ -7,6 +7,7 @@ use std::{
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
+use objc2_foundation::NSString;
 
 use super::{
     editor::FormEvent,
@@ -36,7 +37,13 @@ pub fn usual_path() -> PathBuf {
 }
 
 impl Preferences {
-    pub fn new(mtm: MainThreadMarker, files: Rc<Files>, path: PathBuf, notify: fn()) -> Rc<Self> {
+    pub fn new(
+        mtm: MainThreadMarker,
+        files: Rc<Files>,
+        path: PathBuf,
+        notify: fn(),
+        known: Option<&Self>,
+    ) -> Rc<Self> {
         files.set_settings_path(&path);
         let preferences = Rc::new(Self {
             mtm,
@@ -52,7 +59,9 @@ impl Preferences {
         preferences.supply_page();
         preferences.watch();
         let text = preferences.read();
-        *preferences.current.borrow_mut() = Settings::parse(text.as_deref().unwrap_or_default());
+        let settings = Settings::parse(text.as_deref().unwrap_or_default());
+        let known = known.filter(|_| !settings.is_recognized && preferences.path.exists());
+        *preferences.current.borrow_mut() = known.map_or(settings, |known| known.current());
         *preferences.text.borrow_mut() = text;
         preferences.apply();
         preferences
@@ -140,6 +149,12 @@ impl Preferences {
             self.files
                 .show_problem("Some settings were not applied", &problems);
         }
+    }
+
+    pub fn adopt(&self, other: &Self) {
+        self.watch();
+        self.current.borrow_mut().clone_from(&other.current.borrow());
+        self.text.borrow_mut().clone_from(&other.text.borrow());
     }
 
     pub fn toggle_document(&self) -> bool {
@@ -250,6 +265,9 @@ impl Preferences {
         };
         let appearance = name.and_then(NSAppearance::appearanceNamed);
         app.setAppearance(appearance.as_deref());
-        app.setMainMenu(Some(&menu::build(self.mtm, &settings)));
+        let bar = menu::build(self.mtm, &settings);
+        app.setMainMenu(Some(&bar));
+        let windows = bar.itemWithTitle(&NSString::from_str(menu::WINDOWS));
+        app.setWindowsMenu(windows.and_then(|item| item.submenu()).as_deref());
     }
 }

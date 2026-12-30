@@ -99,7 +99,8 @@ Point at the top of a page and hold `⌘`, and a ruler hangs from the edge of th
 
 ## Files
 
-- One window. The sidebar and the palette open files inside it. The sidebar is closed by default and reaches the top of the window. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
+- `⇧⌘N` opens another window, with tabs, projects and a sidebar of its own, a little below the first one. It starts with an empty page in the same folder, and the first opened file takes its place. The text size and the column width are the same in all windows. A file opened from Finder comes up in the window that already has it. The same file may be open in two windows: a save in one reaches the other, like a change by any other program.
+- The sidebar and the palette open files inside their window. The sidebar is closed by default and reaches the top of the window. `⌘B` toggles it and moves the keyboard there: arrow keys open files one after another.
 - The folder of an open file is a project. A file outside the known projects adds its folder, and a folder leaves together with its last tab, so there is no list of projects to look after. It leaves after the time of a double click: rows must not move between two clicks. With several projects the sidebar puts the name of each above its files, and a click on the name folds them; a single one needs no name. A folder inside a repository is named with its parent, `site/docs`, because `docs` alone could belong to anything. The sidebar lists `.md`, `.markdown` and `.mdown` files without their extensions, and the folders that contain them. With no such files it stays empty.
 - Hidden files, `node_modules`, `bower_components`, build caches and folders named `Library` are left out. Of the home folder, anything above it and the top folders of the disk, only the top level is listed: walking it would take long and bring up permission requests. The list stops at 20,000 files.
 - The palette covers all projects and shows the folder next to the name. Until you type, it starts with the open tabs, of any kind, the previous one on top: `⌘P` and `Enter` switch between two files. Then it fuzzy-matches names and folders. Content search uses the same palette and opens the file at the match. It also sees unsaved text. It skips files not downloaded from iCloud, because reading them would download them. It shows up to 20 matches of a file and 200 in all.
@@ -115,6 +116,7 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 | Keys | Action |
 |---|---|
 | `⌘N` / `⌘O` | new file / open a file |
+| `⇧⌘N` | new window |
 | `⇧⌘T` | reopen the closed tab |
 | `⌃Tab` / `⌃⇧Tab` | next / previous tab |
 | `⌘[` / `⌘]` | back / forward |
@@ -135,10 +137,10 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 
 - The open panel offers the same files as the sidebar: this is a Markdown viewer, and other files should not fill its lists.
 - Any file can still be dropped on the window or named in the terminal, because then the reader asks for exactly this one. A dropped file opens in a tab; it is never pasted as a path. Plain text and code stay as they are: read as Markdown, their `#` would turn into headings and their indents into code. Code gets its colors by the extension. A picture is shown whole and never larger than it is. Anything else says that it is binary, with its kind and size, instead of an error: the reader learns what the file is. Pictures and binary files cannot be edited or saved, and none of these files makes a project.
-- Started without a file, the app asks for one, or opens the tabs of the last time if the settings say so. This is off by default: a viewer should start with what was asked for. Cancel quits, because there is nothing to show.
+- Started without a file, the app asks for one, or opens the windows and tabs of the last time if the settings say so. This is off by default: a viewer should start with what was asked for. Cancel quits, because there is nothing to show.
 - Saving is explicit. This is a viewer first, and a stray key press must not change a file.
 - Every tab keeps its own unsaved text, caret, page position and undo history. A dot marks unsaved text in the tab and the sidebar. Undoing back to the saved text removes the dot.
-- Closing a tab with unsaved text asks about it; closing the window or quitting asks about each file.
+- Closing a tab with unsaved text asks about it; closing a window asks about each of its files, quitting about the files of all windows. The app ends with its last window.
 - `⌘N` asks for a place only on the first save. Closing it while it is empty asks nothing.
 - A path that does not exist opens an empty page. The file appears only when it is saved.
 - When another program changes the open file, the page updates in place. With unsaved edits the app asks, once per change, and keeping your version is the default. Saving over someone else's change also asks.

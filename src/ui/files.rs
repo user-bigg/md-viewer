@@ -691,8 +691,12 @@ impl Files {
         };
         let path = files::real_path(path);
         self.find_lost();
+        let is_settings = self.is_settings(&path);
+        let is_blank = |tab: &Tab| !is_settings && tab.is_new.get() && tab.is_temporary.get();
         let replaced = self.all().into_iter().find(|tab| {
-            is_temporary && tab.is_temporary.get() && !tab.editor.hasMarkedText() && !tab.is_edited()
+            (is_temporary && tab.is_temporary.get() && !tab.is_new.get() || is_blank(tab))
+                && !tab.editor.hasMarkedText()
+                && !tab.is_edited()
         });
         if let Some(tab) = &replaced {
             self.leave(tab);
@@ -828,8 +832,36 @@ impl Files {
         (editor, scroll)
     }
 
+    pub fn is_asking(&self) -> bool {
+        self.is_asking.get()
+    }
+
+    pub fn has_tab(&self, path: &Path) -> bool {
+        self.tab_of(path).is_some()
+    }
+
+    pub fn open_blank(&self, folder: Option<PathBuf>) {
+        self.open_new_in(folder);
+        if let Some(tab) = self.current() {
+            tab.is_temporary.set(true);
+            self.show_state();
+        }
+    }
+
     pub fn open_new(&self) {
-        let folder = self.work_folder().or_else(std::env::home_dir).unwrap_or_default();
+        let blank = self
+            .current()
+            .filter(|tab| tab.is_new.get() && tab.is_temporary.get());
+        if let Some(tab) = blank.filter(|tab| !tab.is_edited()) {
+            tab.is_temporary.set(false);
+            self.show_state();
+            return;
+        }
+        self.open_new_in(self.work_folder());
+    }
+
+    fn open_new_in(&self, folder: Option<PathBuf>) {
+        let folder = folder.or_else(std::env::home_dir).unwrap_or_default();
         let path = (1..)
             .map(|number| match number {
                 1 => folder.join("untitled.md"),
@@ -1262,6 +1294,9 @@ impl Files {
         }
         tab.editor.finish_input();
         let is_edited = ![seen, mark].contains(&tab.editor.text_mark());
+        if is_edited && self.window.isVisible() {
+            self.window.makeKeyAndOrderFront(None);
+        }
         let reload = !is_edited || self.asking(|ask| ask.whether_to_reload(&name_of(&path)));
         tab.see(mark);
         if reload {
