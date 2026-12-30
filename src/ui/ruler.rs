@@ -82,6 +82,7 @@ define_class!(
                 return;
             }
             let x = self.convertPoint_fromView(event.locationInWindow(), None).x;
+            editor.start_pull();
             self.ivars().drag.set(Some(Drag {
                 x,
                 column: editor.column(),
@@ -283,7 +284,7 @@ impl Ruler {
         if self.ivars().drag.take().is_some()
             && let Some(editor) = self.editor()
         {
-            editor.keep_column_width();
+            editor.finish_pull();
         }
     }
 

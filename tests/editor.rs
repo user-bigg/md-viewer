@@ -19,11 +19,11 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSFont, NSFontAttributeName, NSMenuItem, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard,
-    NSPasteboardNameFind, NSPasteboardTypeString, NSStandardKeyBindingResponding, NSTextContainer,
-    NSTextField, NSTextFinderAction, NSTextInputClient, NSTextLayoutManagerSegmentOptions,
-    NSTextLayoutManagerSegmentType, NSTextParagraph, NSTextRange, NSTextSelectionDataSource, NSView,
-    NSWindow, NSWindowStyleMask,
+    NSFont, NSFontAttributeName, NSKernAttributeName, NSMenuItem, NSParagraphStyle,
+    NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeString,
+    NSStandardKeyBindingResponding, NSTextContainer, NSTextField, NSTextFinderAction, NSTextInputClient,
+    NSTextLayoutManagerSegmentOptions, NSTextLayoutManagerSegmentType, NSTextParagraph, NSTextRange,
+    NSTextSelectionDataSource, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSArgumentDomain, NSAttributedString, NSDate, NSDictionary, NSNotFound, NSNotification, NSNumber,
@@ -74,6 +74,9 @@ fn main() {
     cases.run("resizing", || check_resizing(&window, &editor));
     cases.run("end_while_resizing", || {
         check_end_while_resizing(&window, &editor)
+    });
+    cases.run("tables_while_resizing", || {
+        check_tables_while_resizing(&window, &editor)
     });
     cases.run("image_while_resizing", || {
         check_image_while_resizing(&window, &editor)
@@ -567,6 +570,79 @@ fn check_end_while_resizing(window: &NSWindow, editor: &Editor) {
         editor.viewDidEndLiveResize();
         scroll.viewDidEndLiveResize();
         draw();
+    }
+    window.setContentSize(original);
+}
+
+fn check_tables_while_resizing(window: &NSWindow, editor: &Editor) {
+    let original = window.contentView().unwrap().frame().size;
+    let scroll = editor.enclosingScrollView().unwrap();
+    let words = "several words in a cell ".repeat(3);
+    let rows: String = (0..30).map(|row| format!("| row {row} | {words} |\n")).collect();
+    let table = format!("text\n\n| a | b |\n|---|---|\n{rows}\n");
+    let source = table.repeat(20);
+    let looks = || -> Vec<String> {
+        let storage = unsafe { editor.textStorage() }.unwrap();
+        let keys = unsafe {
+            [
+                NSParagraphStyleAttributeName,
+                NSKernAttributeName,
+                NSFontAttributeName,
+            ]
+        };
+        (0..storage.length())
+            .step_by(7)
+            .map(|index| {
+                let value = |key| {
+                    let value =
+                        unsafe { storage.attribute_atIndex_effectiveRange(key, index, std::ptr::null_mut()) };
+                    value.map_or(String::new(), |value| {
+                        let text: Retained<NSString> = unsafe { msg_send![&*value, description] };
+                        text.to_string()
+                    })
+                };
+                keys.map(value).join(" ")
+            })
+            .collect()
+    };
+    let resize = |width: f64| window.setContentSize(NSSize::new(width, original.height));
+    let expected = |width: f64| {
+        resize(width);
+        editor.load(&source, Path::new("docs"));
+        looks()
+    };
+    let narrow = expected(560.0);
+    let wide = expected(1_000.0);
+    let half = wide.len() / 2;
+    assert_ne!(
+        narrow[half..],
+        wide[half..],
+        "the width matters to the far tables"
+    );
+
+    let middle = NSRange::new(source.len() / 3, 0);
+    for is_edited in [false, true] {
+        edit(window, editor, &source);
+        editor.scrollRangeToVisible(middle);
+        scroll.viewWillStartLiveResize();
+        editor.viewWillStartLiveResize();
+        for width in [900.0, 700.0, 620.0, 560.0] {
+            resize(width);
+        }
+        assert!(looks()[half..] != narrow[half..], "far tables wait for the end");
+        if is_edited {
+            editor.setSelectedRange(NSRange::new(0, 0));
+            insert(editor, "x");
+            editor.undoManager().unwrap().undo();
+        }
+        editor.viewDidEndLiveResize();
+        scroll.viewDidEndLiveResize();
+        window.makeFirstResponder(None);
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.02);
+        NSRunLoop::currentRunLoop().runUntilDate(&soon);
+        wait("all tables to follow the window", || looks() == narrow);
+        resize(1_000.0);
+        assert!(looks() == wide, "a sudden change reaches every table at once");
     }
     window.setContentSize(original);
 }

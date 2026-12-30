@@ -80,6 +80,8 @@ The parser counts UTF-8 bytes and AppKit counts UTF-16 units. They differ for an
 - In drawn cells the system knows neither letters nor lines, so the editor follows the mouse itself and the fragment draws the selection. A single click there never reaches AppKit. A double click first makes the cell live, then goes to AppKit, which selects the word.
 - The caret can end up after the last hidden pipe, for example after a paste or `⌘→`. Move it into the cell before any key or typed text, or the edit breaks the row.
 - Column widths depend on every row. After an edit, rows whose spacing changed are restyled, not only the edited one. Widths of cell texts are cached.
+- While the window or the ruler is dragged, only the tables near the screen follow at every step, and the rest once at the end. In a file of 5 MB a step took 0.4 s otherwise. A sudden change of width reaches all of them at once.
+- AppKit moves its whole array of attributes at every write, so a style and its kerning are written together, not one after the other.
 - A tab ignores kerning and moves the columns, so rows show tabs as no-break spaces.
 - Spaces around the text of a cell are hidden, except next to the caret. Otherwise a typed space would throw the caret into the next column.
 
@@ -102,4 +104,4 @@ Hints for badges and images are system tooltips. Their areas must exist before t
 
 ## Images
 
-Read the size from the file header and decode a thumbnail when the image is drawn: large enough for the widest column on a Retina screen, so resizing does not decode it again. Zoomed in, it is decoded once more with the pixels the zoom needs, but never more than the file has. `NSImage` decodes the full picture: a 1 MB file can take 1 GB of memory. Decoded images share a 64 MB cache. SVG and PDF have no such header, so they do go through `NSImage`, up to 5 MB.
+Read the size from the file header and decode a thumbnail when the image is drawn: large enough for the widest column on a Retina screen, so resizing does not decode it again. Zoomed in, it is decoded once more with the pixels the zoom needs, but never more than the file has. `NSImage` decodes the full picture: a 1 MB file can take 1 GB of memory. Decoded images share a 64 MB cache. SVG and PDF have no such header, so they do go through `NSImage`, up to 5 MB. Drawings, SVG and PDF, are kept as the pixels they take on screen, 8 bytes each. A closed page empties its cache by itself, because AppKit may hold its text attributes, and with them the pictures, for much longer.

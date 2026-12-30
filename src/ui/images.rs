@@ -24,6 +24,7 @@ const CACHE_BYTES: usize = 64 << 20;
 const VECTOR_FILE_BYTES: u64 = 5 << 20;
 const VECTOR_PAGE_BYTES: u64 = 100 << 20;
 const MOST_PIXELS: f64 = 268_435_456.0;
+const PIXEL_BYTES: usize = 8;
 const RETINA_SCALE: f64 = 2.0;
 const PIXEL_STEP: f64 = 512.0;
 
@@ -55,10 +56,9 @@ struct Cached {
 
 impl Images {
     pub fn new(folder: &Path) -> Self {
-        Self {
-            folder: folder.to_owned(),
-            ..Self::default()
-        }
+        let mut images = Self::default();
+        folder.clone_into(&mut images.folder);
+        images
     }
 
     pub fn get(&self, source: &str) -> Option<Rc<Picture>> {
@@ -99,6 +99,12 @@ impl Images {
     }
 }
 
+impl Drop for Images {
+    fn drop(&mut self) {
+        self.cache.images.borrow_mut().clear();
+    }
+}
+
 impl Picture {
     pub fn forget(&self) {
         self.cache.images.borrow_mut().clear();
@@ -134,9 +140,15 @@ impl Picture {
         } else {
             self.pixels(zoom, shown)
         };
+        let scale = RETINA_SCALE * zoom.max(1.0);
+        let drawn = match self.is_vector {
+            true => (shown.width * shown.height * scale * scale) as usize * PIXEL_BYTES,
+            false => 0,
+        };
         let mut images = self.cache.images.borrow_mut();
         if let Some(index) = images.iter().position(|cached| cached.path == self.path) {
-            let cached = images.remove(index)?;
+            let mut cached = images.remove(index)?;
+            cached.bytes = cached.bytes.max(drawn);
             if cached.pixels >= pixels {
                 let image = cached.image.clone();
                 images.push_back(cached);
@@ -144,7 +156,7 @@ impl Picture {
             }
         }
         let (image, bytes) = if self.is_vector {
-            (vector_image(&self.path, VECTOR_PAGE_BYTES)?, 0)
+            (vector_image(&self.path, VECTOR_PAGE_BYTES)?, drawn)
         } else {
             self.thumbnail(pixels)?
         };
@@ -271,6 +283,29 @@ mod tests {
         picture.image(1.0, shown).unwrap();
         assert_eq!(cached(&images), 1280.0, "a sharper copy is good for less zoom");
         assert_eq!(images.cache.images.borrow().len(), 1);
+    }
+
+    #[test]
+    fn drawings_count_and_leave_with_the_page() {
+        let folder = std::env::temp_dir().join(format!("mdv-images-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='1200' height='800'></svg>";
+        let images = Images::new(&folder);
+        let pictures: Vec<_> = (0..20)
+            .map(|index| {
+                let name = format!("{index}.svg");
+                fs::write(folder.join(&name), source).unwrap();
+                let picture = images.get(&name).unwrap();
+                picture.image(1.0, picture.fit(640.0)).unwrap();
+                picture
+            })
+            .collect();
+        let kept = pictures[0].cache.images.borrow().len();
+        assert!((2..15).contains(&kept), "{kept} drawings stay in memory");
+        drop(images);
+        let left = pictures[0].cache.images.borrow().len();
+        assert_eq!(left, 0, "a closed page keeps no drawings");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

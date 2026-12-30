@@ -50,7 +50,7 @@ use crate::core::{
     lines::{self, LineKind, MarkerKind},
     links,
     markdown::{self, Block, SpanKind},
-    nest,
+    nest, offsets,
     settings::{self, Action, Shortcut},
     style::{Face, StyledLine, TableLook},
     table::{self, Direction, RowKind},
@@ -90,6 +90,8 @@ pub struct Ivars {
     focused: Cell<bool>,
     pointer: Cell<Pointer>,
     resize_anchor: Cell<Option<Anchor>>,
+    is_pulled: Cell<bool>,
+    far_tables: RefCell<Option<FarTables>>,
     text_mark: Cell<u64>,
     on_edited: OnceCell<Box<dyn Fn()>>,
     on_link: OnceCell<LinkHandler>,
@@ -150,6 +152,11 @@ struct Anchor {
     image_height: Option<f64>,
 }
 
+struct FarTables {
+    column: f64,
+    near: Range<usize>,
+}
+
 struct Hit {
     decoration: Retained<Decoration>,
     drawn_top: f64,
@@ -183,6 +190,7 @@ const BADGE_HINT: &str = "Invisible character";
 const HINT_DELAY: f64 = 0.1;
 const SCROLL_PERIOD: f64 = 0.05;
 const BOM: &str = "\u{feff}";
+const NEAR_TEXT: usize = 12_000;
 const LARGE_CUT: NSInteger = 2_000;
 const HIDDEN_CARET: f64 = -1000.0;
 const RESTORE_ATTEMPTS: usize = 6;
@@ -235,6 +243,7 @@ define_class!(
             if !self.inLiveResize()
                 && let Some(anchor) = self.ivars().resize_anchor.take()
             {
+                self.fit_far_tables();
                 self.restore(&anchor);
             }
         }
@@ -762,6 +771,7 @@ impl Editor {
             state.caret = None;
             state.edited = false;
             state.styler.set_folder(folder);
+            self.ivars().far_tables.take();
         }
         let text = source.trim_start_matches(BOM);
         self.ivars().boms.set((source.len() - text.len()) / BOM.len());
@@ -781,6 +791,7 @@ impl Editor {
         {
             let mut state = self.ivars().state.borrow_mut();
             state.styler.set_folder(folder);
+            self.ivars().far_tables.take();
             state.blocks.clear();
         }
         self.ivars().stale.set(true);
@@ -998,17 +1009,7 @@ impl Editor {
             .text(NSRange::new(0, self.string().length()))
             .encode_utf16()
             .collect();
-        let is_low = |unit: Option<&u16>| unit.is_some_and(|unit| (0xDC00..0xE000).contains(unit));
-        let mut start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-        while is_low(old.get(start)) || is_low(new.get(start)) {
-            start -= 1;
-        }
-        let limit = old.len().min(new.len()) - start;
-        let pairs = old.iter().rev().zip(new.iter().rev());
-        let mut tail = pairs.take(limit).take_while(|(a, b)| a == b).count();
-        while tail > 0 && (is_low(old.get(old.len() - tail)) || is_low(new.get(new.len() - tail))) {
-            tail -= 1;
-        }
+        let (start, tail) = offsets::same_ends(&old, &new);
         let place = self.place();
         let moved = |location: usize| {
             if location >= old.len() - tail {
@@ -1279,10 +1280,7 @@ impl Editor {
 
     fn change_part(&self, start: usize, length: usize, new: &[u16]) -> bool {
         let old: Vec<u16> = self.text(NSRange::new(start, length)).encode_utf16().collect();
-        let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-        let limit = old.len().min(new.len()) - head;
-        let pairs = old.iter().rev().zip(new.iter().rev());
-        let tail = pairs.take(limit).take_while(|(a, b)| a == b).count();
+        let (head, tail) = offsets::same_ends(&old, new);
         if head + tail == old.len() && old.len() == new.len() {
             return true;
         }
@@ -2549,31 +2547,71 @@ impl Editor {
         if state.styler.column() == column.max(0.0) {
             return;
         }
-        let has_table = |block: &&Block| block.lines.iter().any(|line| line.row.is_some());
-        let tables = |state: &State| -> Vec<StyledLine> {
-            let blocks = state.blocks.iter().filter(has_table);
-            blocks.flat_map(|block| state.style(block)).collect()
-        };
-        let before = tables(&state);
-        let old = state.styler.set_column(column.max(0.0));
+        let column = column.max(0.0);
+        let near = self.near_text();
+        if near.is_none() {
+            self.fit_far_tables_in(&mut state);
+        }
+        let old = state.styler.set_column(column);
         let has_image = |block: &&Block| {
             let mut lines = block.lines.iter();
             lines.any(|line| matches!(line.kind, LineKind::Image(_)))
         };
-        let mut lines: Vec<StyledLine> = state
+        let mut images: Vec<StyledLine> = state
             .blocks
             .iter()
             .filter(has_image)
             .flat_map(|block| state.style(block))
             .collect();
-        lines.retain(|line| state.styler.refit(line, old));
-        let changed = tables(&state).into_iter().zip(&before);
-        lines.extend(
-            changed
-                .filter(|(new, old)| !new.looks_like(old))
-                .map(|(new, _)| new),
-        );
-        self.set_styles(&mut state, &lines);
+        images.retain(|line| state.styler.refit(line, old));
+        let whole = 0..usize::MAX;
+        let inside = near.as_ref().unwrap_or(&whole);
+        self.set_styles(&mut state, &images);
+        let tables = state.refitted_tables(old, inside, None);
+        self.set_styles(&mut state, &tables);
+        if let Some(near) = near {
+            let mut far = self.ivars().far_tables.borrow_mut();
+            far.get_or_insert(FarTables { column: old, near });
+        }
+    }
+
+    fn near_text(&self) -> Option<Range<usize>> {
+        if let Some(far) = &*self.ivars().far_tables.borrow() {
+            return Some(far.near.clone());
+        }
+        let is_moving = self.ivars().is_pulled.get() || self.ivars().resize_anchor.get().is_some();
+        let top = self.resize_anchor().filter(|_| is_moving)?.location as usize;
+        Some(top.saturating_sub(NEAR_TEXT)..top + NEAR_TEXT)
+    }
+
+    fn fit_far_tables_in(&self, state: &mut State) {
+        if let Some(FarTables { column, near }) = self.ivars().far_tables.take() {
+            let lines = state.refitted_tables(column, &(0..usize::MAX), Some(&near));
+            self.set_styles(state, &lines);
+        }
+    }
+
+    fn fit_far_tables(&self) {
+        if !self.ivars().stale.get()
+            && let Ok(mut state) = self.ivars().state.try_borrow_mut()
+        {
+            self.fit_far_tables_in(&mut state);
+        }
+    }
+
+    pub fn start_pull(&self) {
+        self.ivars().is_pulled.set(true);
+    }
+
+    pub fn finish_pull(&self) {
+        if self.ivars().is_pulled.replace(false) && self.ivars().resize_anchor.get().is_none() {
+            let anchor = self.anchor();
+            self.fit_far_tables();
+            if let Some(anchor) = anchor {
+                self.restore(&anchor);
+            }
+        }
+        self.keep_column_width();
     }
 
     fn restyle_changes(&self) {
@@ -2584,6 +2622,7 @@ impl Editor {
             self.refresh_later();
             return;
         };
+        self.fit_far_tables_in(&mut state);
         self.ivars().stale.set(false);
         let text = self.text(NSRange::new(0, self.string().length()));
         let bom = BOM.repeat(self.ivars().boms.get());
@@ -2872,6 +2911,39 @@ impl State {
             line.start += block.start;
         }
         lines
+    }
+
+    fn refitted_tables(
+        &mut self,
+        old_column: f64,
+        inside: &Range<usize>,
+        except: Option<&Range<usize>>,
+    ) -> Vec<StyledLine> {
+        let column = self.styler.column();
+        let is_wanted = |block: &&Block| {
+            block.start < inside.end
+                && inside.start <= block.start + block.len
+                && block.lines.iter().any(|line| line.row.is_some())
+        };
+        let touches = |range: &Range<usize>, line: &StyledLine| {
+            line.start < range.end && range.start <= line.start + line.len
+        };
+        let tables: Vec<usize> = (0..self.blocks.len())
+            .filter(|&index| is_wanted(&&self.blocks[index]))
+            .collect();
+        let style = |state: &Self| -> Vec<StyledLine> {
+            let blocks = tables.iter().map(|&index| &state.blocks[index]);
+            blocks.flat_map(|block| state.style(block)).collect()
+        };
+        self.styler.set_column(old_column);
+        let before = style(self);
+        self.styler.set_column(column);
+        let changed = style(self).into_iter().zip(&before);
+        changed
+            .filter(|(new, old)| !new.looks_like(old))
+            .map(|(new, _)| new)
+            .filter(|line| touches(inside, line) && !except.is_some_and(|range| touches(range, line)))
+            .collect()
     }
 
     fn style_all(&self, blocks: Range<usize>) -> Vec<StyledLine> {

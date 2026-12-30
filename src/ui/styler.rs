@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, path::Path};
+use std::{cell::RefCell, collections::HashMap, ops::Range, path::Path};
 
 use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
@@ -115,14 +115,21 @@ impl Styler {
                 let attributes = runs
                     .entry(*style)
                     .or_insert_with(|| merged(&cached(styles, *style), paragraph));
-                let range = NSRange::new(start + range.start, range.len());
-                unsafe { storage.setAttributes_range(Some(attributes), range) };
+                let set = |attributes: &Attributes, range: Range<usize>| {
+                    let range = NSRange::new(start + range.start, range.len());
+                    if range.length > 0 {
+                        unsafe { storage.setAttributes_range(Some(attributes), range) };
+                    }
+                };
+                let mut place = range.start;
+                let kerns = line.kerns.iter().filter(|(index, _)| range.contains(index));
+                for (index, width) in kerns {
+                    set(attributes, place..*index);
+                    set(&with_kern(attributes, *width), *index..index + 1);
+                    place = index + 1;
+                }
+                set(attributes, place..range.end);
             }
-        }
-        for (index, width) in &line.kerns {
-            let range = NSRange::new(start + index, 1);
-            let width = NSNumber::new_f64(*width);
-            unsafe { storage.addAttribute_value_range(NSKernAttributeName, &width, range) };
         }
         for (range, target) in &line.links {
             let range = NSRange::new(start + range.start, range.len());
@@ -191,6 +198,13 @@ fn cached(styles: &RefCell<HashMap<Style, Retained<Attributes>>>, style: Style) 
 fn merged(style: &Attributes, paragraph: &Attributes) -> Retained<Attributes> {
     let all = NSMutableDictionary::dictionaryWithDictionary(style);
     all.addEntriesFromDictionary(paragraph);
+    Retained::into_super(all)
+}
+
+fn with_kern(attributes: &Attributes, width: f64) -> Retained<Attributes> {
+    let all = NSMutableDictionary::dictionaryWithDictionary(attributes);
+    let width = NSNumber::new_f64(width);
+    all.insert(unsafe { NSKernAttributeName }, &*width);
     Retained::into_super(all)
 }
 
