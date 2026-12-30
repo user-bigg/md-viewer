@@ -4,7 +4,7 @@ use objc2::{DefinedClass, msg_send, sel};
 use objc2_app_kit::NSTextInputClient;
 use objc2_foundation::{NSRange, NSString};
 
-use super::{Editor, block_at};
+use super::{Editor, restyle::block_at};
 use crate::core::{
     cells::{self, CopiedCells},
     keys::{self, Edit},

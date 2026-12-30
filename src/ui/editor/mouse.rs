@@ -7,7 +7,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSInteger, NSPoint, NSRange, NSRect, NSUInteger};
 
-use super::{Editor, Pointer, block_at, place::LINE_EDGE};
+use super::{Editor, Pointer, place::LINE_EDGE, restyle::block_at};
 use crate::core::{
     lines::{LineKind, MarkerKind},
     table::{self, Direction, RowKind},

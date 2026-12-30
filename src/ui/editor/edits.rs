@@ -4,7 +4,7 @@ use objc2::{DefinedClass, msg_send};
 use objc2_app_kit::NSTextInputClient;
 use objc2_foundation::{NSInteger, NSRange, NSString};
 
-use super::{Anchor, BOM, Editor, Place, block_at};
+use super::{Anchor, BOM, Editor, Place, restyle::block_at};
 use crate::core::{
     formats::Format,
     indent::{self, Shift},
