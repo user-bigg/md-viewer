@@ -129,6 +129,22 @@ pub const TABLE_GAP: f64 = 28.0;
 pub const TABLE_MIN_COLUMN: f64 = 24.0;
 pub const TABLE_RULE: f64 = 1.0;
 
+pub const STRIP_FADE: f64 = 40.0;
+pub const STRIP_TOP: f64 = 12.0;
+pub const STRIP_LONG: f64 = 24.0;
+pub const STRIP_SHORT: f64 = 9.0;
+pub const STRIP_GAP: f64 = 10.0;
+pub const STRIP_LINE: f64 = 18.0;
+pub const STRIP_DATE: f64 = 150.0;
+pub const STRIP_FONT: f64 = 13.0;
+pub const STRIP_HEIGHT: f64 = 104.0;
+pub const PAST_PLACE: f64 = 180.0;
+pub const MARK_PLACE: f64 = 44.0;
+pub const MARK_WIDTH: f64 = 4.0;
+pub const MARK_GONE: f64 = 14.0;
+pub const MARK_ROOM: f64 = 8.0;
+pub const MARK_EDGE: f64 = 4.0;
+
 pub const EXHIBIT_MARGIN: f64 = 48.0;
 pub const EXHIBIT_GAP: f64 = 12.0;
 pub const EXHIBIT_LINE: f64 = 18.0;

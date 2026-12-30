@@ -1,6 +1,8 @@
 pub mod cells;
+pub mod changes;
 pub mod files;
 pub mod formats;
+pub mod git;
 pub mod highlight;
 pub mod indent;
 pub mod keys;
@@ -17,6 +19,7 @@ pub mod style;
 pub mod table;
 pub mod table_keys;
 pub mod tabs;
+pub mod timeline;
 pub mod volumes;
 pub mod watch;
 pub mod workspace;

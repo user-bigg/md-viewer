@@ -60,6 +60,8 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
                 ("Files Sidebar", sel!(toggleFiles:), Chosen(Action::ToggleSidebar)),
                 ("Back", sel!(goBack:), Chosen(Action::Back)),
                 ("Forward", sel!(goForward:), Chosen(Action::Forward)),
+                ("Older Version", sel!(olderVersion:), Chosen(Action::OlderVersion)),
+                ("Newer Version", sel!(newerVersion:), Chosen(Action::NewerVersion)),
                 ("Next Tab", sel!(nextTab:), Chosen(Action::NextTab)),
                 ("Previous Tab", sel!(previousTab:), Chosen(Action::PreviousTab)),
             ],

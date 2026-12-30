@@ -222,6 +222,7 @@ fn main() {
     closing_near_a_split(mtm);
     reading_mode(&Desk::new(mtm, "reading"));
     other_formats(&Desk::new(mtm, "formats"));
+    walking_through_versions(&Desk::new(mtm, "versions"));
     check_settings(mtm);
     println!("files test passed");
 }
@@ -1433,6 +1434,124 @@ fn closing_near_a_split(mtm: MainThreadMarker) {
     step(60.0);
     assert_eq!(desk.tabs(), ["[a]", "c"], "a closed tab moves nothing");
     send(&desk, NSEventType::LeftMouseUp, from, none, 1);
+}
+
+fn walking_through_versions(desk: &Desk) {
+    let git = |arguments: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&desk.folder)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(arguments)
+            .status();
+        assert!(status.unwrap().success(), "{arguments:?}");
+    };
+    let wait = |what: &str, is_done: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !is_done() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "waited too long for {what}"
+            );
+            let soon = NSDate::dateWithTimeIntervalSinceNow(0.005);
+            NSRunLoop::currentRunLoop().runUntilDate(&soon);
+        }
+    };
+    let front = || desk.files.front_editor().unwrap().source();
+    let title = || desk.files.past_caption().map(|caption| caption.title);
+    let body = "text\n\n".repeat(150);
+    git(&["init", "-q"]);
+    let path = desk.file("a.md", &format!("one\n\n{body}"));
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "first\n\nmore about it"]);
+    let outside = desk.file("new.md", "new");
+    fs::write(&path, format!("one\n\n{body}two\n")).unwrap();
+    git(&["commit", "-q", "-a", "-m", "second"]);
+    fs::write(&path, format!("three\n\n{body}two\n")).unwrap();
+    git(&["commit", "-q", "-a", "-m", "third"]);
+
+    desk.files.open(&path);
+    desk.type_at(0, "mine ");
+    desk.files.step_version(false);
+    assert!(!desk.files.is_in_past(), "there is nothing newer than now");
+    desk.files.step_version(true);
+    wait("the last commit", &|| front().starts_with("three"));
+    assert_eq!(title().as_deref(), Some("third"));
+    assert!(desk.files.is_edited(), "unsaved text waits below");
+    assert!(desk.editor().source().starts_with("mine three"));
+    assert!(!desk.files.front_editor().unwrap().isEditable());
+    let marks = |place: usize| desk.files.front_editor().unwrap().marks_in(place, 3).len();
+    assert_eq!(marks(0), 1, "the changed line has a mark");
+    assert_eq!(marks(20), 0);
+
+    desk.files.step_version(true);
+    wait("the second version", &|| {
+        front().starts_with("one") && front().ends_with("two\n")
+    });
+    let editor = desk.files.front_editor().unwrap();
+    let shown = editor.shown_range().unwrap();
+    assert!(
+        shown.end() > front().len() - 10,
+        "the page goes to the change: {shown:?}"
+    );
+    desk.files.step_version(true);
+    wait("the first version", &|| front().ends_with("text\n\n"));
+    assert_eq!(title().as_deref(), Some("first"));
+    assert_eq!(
+        desk.files.past_caption().unwrap().message,
+        "first\n\nmore about it"
+    );
+    assert_eq!(marks(0), 0, "a new file is not one big change");
+    desk.files.step_version(true);
+    assert_eq!(title().as_deref(), Some("first"));
+
+    for _ in 0..3 {
+        desk.files.step_version(false);
+    }
+    wait("the present", &|| front().starts_with("mine"));
+    assert_eq!(title().as_deref(), Some("Changes not in git yet"));
+    assert!(!desk.files.is_in_past());
+    desk.type_at(0, "more ");
+    assert_eq!(title(), None, "typing puts the strip away");
+    desk.editor().undoManager().unwrap().undo();
+    assert!(desk.editor().source().starts_with("mine three"));
+
+    desk.files.step_version(true);
+    wait("the last commit", &|| {
+        title().is_some() && front().starts_with("three")
+    });
+    desk.files.choose_tab(0);
+    assert_eq!(title(), None, "so does the same tab");
+    let is_live = || {
+        let focus = desk.window.firstResponder().unwrap();
+        focus
+            .downcast::<Editor>()
+            .is_ok_and(|focus| std::ptr::eq(&*focus, &*desk.editor()))
+    };
+    assert!(is_live());
+    desk.files.step_version(true);
+    wait("the last commit", &|| {
+        title().is_some() && front().starts_with("three")
+    });
+    desk.files.focus_page();
+    assert!(!is_live(), "the hidden page never gets the keyboard");
+    desk.files.end_preview(false);
+    let cover = desk.files.front_editor().unwrap();
+    assert!(cover.window().is_some(), "the old text stays on screen");
+    desk.files.set_zoom(1.5);
+    assert_eq!(cover.zoom(), 1.5);
+    desk.files.set_zoom(1.0);
+    desk.files.open(&outside);
+    assert_eq!(title(), None, "another tab ends the walk");
+    assert_eq!(desk.editor().source(), "new");
+    desk.files.step_version(true);
+    let soon = NSDate::dateWithTimeIntervalSinceNow(0.4);
+    NSRunLoop::currentRunLoop().runUntilDate(&soon);
+    assert_eq!(title(), None, "a file unknown to git has no past");
 }
 
 fn other_formats(desk: &Desk) {

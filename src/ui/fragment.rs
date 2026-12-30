@@ -99,9 +99,9 @@ define_class!(
             }
             let width = theme::GUTTER * 2.0 + self.column();
             let left = bounds.origin.x.min(-frame.origin.x);
-            let top = bounds.origin.y.min(0.0);
+            let top = bounds.origin.y.min(-theme::MARK_ROOM);
             let right = (bounds.origin.x + bounds.size.width).max(width - frame.origin.x);
-            let bottom = (bounds.origin.y + bounds.size.height).max(frame.size.height);
+            let bottom = (bounds.origin.y + bounds.size.height).max(frame.size.height + theme::MARK_ROOM);
             rect(left, top, right - left, bottom - top)
         }
 
@@ -113,6 +113,7 @@ define_class!(
                 NSGraphicsContext::setCurrentContext(Some(&graphics));
                 self.decorate(decoration.details(), point);
                 self.draw_restore(point);
+                self.draw_marks(decoration.details(), point);
                 self.draw_waiting(point);
                 self.draw_matches(point);
                 NSGraphicsContext::restoreGraphicsState_class();
@@ -157,6 +158,50 @@ impl Fragment {
         let value =
             unsafe { text.attribute_atIndex_effectiveRange(decoration_key(), 0, std::ptr::null_mut()) };
         value?.downcast().ok()
+    }
+
+    fn draw_marks(&self, details: &Details, point: CGPoint) {
+        let Some((editor, start)) = self.editor_and_start() else {
+            return;
+        };
+        let marks = editor.marks_in(start, self.text().map_or(0, |text| text.length()));
+        let lines = self.lines().filter(|_| !marks.is_empty());
+        let Some(lines) = lines else {
+            return;
+        };
+        let last = lines
+            .iter()
+            .filter(|line| line.characterRange().length > 0)
+            .last();
+        let Some(first) = lines.firstObject() else {
+            return;
+        };
+        let last = last.unwrap_or_else(|| first.clone());
+        let hidden = -editor.frame().origin.x;
+        let seen = theme::GUTTER - hidden - theme::MARK_WIDTH;
+        let column = point.x - self.layoutFragmentFrame().origin.x + theme::GUTTER;
+        let left = column - theme::MARK_PLACE.min(seen);
+        let top = point.y + first.typographicBounds().origin.y;
+        let last = last.typographicBounds();
+        let bottom = point.y + last.origin.y + last.size.height;
+        colors::changed().setFill();
+        for mark in marks {
+            let place = match mark.is_gone {
+                true if mark.range.start == start => rect(
+                    left,
+                    top - theme::MARK_WIDTH - 2.0,
+                    theme::MARK_GONE,
+                    theme::MARK_WIDTH,
+                ),
+                true => rect(left, bottom + 2.0, theme::MARK_GONE, theme::MARK_WIDTH),
+                false if details.look.kind == LineKind::Blank => continue,
+                false => {
+                    let height = (bottom - top - theme::MARK_EDGE * 2.0).max(theme::MARK_WIDTH);
+                    rect(left, top + theme::MARK_EDGE, theme::MARK_WIDTH, height)
+                }
+            };
+            NSBezierPath::fillRect(place);
+        }
     }
 
     fn is_all_code(&self) -> bool {

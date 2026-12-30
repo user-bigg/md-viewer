@@ -37,6 +37,10 @@ pub fn hovered() -> Retained<NSColor> {
     dynamic(color([0.0; 3], 0.05), color([1.0; 3], 0.07))
 }
 
+pub fn changed() -> Retained<NSColor> {
+    hex(0x97BA2C)
+}
+
 pub fn edge() -> Retained<NSColor> {
     dynamic(color([0.0; 3], 0.16), color([1.0; 3], 0.14))
 }

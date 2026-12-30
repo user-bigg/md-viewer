@@ -70,6 +70,12 @@ pub struct FormNote {
     pub is_refusal: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub range: Range<usize>,
+    pub is_gone: bool,
+}
+
 pub enum FormEvent {
     Toggled(String),
     Pressed(Action, Option<Shortcut>),
@@ -97,6 +103,7 @@ pub struct Ivars {
     is_reading: Cell<bool>,
     is_covered: Cell<bool>,
     format: Cell<Format>,
+    marks: RefCell<Vec<Mark>>,
     on_files: OnceCell<FilesHandler>,
     shown_place: RefCell<Option<Range<usize>>>,
     was_editable: Cell<bool>,
@@ -863,6 +870,49 @@ impl Editor {
 
     pub fn shown_place(&self) -> Option<Range<usize>> {
         self.ivars().shown_place.borrow().clone()
+    }
+
+    pub fn set_marks(&self, marks: Vec<Mark>) {
+        if self.ivars().marks.replace(marks) != *self.ivars().marks.borrow() {
+            self.redraw();
+        }
+    }
+
+    pub fn marks_in(&self, start: usize, length: usize) -> Vec<Mark> {
+        let end = start + length;
+        let is_last = end >= self.string().length();
+        let marks = self.ivars().marks.borrow();
+        let is_here = |mark: &&Mark| match mark.is_gone {
+            true => mark.range.start == start || is_last && mark.range.start >= end,
+            false => mark.range.start < end && mark.range.end > start,
+        };
+        marks.iter().filter(is_here).cloned().collect()
+    }
+
+    pub fn first_shown(&self) -> usize {
+        self.shown_range().map_or(0, |range| range.location)
+    }
+
+    pub fn bring(&self, place: usize, below: f64) {
+        let place = place.min(self.string().length());
+        if place == 0 {
+            self.scroll_to_top();
+            return;
+        }
+        self.restore(&Anchor {
+            location: place as NSInteger,
+            offset: self.textContainerOrigin().y - below / self.zoom(),
+            image_height: None,
+        });
+    }
+
+    pub fn make_room_below(&self, room: f64) {
+        if let Some(scroll) = self.enclosingScrollView() {
+            scroll.setContentInsets(NSEdgeInsets {
+                bottom: room,
+                ..scroll.contentInsets()
+            });
+        }
     }
 
     pub fn make_room(&self, room: f64) {
@@ -2245,7 +2295,9 @@ impl Editor {
             Some((whole.unwrap_or(end as usize), end as usize))
         };
         let (start, _) = line_at(top)?;
-        let end = line_at(top + bounds.size.height).map_or(self.string().length(), |(_, end)| end);
+        let covered = self.enclosingScrollView()?.contentInsets().bottom / self.zoom();
+        let end = line_at(top + (bounds.size.height - covered).max(0.0))
+            .map_or(self.string().length(), |(_, end)| end);
         Some(NSRange::new(start, end.saturating_sub(start)))
     }
 

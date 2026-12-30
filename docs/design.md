@@ -71,6 +71,15 @@ Point at the top of a page and hold `⌘`, and a ruler hangs from the edge of th
 - `⌘[` and `⌘]` walk through the visited files, because links lead from one document to another. A file comes back at the line where it was left.
 - Tabs shrink when they do not fit, down to a readable width; then only those around the current one show.
 
+## History
+
+- `⇧⌘,` and `⇧⌘.`, the keys with `<` and `>`, walk through the versions of the file in git. The old text covers the page and can only be read; the page itself, with unsaved text and caret, waits below. `Esc` returns to it, and so do choosing a tab and opening the palette.
+- The strip at the bottom has a stroke for every commit, a relative of the ruler: width is measured at the top, time at the bottom. A click or a drag along it chooses a version, and so do `←` and `→`. Many versions stand closer together, and when they do not fit, the ends fade.
+- The strip, the date and the message start at the left edge of the text and never move, so the eye can stay on them while versions go by. The message is the first line of the commit; the rest shows under the pointer. The last stroke is the file as it is now.
+- A bar in the margin marks paragraphs that changed in the version, and a short stroke a place where text was only removed. A full comparison would turn reading into reviewing. The color is a marsh green, the only one in the app: it must not be taken for a link or a found word. The first version has no marks, because everything in it is new.
+- Going to another version keeps the paragraph at the top of the page. If no change is in sight, the page goes to the nearest one. Only the present stays where the reader left it.
+- A file unknown to git has no history, and the keys do nothing.
+
 ## Elements
 
 - The caret is as tall as the letters, from ascender to descender, and sits on the baseline: 19 pt in body text. It never takes the line height, so it stays the same next to wrapped lines, list items and blank lines. It changes only with the font: taller in headings, shorter in code.
@@ -113,6 +122,7 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 | `⇧⌘F` | search in all files |
 | `⌘F` | find in document |
 | `⌘G` / `⇧⌘G` | next / previous match |
+| `⇧⌘,` / `⇧⌘.` | older / newer version |
 | `⌘B` | toggle the sidebar |
 | `⌘S` | save |
 | `⌘E` | reading mode |

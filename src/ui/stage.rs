@@ -9,7 +9,7 @@ use objc2::{
 use objc2_app_kit::{NSColor, NSCompositingOperation, NSScrollView, NSView, NSWindowOrderingMode};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-use super::{tabs::TabBar, theme};
+use super::{strip::Strip, tabs::TabBar, theme};
 use crate::core::tabs;
 
 pub struct Ivars {
@@ -18,6 +18,8 @@ pub struct Ivars {
     current: Cell<usize>,
     first: Cell<usize>,
     cover: RefCell<Option<Retained<NSScrollView>>>,
+    covers_current: Cell<bool>,
+    strip: RefCell<Option<Retained<Strip>>>,
 }
 
 define_class!(
@@ -78,6 +80,8 @@ impl Stage {
             current: Cell::new(0),
             first: Cell::new(0),
             cover: RefCell::default(),
+            covers_current: Cell::new(false),
+            strip: RefCell::default(),
         });
         let stage: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         stage.setAutoresizesSubviews(false);
@@ -155,6 +159,7 @@ impl Stage {
     pub fn cover(&self, page: Option<&Retained<NSScrollView>>) {
         let shown = self.ivars().pages.borrow()[self.places().0].to_vec();
         let page = page.filter(|page| !shown.contains(page));
+        self.ivars().covers_current.set(false);
         *self.ivars().cover.borrow_mut() = page.cloned();
         if let Some(page) = page {
             page.setFrame(self.page_frame());
@@ -169,8 +174,53 @@ impl Stage {
         self.ivars().bar.setFrame(bar);
         self.ivars().bar.arrange(false);
         self.arrange_pages();
+        self.arrange_cover();
+    }
+
+    fn current_frame(&self) -> NSRect {
+        let (shown, frames) = self.places();
+        let index = self.ivars().current.get().saturating_sub(shown.start);
+        frames.get(index).copied().unwrap_or_else(|| self.page_frame())
+    }
+
+    pub fn cover_current(&self, page: &Retained<NSScrollView>) {
+        self.ivars().covers_current.set(true);
+        *self.ivars().cover.borrow_mut() = Some(page.clone());
+        if unsafe { page.superview() }.is_none() {
+            page.setFrame(self.current_frame());
+            self.addSubview(page);
+        }
+        self.arrange_pages();
+        self.arrange_cover();
+    }
+
+    pub fn set_strip(&self, strip: Option<&Retained<Strip>>) {
+        if let Some(before) = self.ivars().strip.replace(strip.cloned()) {
+            before.removeFromSuperview();
+        }
+        self.arrange_cover();
+    }
+
+    fn arrange_cover(&self) {
         if let Some(cover) = self.ivars().cover.borrow().clone() {
-            cover.setFrame(self.page_frame());
+            let frame = match self.ivars().covers_current.get() {
+                true => self.current_frame(),
+                false => self.page_frame(),
+            };
+            if cover.frame() != frame {
+                cover.setFrame(frame);
+            }
+        }
+        if let Some(strip) = self.ivars().strip.borrow().clone() {
+            let page = self.current_frame();
+            let height = (theme::STRIP_HEIGHT + theme::STRIP_FADE).min(page.size.height);
+            let top = page.origin.y + page.size.height - height;
+            strip.setFrame(NSRect::new(
+                NSPoint::new(page.origin.x, top),
+                NSSize::new(page.size.width, height),
+            ));
+            self.addSubview(&strip);
+            strip.setNeedsDisplay(true);
         }
     }
 }

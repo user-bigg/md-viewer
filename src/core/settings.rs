@@ -32,6 +32,8 @@ pub enum Action {
     PreviousTab,
     Back,
     Forward,
+    OlderVersion,
+    NewerVersion,
     GoToFile,
     SearchFiles,
     ToggleSidebar,
@@ -59,7 +61,7 @@ impl Action {
     }
 }
 
-const ACTIONS: [(Action, &str, &str); 19] = [
+const ACTIONS: [(Action, &str, &str); 21] = [
     (Action::NewFile, "New file", "⌘N"),
     (Action::OpenFile, "Open file", "⌘O"),
     (Action::Save, "Save", "⌘S"),
@@ -68,6 +70,8 @@ const ACTIONS: [(Action, &str, &str); 19] = [
     (Action::PreviousTab, "Previous tab", "⌃⇧Tab"),
     (Action::Back, "Back", "⌘["),
     (Action::Forward, "Forward", "⌘]"),
+    (Action::OlderVersion, "Older version", "⇧⌘,"),
+    (Action::NewerVersion, "Newer version", "⇧⌘."),
     (Action::GoToFile, "Go to file", "⌘P"),
     (Action::SearchFiles, "Search in all files", "⇧⌘F"),
     (Action::ToggleSidebar, "Toggle sidebar", "⌘B"),

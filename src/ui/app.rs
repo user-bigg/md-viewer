@@ -111,7 +111,7 @@ define_class!(
 
         #[unsafe(method_id(windowWillReturnUndoManager:))]
         fn undo_manager(&self, _window: &NSWindow) -> Option<Retained<NSUndoManager>> {
-            self.files().editor().and_then(|editor| editor.undoManager())
+            self.files().front_editor().and_then(|editor| editor.undoManager())
         }
     }
 
@@ -191,6 +191,17 @@ define_class!(
                 });
             }
             !is_reading_item || !self.files().is_settings_open()
+        }
+
+        #[unsafe(method(olderVersion:))]
+        fn older_version(&self, _sender: Option<&AnyObject>) {
+            self.browser().palette().close();
+            self.files().step_version(true);
+        }
+
+        #[unsafe(method(newerVersion:))]
+        fn newer_version(&self, _sender: Option<&AnyObject>) {
+            self.files().step_version(false);
         }
 
         #[unsafe(method(goBack:))]
@@ -356,7 +367,7 @@ impl AppDelegate {
 
     fn find(&self, action: NSTextFinderAction) {
         self.browser().palette().close();
-        let Some(editor) = self.files().editor().filter(|editor| !editor.is_covered()) else {
+        let Some(editor) = self.files().front_editor().filter(|editor| !editor.is_covered()) else {
             return;
         };
         let is_typing = editor

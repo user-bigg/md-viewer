@@ -32,6 +32,13 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 - Folder walks and content searches run in the background. A new query cancels the previous one, so typing never waits for results. Matching names is fast enough for the main thread: 2 to 4 ms for 10,000 files.
 - File names are kept in memory and read again when the sidebar or the palette opens and, while one of them is open, when the app becomes active or the folder of the open file changes. File contents are not indexed: an index costs memory, and scanning Markdown files is fast enough without one.
 
+## Git
+
+- History comes from the `git` program. A library would be several times larger than the app, and a reader who has a repository has the program too. It is looked for in the usual places and not through `/usr/bin/git`, which offers to install the developer tools when they are missing.
+- The app only reads: no locks, no hooks, no filters, no signature checks, and no download of missing objects, because the viewer never goes online and a repository from elsewhere must not start programs through its settings. That is why texts come from `cat-file` and not from `show`.
+- A merge is one version, and the commits of its branch are not listed: put in one line by date, parallel changes would seem to undo each other.
+- Git runs in the background. While a key is held, the strip follows at once, and only the last chosen version is shown.
+
 ## Files on disk
 
 - Writes are atomic: the text goes to a temporary file next to the original, which then replaces it. A crash must not leave a half-written file. Permissions, extended attributes and symbolic links survive. If the folder is read-only or the file has hard links, it is overwritten in place, and a failed write puts the old text back.

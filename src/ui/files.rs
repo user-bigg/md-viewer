@@ -30,6 +30,8 @@ use crate::core::{
     watch::Watch,
 };
 
+mod past;
+
 const LARGEST_PREVIEW: u64 = 1 << 17;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +151,8 @@ pub struct Files {
     preview_page: RefCell<Option<(Retained<Editor>, Retained<NSScrollView>)>>,
     watch: RefCell<Vec<Watch>>,
     is_asking: Cell<bool>,
+    past: RefCell<Option<Rc<past::Past>>>,
+    asked_past: RefCell<Option<Rc<past::Request>>>,
     keeps_group: Cell<bool>,
     zoom: Cell<f64>,
     column: Cell<f64>,
@@ -185,6 +189,8 @@ impl Files {
             preview_page: RefCell::default(),
             watch: RefCell::default(),
             is_asking: Cell::new(false),
+            past: RefCell::default(),
+            asked_past: RefCell::default(),
             keeps_group: Cell::new(false),
             zoom: Cell::new(1.0),
             column: Cell::new(theme::COLUMN_WIDTH),
@@ -303,6 +309,7 @@ impl Files {
     }
 
     fn follow_press(&self, editor: &Editor) {
+        self.end_past_now();
         let tab = self
             .beside()
             .into_iter()
@@ -313,6 +320,9 @@ impl Files {
     }
 
     pub fn toggle_reading(&self) {
+        if self.is_in_past() {
+            return;
+        }
         let Some(tab) = self
             .current()
             .filter(|tab| !tab.is_settings.get() && !tab.is_exhibit())
@@ -369,6 +379,7 @@ impl Files {
         if let Some(editor) = self.previewed() {
             self.fit_editor(&editor);
         }
+        self.fit_past();
     }
 
     fn fit_editor(&self, editor: &Editor) {
@@ -379,6 +390,7 @@ impl Files {
     }
 
     pub fn preview(&self, path: &Path, place: Option<Range<usize>>, bottom: f64) {
+        self.end_past();
         let known = self.preview.take();
         if let Some((tab, before)) = known.as_ref().and_then(|preview| preview.tab.as_ref()) {
             tab.editor.make_room(0.0);
@@ -444,7 +456,9 @@ impl Files {
     pub fn end_preview(&self, is_chosen: bool) {
         let page = self.preview_page.take();
         let Some(preview) = self.preview.take() else {
-            self.stage.cover(None);
+            if self.past_page().is_none() {
+                self.stage.cover(None);
+            }
             return;
         };
         if let Some((tab, _)) = &preview.tab {
@@ -844,6 +858,7 @@ impl Files {
     }
 
     fn go(&self, tab: &Rc<Tab>) {
+        self.end_past();
         if self.is_current(tab) {
             self.show_pages();
             self.show_state();
@@ -855,6 +870,7 @@ impl Files {
     }
 
     fn mount(&self, tab: &Rc<Tab>) {
+        self.end_past();
         self.end_preview(false);
         let before = self.current();
         if let Some(before) = &before {
@@ -881,6 +897,10 @@ impl Files {
     }
 
     pub fn focus_page(&self) {
+        if let Some(page) = self.past_page() {
+            self.window.makeFirstResponder(Some(&page));
+            return;
+        }
         if let Some(tab) = self.current() {
             let page: &NSResponder = if tab.editor.isEditable() {
                 &tab.editor
@@ -970,6 +990,7 @@ impl Files {
     }
 
     fn close(&self, tab: &Rc<Tab>) -> bool {
+        self.end_past();
         self.end_preview(false);
         tab.editor.finish_input();
         self.find_lost();
@@ -1040,6 +1061,7 @@ impl Files {
     }
 
     fn follow_edits(&self) {
+        self.end_past_now();
         if let Some(tab) = self.current()
             && tab.is_edited()
         {
@@ -1087,6 +1109,9 @@ impl Files {
                     name: "Settings".to_owned(),
                     folder: None,
                 };
+            }
+            if let Some(date) = self.past_date(tab) {
+                label.folder = Some(date);
             }
             looks.push(TabLook {
                 label,
