@@ -193,6 +193,11 @@ fn check_caret_height(editor: &Editor) {
         editor.fitted_caret(line).unwrap()
     };
     assert_eq!(caret_in(""), caret_in("x"), "an empty file has a usual caret");
+    for marker in ["- ", "- [ ] ", "1. ", "> - ", "# "] {
+        let typed = caret_in(&format!("{marker}x\n{marker}y"));
+        let empty = caret_in(&format!("{marker}\n{marker}y"));
+        assert_eq!(empty, typed, "an empty {marker:?} has a usual caret");
+    }
     for (text, row) in [
         ("one", 84.0),
         ("one\n\n", 96.0),

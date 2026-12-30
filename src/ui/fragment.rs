@@ -236,7 +236,7 @@ impl Fragment {
         let column = point.x - frame.origin.x + theme::GUTTER;
         let left = column + theme::indent(&look.nesting);
         let right = column + self.column();
-        let baseline = first.typographicBounds().origin.y + first.glyphOrigin().y;
+        let baseline = first.typographicBounds().origin.y + letters_bottom(&first, &look.kind);
         let first = first.typographicBounds();
         let last = last.typographicBounds();
         let mut top = point.y + first.origin.y;
@@ -932,6 +932,15 @@ pub fn parts_in_cell(text: &NSAttributedString, bounds: CGRect, ranges: &[Range<
         }
     }
     parts
+}
+
+pub fn letters_bottom(line: &NSTextLineFragment, kind: &LineKind) -> f64 {
+    let own = line.glyphOrigin().y;
+    let height = line.typographicBounds().size.height;
+    match kind {
+        LineKind::Text | LineKind::Blank => own.min(height - theme::TEXT_DESCENT),
+        _ => own,
+    }
 }
 
 fn baseline(line: &NSTextLineFragment, point: CGPoint) -> f64 {

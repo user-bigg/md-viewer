@@ -27,6 +27,7 @@ Styling must never change characters. That would put formatting into the undo hi
 - The editor computes the place itself. AppKit does not move the caret while its line is off screen, so after a resize it shows up over other text; the editor moves it away until its line is laid out. The selection affinity tells which side of a soft wrap the caret is on. Only in lines with right-to-left text the editor keeps the horizontal position of AppKit.
 - In a blank line with another one below, the caret stands where the first letter will appear. Between two paragraphs there is no room for that, and it would seem to stand in the next line, so it starts at the top of the gap.
 - AppKit puts the empty line at the end of a file too low when the line above is a 12 pt gap, and the first typed letter jumps up. The editor counts its place from the line above. An empty file has no lines to measure, so there the place is a constant.
+- In an empty list item only the hidden marker is left, and its tiny font puts the baseline at the bottom of the line. `letters_bottom` keeps the bullet and the caret where text would have them.
 - Do not change text attributes on hover. It resets the mouse pointer, which then flickers.
 - The empty line at the end of a file takes its height from the typing attributes, not from the text.
 - Reading mode is a non-editable text view. A first responder check is not enough: the scroll view passes focus to the editor when the window opens.

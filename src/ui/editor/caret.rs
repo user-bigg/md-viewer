@@ -8,7 +8,7 @@ use objc2_foundation::{NSArray, NSInteger, NSPoint, NSRect, NSSize, NSUInteger};
 use super::Editor;
 use crate::core::{lines::LineKind, style::Face};
 use crate::ui::{
-    fragment::Fragment,
+    fragment::{Fragment, letters_bottom},
     layout::{edge, has_right_to_left},
     styler, theme,
 };
@@ -124,6 +124,10 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|decoration| decoration.details().look.kind == LineKind::Blank);
         let is_tight = is_gap && !self.has_room_below(&fragment);
+        let bottom = match &decoration {
+            Some(decoration) if !is_extra => letters_bottom(&line, &decoration.details().look.kind),
+            _ => line.glyphOrigin().y,
+        };
         let face = match decoration {
             Some(decoration) if !is_extra => decoration.details().look.face(),
             _ => Face::Body,
@@ -134,7 +138,7 @@ impl Editor {
             true => theme::line_height(&LineKind::Text) - theme::line_height(&LineKind::Blank),
             false => 0.0,
         };
-        let baseline = line_top + line.glyphOrigin().y + letters;
+        let baseline = line_top + bottom + letters;
         let y = if is_tight { line_top } else { baseline - ascender }.round();
         let height = (ascender - descender).round();
         Some(NSRect::new(
