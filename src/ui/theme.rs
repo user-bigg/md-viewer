@@ -36,6 +36,7 @@ pub const TAB_LOCK_GAP: f64 = 6.0;
 pub const TAB_HOVER_HEIGHT: f64 = 26.0;
 pub const TAB_HOVER_INSET: f64 = 5.0;
 pub const TAB_BESIDE_ALPHA: f64 = 0.86;
+pub const TAB_RESTING_SHARE: f64 = 0.75;
 pub const TAB_PUSH_TIME: f64 = 0.25;
 pub const TAB_PULL: f64 = 4.0;
 pub const GLIDE_TIME: f64 = 0.055;

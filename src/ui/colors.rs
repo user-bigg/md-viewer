@@ -33,6 +33,15 @@ pub fn chosen() -> Retained<NSColor> {
     dynamic(color([0.0; 3], 0.08), color([1.0; 3], 0.1))
 }
 
+pub fn shown(is_current: bool) -> Retained<NSColor> {
+    let (light, dark) = if is_current { (0.14, 0.2) } else { (0.07, 0.1) };
+    dynamic(color([0.0; 3], light), color([1.0; 3], dark))
+}
+
+pub fn brightest() -> Retained<NSColor> {
+    dynamic(color([0.0; 3], 1.0), color([1.0; 3], 1.0))
+}
+
 pub fn hovered() -> Retained<NSColor> {
     dynamic(color([0.0; 3], 0.05), color([1.0; 3], 0.07))
 }

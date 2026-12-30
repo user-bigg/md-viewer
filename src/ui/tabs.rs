@@ -710,7 +710,9 @@ impl TabView {
             (NSColor::secondaryLabelColor(), NSColor::tertiaryLabelColor())
         };
         let beside = strong.colorWithAlphaComponent(strong.alphaComponent() * theme::TAB_BESIDE_ALPHA);
+        let brightest = colors::brightest();
         let color = match (look.is_current, look.is_beside) {
+            (true, _) if is_active => &brightest,
             (true, _) => &strong,
             (_, true) => &beside,
             _ => &pale,
@@ -722,8 +724,17 @@ impl TabView {
                 ink.setFill();
                 rounded(0.0, ivars.middle.get(), width).fill();
             }
-        } else if ivars.index.get() > 0 {
-            self.draw_rule();
+        } else {
+            if ivars.index.get() > 0 {
+                self.draw_rule();
+            }
+            if (look.is_current || look.is_beside) && !ivars.is_alone.get() {
+                let ink = colors::shown(look.is_current);
+                let share = if is_active { 1.0 } else { theme::TAB_RESTING_SHARE };
+                ink.colorWithAlphaComponent(ink.alphaComponent() * share)
+                    .setFill();
+                rounded(0.0, ivars.middle.get(), self.bounds().size.width).fill();
+            }
         }
         let end = self.bounds().size.width - theme::TAB_MARK;
         let name_font = font(look.is_temporary);
