@@ -392,13 +392,18 @@ impl Files {
     pub fn preview(&self, path: &Path, place: Option<Range<usize>>, bottom: f64) {
         self.end_past();
         let known = self.preview.take();
-        if let Some((tab, before)) = known.as_ref().and_then(|preview| preview.tab.as_ref()) {
-            tab.editor.make_room(0.0);
-            tab.editor.go_to(before);
+        let tab = self.tab_of(path).filter(|tab| self.is_fresh(tab));
+        let mut kept = None;
+        if let Some((known, before)) = known.as_ref().and_then(|preview| preview.tab.as_ref()) {
+            if tab.as_ref().is_some_and(|tab| Rc::ptr_eq(tab, known)) {
+                kept = Some(*before);
+            } else {
+                known.editor.forget_shown();
+                known.editor.go_to(before);
+            }
         }
-        let below = below_palette(bottom);
-        let editor = if let Some(tab) = self.tab_of(path).filter(|tab| self.is_fresh(tab)) {
-            let before = tab.editor.place();
+        let editor = if let Some(tab) = tab {
+            let before = kept.unwrap_or_else(|| tab.editor.place());
             self.stage.cover(Some(&tab.scroll));
             let editor = tab.editor.clone();
             *self.preview.borrow_mut() = Some(Preview {
@@ -438,9 +443,11 @@ impl Files {
             editor
         };
         self.fit_editor(&editor);
-        editor.make_room((below - theme::VERTICAL_INSET * editor.zoom()).max(0.0));
-        if let Some(place) = place {
-            editor.show_place(place, below);
+        match place {
+            Some(place) => {
+                editor.show_place(place, bottom + theme::PREVIEW_GAP - theme::TAB_BAR);
+            }
+            None => editor.forget_shown(),
         }
         self.show_state();
     }
@@ -462,13 +469,12 @@ impl Files {
             return;
         };
         if let Some((tab, _)) = &preview.tab {
-            tab.editor.make_room(0.0);
+            tab.editor.forget_shown();
         }
         match (preview.tab, page) {
             (Some((tab, before)), _) if !is_chosen => tab.editor.go_to(&before),
             (None, Some((editor, _))) if is_chosen => {
                 let path = files::real_path(&preview.path);
-                editor.make_room(0.0);
                 self.places.borrow_mut().insert(path, editor.place());
             }
             _ => {}
@@ -582,9 +588,9 @@ impl Files {
         edited.map(|tab| (tab.path(), tab.editor.source())).collect()
     }
 
-    pub fn reveal(&self, place: Range<usize>, bottom: f64) {
+    pub fn reveal(&self, place: Range<usize>) {
         if let Some(editor) = self.editor() {
-            editor.reveal(place, below_palette(bottom));
+            editor.reveal(place);
         }
     }
 
@@ -1402,10 +1408,6 @@ fn stamp(path: &Path) -> u64 {
     let metadata = path.metadata().ok();
     let state = metadata.map(|metadata| (metadata.len(), metadata.modified().ok()));
     fingerprint(&format!("{state:?}"))
-}
-
-fn below_palette(bottom: f64) -> f64 {
-    bottom + theme::PREVIEW_GAP - theme::TAB_BAR
 }
 
 fn preview_text(path: &Path) -> Option<(String, bool)> {

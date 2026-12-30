@@ -117,7 +117,12 @@ impl Browser {
         browser.palette.on_preview(move |found, bottom| {
             if let Some(browser) = weak.upgrade() {
                 match found {
-                    Some(found) => browser.files.preview(&found.path, found.place.clone(), bottom),
+                    Some(found) => {
+                        browser.files.preview(&found.path, found.place.clone(), bottom);
+                        if let Some(editor) = browser.files.previewed() {
+                            browser.palette.show_glimpse(&editor);
+                        }
+                    }
                     None => browser.files.end_preview(false),
                 }
             }
@@ -145,7 +150,7 @@ impl Browser {
                 let is_open = browser.files.browse(&found.path);
                 browser.files.focus_page();
                 if is_open && let Some(place) = found.place.clone() {
-                    browser.files.reveal(place, browser.palette.bottom());
+                    browser.files.reveal(place);
                 }
             }
         });

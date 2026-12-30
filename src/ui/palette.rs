@@ -23,7 +23,7 @@ use objc2_foundation::{
     NSString, ns_string,
 };
 
-use super::{colors, rows::QuietRow, theme};
+use super::{colors, editor::Editor, glimpse::Glimpse, rows::QuietRow, theme};
 use crate::core::search::Found;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +52,8 @@ type PreviewHandler = Box<dyn Fn(Option<&Found>, f64)>;
 
 pub struct Ivars {
     panel: Retained<Panel>,
+    inside: Retained<NSView>,
+    glimpse: RefCell<Option<Retained<Glimpse>>>,
     field: Retained<NSTextField>,
     line: Retained<NSBox>,
     scroll: Retained<NSScrollView>,
@@ -214,6 +216,8 @@ impl Palette {
 
         let this = Self::alloc(mtm).set_ivars(Ivars {
             panel,
+            inside,
+            glimpse: RefCell::default(),
             field,
             line,
             scroll,
@@ -317,8 +321,28 @@ impl Palette {
             return;
         }
         ivars.previewed.borrow_mut().clone_from(&found);
+        self.end_glimpse();
         if let Some(call) = ivars.on_preview.get() {
             call(found.as_ref(), bottom);
+        }
+    }
+
+    pub fn show_glimpse(&self, editor: &Editor) {
+        self.end_glimpse();
+        let glimpse = Glimpse::show(self.mtm(), editor, &self.ivars().inside);
+        *self.ivars().glimpse.borrow_mut() = glimpse;
+    }
+
+    pub fn has_glimpse(&self) -> bool {
+        let glimpse = self.ivars().glimpse.borrow();
+        glimpse
+            .as_ref()
+            .is_some_and(|glimpse| !glimpse.isHidden() && glimpse.alphaValue() > 0.0)
+    }
+
+    fn end_glimpse(&self) {
+        if let Some(glimpse) = self.ivars().glimpse.take() {
+            glimpse.end();
         }
     }
 
@@ -393,6 +417,7 @@ impl Palette {
             parent.makeKeyWindow();
         }
         self.forget_plan();
+        self.end_glimpse();
         self.ivars().previewed.take();
         if let Some(call) = self.ivars().on_close.get() {
             call(is_chosen);
@@ -468,6 +493,7 @@ impl Palette {
         let row = chosen.and_then(|chosen| found.iter().position(|new| *new == chosen));
         let row = row.unwrap_or(0);
         *ivars.found.borrow_mut() = found;
+        self.end_glimpse();
         ivars.table.setRowHeight(self.row_height());
         ivars.table.reloadData();
         if !is_empty {
@@ -492,10 +518,6 @@ impl Palette {
         let around = theme::PALETTE_TOP + theme::PALETTE_FIELD + theme::PALETTE_LIST_EDGE * 2.0;
         let rows = (window * theme::PALETTE_SHARE - around) / self.row_height();
         (rows as usize).clamp(theme::PALETTE_FEWEST, theme::PALETTE_ROWS)
-    }
-
-    pub fn bottom(&self) -> f64 {
-        self.ivars().bottom.get()
     }
 
     fn place(&self) {

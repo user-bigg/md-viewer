@@ -556,7 +556,28 @@ impl Fragment {
         rounded(caret, theme::WAITING_CARET / 2.0).fill();
     }
 
+    pub fn match_bounds(&self) -> CGRect {
+        let mut whole: Option<CGRect> = None;
+        self.for_each_match(CGPoint::ZERO, |text, index, x, width, baseline, _| {
+            if let Some(part) = match_frame(text, index, x, width, baseline) {
+                whole = Some(whole.map_or(part, |whole| joined(whole, part)));
+            }
+        });
+        whole.unwrap_or_else(|| {
+            let size = self.layoutFragmentFrame().size;
+            rect(theme::GUTTER, 0.0, self.column(), size.height)
+        })
+    }
+
     fn draw_matches(&self, point: CGPoint) {
+        self.for_each_match(point, draw_match);
+    }
+
+    fn for_each_match(
+        &self,
+        point: CGPoint,
+        mut call: impl FnMut(&NSAttributedString, usize, f64, f64, f64, bool),
+    ) {
         let (Some(text), Some(lines), Some(matches)) = (self.text(), self.lines(), self.matches()) else {
             return;
         };
@@ -579,7 +600,7 @@ impl Fragment {
                     false => vec![(origin + from, width)],
                 };
                 for (x, width) in parts.into_iter().filter(|(_, width)| *width >= 1.0) {
-                    draw_match(
+                    call(
                         &text,
                         first,
                         point.x + x,
@@ -747,20 +768,31 @@ pub fn special_width(label: &NSString) -> f64 {
 }
 
 fn draw_match(text: &NSAttributedString, index: usize, x: f64, width: f64, baseline: f64, is_current: bool) {
+    if let Some(bounds) = match_frame(text, index, x, width, baseline) {
+        colors::found(is_current).setFill();
+        rounded(bounds, theme::MATCH_RADIUS).fill();
+    }
+}
+
+fn joined(a: CGRect, b: CGRect) -> CGRect {
+    let left = a.origin.x.min(b.origin.x);
+    let top = a.origin.y.min(b.origin.y);
+    let right = (a.origin.x + a.size.width).max(b.origin.x + b.size.width);
+    let bottom = (a.origin.y + a.size.height).max(b.origin.y + b.size.height);
+    rect(left, top, right - left, bottom - top)
+}
+
+fn match_frame(text: &NSAttributedString, index: usize, x: f64, width: f64, baseline: f64) -> Option<CGRect> {
     let font = unsafe { text.attribute_atIndex_effectiveRange(NSFontAttributeName, index, null_mut()) };
-    let Some(font) = font.and_then(|font| font.downcast::<NSFont>().ok()) else {
-        return;
-    };
+    let font = font?.downcast::<NSFont>().ok()?;
     let padding = theme::MATCH_PADDING;
     let height = font.ascender() - font.descender();
-    let bounds = rect(
+    Some(rect(
         x - padding,
         baseline - font.ascender(),
         width + padding * 2.0,
         height,
-    );
-    colors::found(is_current).setFill();
-    rounded(bounds, theme::MATCH_RADIUS).fill();
+    ))
 }
 
 fn draw_matches_in_cell(text: &NSAttributedString, bounds: CGRect, found: &[(Range<usize>, bool)]) {

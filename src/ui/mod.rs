@@ -10,6 +10,7 @@ mod exhibit;
 pub mod files;
 mod finder;
 mod fragment;
+mod glimpse;
 mod images;
 mod layout;
 pub mod menu;

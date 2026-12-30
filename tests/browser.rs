@@ -138,6 +138,7 @@ fn main() {
     palette(&desk);
     content_search(&desk);
     preview(&desk);
+    page_under_palette(&desk);
     commands_during_preview(&desk);
     changing_projects(&desk);
     fs::remove_dir_all(&desk.folder).unwrap();
@@ -357,6 +358,60 @@ fn preview(desk: &Desk) {
     assert_eq!(shown(), None);
     assert_eq!(desk.editor().source(), "ten");
     assert!(tabs().contains(&">note 10".to_owned()));
+}
+
+fn page_under_palette(desk: &Desk) {
+    let palette = desk.browser.palette();
+    let filler = "a line of text\n\n".repeat(200);
+    let text = format!("opening word\n\n{filler}distant word\n\nnearby phrase\n\n{filler}");
+    fs::write(desk.folder.join("work/tall.md"), text).unwrap();
+    let previewed = || desk.files.previewed().unwrap();
+    let top = || {
+        let scroll = previewed().enclosingScrollView().unwrap();
+        assert_eq!(scroll.contentInsets().top, 0.0, "no room is made for the palette");
+        scroll.contentView().bounds()
+    };
+    let is_shown = |text: &str| {
+        let editor = desk.files.previewed();
+        editor.is_some_and(|editor| {
+            let place = editor.shown_place();
+            place.is_some_and(|place| {
+                let range = NSRange::new(place.start, place.len());
+                editor.string().substringWithRange(range).to_string() == text
+            })
+        })
+    };
+
+    desk.browser.open_palette(Mode::Names);
+    desk.wait("the tall file", || desk.found().contains(&"tall.md".to_owned()));
+    palette.type_query("tall");
+    desk.wait("its page", || desk.files.previewed().is_some());
+    assert_eq!(top().origin.y, 0.0, "a page chosen by name stands as usual");
+    assert!(!palette.has_glimpse());
+    desk.press(sel!(cancelOperation:));
+
+    desk.browser.open_palette(Mode::Contents);
+    palette.type_query("opening word");
+    desk.wait("the first line", || is_shown("opening word"));
+    assert_eq!(top().origin.y, 0.0, "there is nothing to scroll to");
+    assert!(palette.has_glimpse(), "a covered match shows through the palette");
+    desk.wait("the end of the glimpse", || !palette.has_glimpse());
+
+    palette.type_query("distant word");
+    desk.wait("the far line", || is_shown("distant word"));
+    let far = top();
+    let found = previewed().shown_frame().unwrap().origin.y;
+    let share = (found - far.origin.y) / far.size.height;
+    assert!((0.6..0.7).contains(&share), "the match is at {share} of the page");
+    assert!(!palette.has_glimpse(), "a visible match needs no glimpse");
+
+    palette.type_query("nearby phrase");
+    desk.wait("the next line", || is_shown("nearby phrase"));
+    assert_eq!(top().origin.y, far.origin.y, "a visible match moves nothing");
+    desk.press(sel!(insertNewline:));
+    let scroll = desk.editor().enclosingScrollView().unwrap();
+    let moved = scroll.contentView().bounds().origin.y - far.origin.y;
+    assert!(moved.abs() < 1.0, "choosing moves the page by {moved}");
 }
 
 fn commands_during_preview(desk: &Desk) {

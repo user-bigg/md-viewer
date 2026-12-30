@@ -842,15 +842,15 @@ impl Editor {
         redraw_all(self);
     }
 
-    pub fn reveal(&self, place: Range<usize>, below: f64) {
-        let range = self.show_place(place, below);
+    pub fn reveal(&self, place: Range<usize>) {
+        let range = self.show_place(place, 0.0);
         self.ivars().shown_place.take();
         self.setSelectedRange(range);
         self.move_caret(Some(range.location));
         self.showFindIndicatorForRange(range);
     }
 
-    pub fn show_place(&self, place: Range<usize>, below: f64) -> NSRange {
+    pub fn show_place(&self, place: Range<usize>, covered: f64) -> NSRange {
         let length = self.string().length();
         let range = NSRange::new(
             place.start.min(length),
@@ -858,14 +858,53 @@ impl Editor {
         );
         self.setSelectedRange(NSRange::new(range.location, 0));
         self.move_caret(Some(range.location));
-        self.restore(&Anchor {
-            location: range.location as NSInteger,
-            offset: self.textContainerOrigin().y - below / self.zoom(),
-            image_height: None,
-        });
         *self.ivars().shown_place.borrow_mut() = Some(range.location..range.end());
+        self.bring_shown(range.location, covered / self.zoom());
         self.redraw();
         range
+    }
+
+    fn bring_shown(&self, location: usize, covered: f64) {
+        let (Some(scroll), Some(manager)) = (self.enclosingScrollView(), self.textLayoutManager()) else {
+            return;
+        };
+        manager.textViewportLayoutController().layoutViewport();
+        let Some((fragment, found)) = self.shown_bounds() else {
+            return;
+        };
+        let seen = scroll.contentView().bounds();
+        let top = found.origin.y - seen.origin.y;
+        if top >= covered && top + found.size.height + theme::VERTICAL_INSET <= seen.size.height {
+            return;
+        }
+        let wanted = (seen.size.height * theme::FOUND_SHARE)
+            .max(covered)
+            .min((seen.size.height - found.size.height).max(0.0));
+        self.restore(&Anchor {
+            location: location as NSInteger,
+            offset: found.origin.y - fragment.layoutFragmentFrame().origin.y - wanted,
+            image_height: None,
+        });
+    }
+
+    pub fn shown_frame(&self) -> Option<NSRect> {
+        self.shown_bounds().map(|(_, frame)| frame)
+    }
+
+    pub(super) fn shown_bounds(&self) -> Option<(Retained<Fragment>, NSRect)> {
+        let shown = self.shown_place()?;
+        let manager = self.textLayoutManager()?;
+        let document = manager.documentRange().location();
+        let location = manager.locationFromLocation_withOffset(&document, shown.start as NSInteger)?;
+        let range = NSTextRange::initWithLocation(NSTextRange::alloc(), &location);
+        manager.ensureLayoutForRange(&range);
+        let fragment = manager.textLayoutFragmentForLocation(&location)?;
+        let fragment = fragment.downcast::<Fragment>().ok()?;
+        let mut bounds = fragment.match_bounds();
+        let (origin, place) = (self.textContainerOrigin(), fragment.layoutFragmentFrame().origin);
+        bounds.origin.x += origin.x + place.x;
+        bounds.origin.y += origin.y + place.y;
+        Some((fragment, bounds))
     }
 
     pub fn shown_place(&self) -> Option<Range<usize>> {
@@ -915,24 +954,9 @@ impl Editor {
         }
     }
 
-    pub fn make_room(&self, room: f64) {
-        let Some(scroll) = self.enclosingScrollView() else {
-            return;
-        };
-        let was_at_top = scroll.contentView().bounds().origin.y <= 0.0;
-        scroll.setContentInsets(NSEdgeInsets {
-            top: room,
-            left: 0.0,
-            bottom: 0.0,
-            right: 0.0,
-        });
-        if room == 0.0 && self.ivars().shown_place.take().is_some() {
+    pub fn forget_shown(&self) {
+        if self.ivars().shown_place.take().is_some() {
             self.redraw();
-        }
-        if was_at_top {
-            let clip = scroll.contentView();
-            clip.scrollToPoint(NSPoint::new(clip.bounds().origin.x, -room / self.zoom()));
-            scroll.reflectScrolledClipView(&clip);
         }
     }
 
