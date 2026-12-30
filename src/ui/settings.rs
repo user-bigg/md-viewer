@@ -195,7 +195,8 @@ impl Preferences {
 
     fn page(&self) -> Option<SettingsPage> {
         let page = |text, keeps_copy| Some(SettingsPage { text, keeps_copy });
-        if !self.path.exists() {
+        let is_blank = || files::read(&self.path).is_ok_and(|text| text.trim().is_empty());
+        if !self.path.exists() || is_blank() {
             return page(Settings::default().to_text(), false);
         }
         if let Some(text) = self.whole_text() {
@@ -227,6 +228,9 @@ impl Preferences {
 
     fn whole_text(&self) -> Option<String> {
         let text = files::read(&self.path).ok()?;
+        if text.trim().is_empty() {
+            return Some(Settings::default().to_text());
+        }
         Settings::parse(&text).is_recognized.then_some(text)
     }
 

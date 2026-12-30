@@ -23,7 +23,8 @@ use objc2_app_kit::{
     NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSDate, NSNotFound, NSNotification, NSPoint, NSProcessInfo, NSRange, NSRect, NSRunLoop, NSSize, NSString,
+    NSAttributedString, NSDate, NSNotFound, NSNotification, NSPoint, NSProcessInfo, NSRange, NSRect,
+    NSRunLoop, NSSize, NSString,
 };
 
 fn main() {
@@ -110,6 +111,7 @@ fn main() {
     check_shrinking_text(&window, &editor);
     check_copy_while_composing(&window, &editor);
     check_many_hidden_characters(&window, &editor);
+    check_broken_cell_text(&window, &editor);
     check_selection(&window, &editor);
     check_clicks(&window, &editor);
     check_hints(&window, &editor);
@@ -1017,6 +1019,32 @@ fn check_many_hidden_characters(window: &NSWindow, editor: &Editor) {
     assert!(
         (1..1_000).contains(&hints),
         "only badges on screen have hints: {hints}"
+    );
+}
+
+fn check_broken_cell_text(window: &NSWindow, editor: &Editor) {
+    let source = "| a | b |\n|---|---|\n| c | d |\n";
+    for text in ["x\ny", "x|y"] {
+        edit(window, editor, source);
+        select(editor, source.find('c').unwrap() + 1);
+        insert(editor, text);
+        let shown = editor.string().to_string();
+        assert_eq!(shown.lines().count(), 3, "{text:?} breaks the row: {shown}");
+        assert!(shown.contains("| d |"), "{shown}");
+        assert_eq!(shown.replace("\\|", "").matches('|').count(), 9, "{shown}");
+    }
+    edit(window, editor, source);
+    select(editor, source.find('c').unwrap() + 1);
+    let pipe = NSAttributedString::from_nsstring(&NSString::from_str("|"));
+    unsafe { editor.insertText_replacementRange(&pipe, editor.selectedRange()) };
+    let rich = editor.string().to_string();
+    edit(window, editor, source);
+    select(editor, source.find('c').unwrap() + 1);
+    insert(editor, "|");
+    assert_eq!(
+        rich,
+        editor.string().to_string(),
+        "both kinds of text are the same key"
     );
 }
 

@@ -276,7 +276,7 @@ fn joined(text: &[u16], mut parts: Vec<(Range<usize>, String)>) -> Option<Edit> 
     let mut position = start;
     let mut caret = 0;
     for (range, part) in &parts {
-        result.push_str(&String::from_utf16_lossy(&text[position..range.start]));
+        result.push_str(&String::from_utf16_lossy(text.get(position..range.start)?));
         result.push_str(part);
         position = range.end;
         if !part.is_empty() {

@@ -204,6 +204,7 @@ fn main() {
     undo_after_reload(&Desk::new(mtm, "undo"));
     byte_order_mark(&Desk::new(mtm, "mark"));
     unreadable_file(&Desk::new(mtm, "unreadable"));
+    odd_names(&Desk::new(mtm, "names"));
     changes_in_other_files(&Desk::new(mtm, "other"));
     closing(&Desk::new(mtm, "closing"));
     switching_while_saving(&Desk::new(mtm, "saving2"));
@@ -260,6 +261,18 @@ fn unreadable_file(desk: &Desk) {
     desk.files.open(&marks);
     assert!(!desk.files.is_edited(), "opening changes nothing");
     assert_eq!(desk.editor().source(), "\u{feff}\u{feff}a");
+}
+
+fn odd_names(desk: &Desk) {
+    let path = desk.file("rlo\u{202E}fdp\nx.md", "text");
+    desk.files.open(&path);
+    let tabs = desk.tabs().join(" ");
+    assert!(tabs.contains("rlo\u{FFFD}fdp x"), "{tabs}");
+    assert!(desk.title().contains("rlo\u{FFFD}fdp x"), "{}", desk.title());
+    assert_eq!(desk.editor().source(), "text");
+    desk.editor().open_target(&format!("#{}", "long ".repeat(20_000)));
+    let asked = desk.answers.take();
+    assert!(asked[0].chars().count() < 200, "{} characters", asked[0].len());
 }
 
 fn saving(desk: &Desk) {

@@ -21,7 +21,7 @@ const LOG: [&str; 10] = [
     "--diff-merges=first-parent",
     "--no-show-signature",
     "--no-relative",
-    "--format=%x01%H%x02%at%x02%B%x02",
+    "--format=%H%x00%at%x00%B%x00",
 ];
 const OPTIONS: [&str; 8] = [
     "--no-pager",
@@ -33,8 +33,6 @@ const OPTIONS: [&str; 8] = [
     "-c",
     "protocol.allow=never",
 ];
-const RECORD: char = '\u{1}';
-const FIELD: char = '\u{2}';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -109,23 +107,42 @@ fn run(mut command: Command) -> Option<Vec<u8>> {
 }
 
 fn parse(output: &str) -> Vec<Version> {
-    let records = output.split(RECORD).skip(1);
-    records
-        .filter_map(|record| {
-            let mut fields = record.split(FIELD);
-            let commit = fields.next()?.to_owned();
-            let time = fields.next()?.parse().ok()?;
-            let message = fields.next()?.trim().to_owned();
-            let file = fields.next()?.trim_matches(['\0', '\n']);
-            let file = file.split('\0').next_back()?.to_owned();
-            (!file.is_empty()).then_some(Version {
-                commit,
+    let fields: Vec<&str> = output.split('\0').collect();
+    let time = |index: usize| fields.get(index)?.parse::<i64>().ok();
+    let starts = |index: usize| {
+        let commit = fields[index].trim_start_matches('\n');
+        let is_commit = commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+        is_commit && time(index + 1).is_some()
+    };
+    let mut versions = Vec::new();
+    let mut index = 0;
+    while index < fields.len() {
+        if !starts(index) {
+            index += 1;
+            continue;
+        }
+        let (commit, message) = (index, index + 2);
+        index = (message + 1).min(fields.len());
+        let mut file = "";
+        while index < fields.len() && !starts(index) {
+            let name = fields[index].trim_start_matches('\n');
+            if !name.is_empty() {
+                file = name;
+            }
+            index += 1;
+        }
+        if let (Some(time), Some(message)) = (time(commit + 1), fields.get(message))
+            && !file.is_empty()
+        {
+            versions.push(Version {
+                commit: fields[commit].trim_start_matches('\n').to_owned(),
                 time,
-                message,
-                file,
-            })
-        })
-        .collect()
+                message: message.trim().to_owned(),
+                file: file.to_owned(),
+            });
+        }
+    }
+    versions
 }
 
 #[cfg(test)]
@@ -136,8 +153,9 @@ mod tests {
 
     #[test]
     fn reads_records() {
-        let log = "\u{1}aa\u{2}17\u{2}one\n\nmore\n\u{2}\0\ndocs/a b.md\0\u{1}bb\u{2}5\u{2}\u{2}\0\nold.md\0";
-        let versions = parse(log);
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let log = format!("{a}\x0017\0one\n\nmore\n\0\0\ndocs/a b.md\0{b}\x005\0\0\0\nold.md\0");
+        let versions = parse(&log);
         assert_eq!(versions.len(), 2);
         assert_eq!(
             (versions[0].title(), versions[0].file.as_str()),
@@ -182,10 +200,12 @@ mod tests {
         commit("");
         fs::write(folder.join("other.md"), "other").unwrap();
         commit("not about this file");
+        fs::write(&path, format!("{body}three\n")).unwrap();
+        commit("odd \u{1}x\u{2}7\u{2} message");
 
         let versions = versions(&path);
         let titles: Vec<&str> = versions.iter().map(Version::title).collect();
-        assert_eq!(titles, ["first", "second", ""]);
+        assert_eq!(titles, ["first", "second", "", "odd \u{1}x\u{2}7\u{2} message"]);
         assert_eq!(versions[0].file, "old.md");
         assert!(text(&path, &versions[0]).unwrap().ends_with("one\n"));
         assert!(text(&path, &versions[2]).unwrap().ends_with("two\n"));
@@ -193,15 +213,15 @@ mod tests {
         run(&["config", "diff.relative", "true"]);
         run(&["config", "log.showRoot", "false"]);
         run(&["checkout", "-q", "-b", "side"]);
-        fs::write(&path, format!("side\n{body}two\n")).unwrap();
+        fs::write(&path, format!("side\n{body}three\n")).unwrap();
         commit("on a branch");
         run(&["checkout", "-q", "-"]);
-        fs::write(&path, format!("{body}two\nmain\n")).unwrap();
+        fs::write(&path, format!("{body}three\nmain\n")).unwrap();
         commit("on the main line");
         run(&["merge", "-q", "--no-edit", "side"]);
         let merged = super::versions(&path);
-        assert_eq!(merged.len(), 5, "a merge is one step, whatever the settings are");
-        let last = text(&path, &merged[4]).unwrap();
+        assert_eq!(merged.len(), 6, "a merge is one step, whatever the settings are");
+        let last = text(&path, &merged[5]).unwrap();
         assert_eq!(last, fs::read_to_string(&path).unwrap());
         fs::write(folder.join("untracked.md"), "x").unwrap();
         assert!(super::versions(&folder.join("untracked.md")).is_empty());

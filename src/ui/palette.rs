@@ -24,7 +24,7 @@ use objc2_foundation::{
 };
 
 use super::{colors, editor::Editor, glimpse::Glimpse, rows::QuietRow, theme};
-use crate::core::search::Found;
+use crate::core::{search::Found, specials};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -588,19 +588,14 @@ impl Palette {
 
 fn label(found: &Found) -> Retained<NSMutableAttributedString> {
     let text = NSMutableAttributedString::new();
+    let (title, file) = (specials::shown(&found.title), specials::shown(&found.file));
     if found.place.is_some() {
-        append(&text, &found.title, &found.marks, theme::PALETTE_FONT, false);
-        append(
-            &text,
-            &format!("\n{}", found.file),
-            &[],
-            theme::PALETTE_SMALL_FONT,
-            true,
-        );
+        append(&text, &title, &found.marks, theme::PALETTE_FONT, false);
+        append(&text, &format!("\n{file}"), &[], theme::PALETTE_SMALL_FONT, true);
         return text;
     }
-    let split = found.file.rfind('/').map_or(0, |index| index + 1);
-    let (folder, name) = found.file.split_at(split);
+    let split = file.rfind('/').map_or(0, |index| index + 1);
+    let (folder, name) = file.split_at(split);
     let start = folder.encode_utf16().count();
     let marks = |from: usize, to: usize| -> Vec<Range<usize>> {
         let inside = found.marks.iter();

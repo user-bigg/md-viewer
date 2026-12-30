@@ -25,9 +25,9 @@ use objc2_app_kit::{
     NSView, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSEdgeInsets, NSInteger, NSNotFound, NSNotification, NSNotificationCenter, NSPoint, NSRange,
-    NSRect, NSSize, NSString, NSUInteger, NSURL, NSUndoManager, NSUndoManagerDidRedoChangeNotification,
-    NSUndoManagerDidUndoChangeNotification,
+    NSArray, NSAttributedString, NSCopying, NSEdgeInsets, NSInteger, NSNotFound, NSNotification,
+    NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger, NSURL, NSUndoManager,
+    NSUndoManagerDidRedoChangeNotification, NSUndoManagerDidUndoChangeNotification,
 };
 
 use super::{
@@ -439,22 +439,24 @@ define_class!(
         fn insert_text(&self, text: &AnyObject, range: NSRange) {
             let before = self.selectedRange();
             let is_typed = range == before || range.location == NSNotFound as usize;
+            let plain = match text.downcast_ref::<NSAttributedString>() {
+                Some(text) => text.string(),
+                None => text.downcast_ref::<NSString>().map(NSString::copy).unwrap_or_default(),
+            };
             if is_typed {
                 self.clear_selected_cells(true);
-                if !text.downcast_ref::<NSString>().is_some_and(starts_row) {
+                if !starts_row(&plain) {
                     self.start_paragraph_below_table();
                 }
             }
             self.settle_in_cell();
-            let key = text
-                .downcast_ref::<NSString>()
-                .filter(|text| text.length() == 1)
-                .and_then(|text| match u8::try_from(text.characterAtIndex(0)) {
-                    Ok(b'|') => Some(Key::Pipe),
-                    Ok(b'\\') => Some(Key::Backslash),
-                    _ => None,
-                });
-            if !key.is_some_and(|key| self.press(key)) {
+            let plain = text_in(&plain, NSRange::new(0, plain.length()));
+            let is_taken = match plain.as_str() {
+                "|" => self.press(Key::Pipe),
+                "\\" => self.press(Key::Backslash),
+                _ => is_typed && !self.hasMarkedText() && breaks_row(&plain) && self.paste_into_table(&plain),
+            };
+            if !is_taken {
                 let range = if is_typed && !self.hasMarkedText() {
                     self.selectedRange()
                 } else {
@@ -2880,6 +2882,10 @@ fn text_in(text: &NSString, range: NSRange) -> String {
         unsafe { text.getCharacters_range(buffer, range) };
     }
     String::from_utf16_lossy(&units)
+}
+
+fn breaks_row(text: &str) -> bool {
+    text.len() > 1 && text.contains(['|', '\n', '\r'])
 }
 
 fn starts_row(text: &NSString) -> bool {

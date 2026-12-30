@@ -19,6 +19,7 @@ use crate::{
         changes::{self, Change},
         formats::Format,
         git::{self, Version},
+        specials,
     },
     ui::{
         background,
@@ -82,7 +83,7 @@ impl Past {
             },
             Some(version) => Caption {
                 date: strip::date(version.time, false),
-                title: version.title().to_owned(),
+                title: specials::shown(version.title()),
                 message: version.message.clone(),
             },
             None => Caption {

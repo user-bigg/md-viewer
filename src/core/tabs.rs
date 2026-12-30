@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::workspace::EXTENSIONS;
+use super::{specials, workspace::EXTENSIONS};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Label {
@@ -44,8 +44,8 @@ fn labels_with(paths: &[PathBuf], name_of: impl Fn(&Path) -> String) -> Vec<Labe
     };
     (0..paths.len())
         .map(|index| Label {
-            name: names[index].clone(),
-            folder: folder(index),
+            name: specials::shown(&names[index]),
+            folder: folder(index).map(|folder| specials::shown(&folder)),
         })
         .collect()
 }

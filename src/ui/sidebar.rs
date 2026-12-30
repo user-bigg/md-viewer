@@ -19,7 +19,10 @@ use objc2_app_kit::{
 use objc2_foundation::{NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
 
 use super::{colors, rows::QuietRow, theme};
-use crate::core::workspace::{self, Node, Project};
+use crate::core::{
+    specials,
+    workspace::{self, Node, Project},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -367,7 +370,10 @@ impl Sidebar {
         let is_edited = self.ivars().edited.borrow().contains(&entry.path);
         let mark = if is_edited { " •" } else { "" };
         let field = unsafe { cell.textField() }?;
-        field.setStringValue(&NSString::from_str(&format!("{}{mark}", entry.name)));
+        field.setStringValue(&NSString::from_str(&format!(
+            "{}{mark}",
+            specials::shown(&entry.name)
+        )));
         let color = match entry.kind {
             Kind::File => NSColor::labelColor(),
             _ => NSColor::secondaryLabelColor(),
@@ -380,7 +386,7 @@ impl Sidebar {
         };
         field.setFont(Some(&font));
         field.setTextColor(Some(&color));
-        field.setToolTip(Some(&NSString::from_str(&entry.path)));
+        field.setToolTip(Some(&NSString::from_str(&specials::shown(&entry.path))));
         Some(Retained::into_super(cell))
     }
 

@@ -20,7 +20,10 @@ use objc2_foundation::{
 };
 
 use super::{colors, theme};
-use crate::core::tabs::{self, Label};
+use crate::core::{
+    specials,
+    tabs::{self, Label},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabEvent {
@@ -636,7 +639,7 @@ impl TabView {
         if ivars.look.borrow().as_ref() == Some(&look) && ivars.is_alone.get() == is_alone {
             return false;
         }
-        self.setToolTip(Some(&NSString::from_str(&look.path)));
+        self.setToolTip(Some(&NSString::from_str(&specials::shown(&look.path))));
         let folder = look.label.folder.as_ref();
         let folder = folder.map_or_else(String::new, |folder| format!(", {folder}"));
         let edited = if look.is_edited { ", edited" } else { "" };

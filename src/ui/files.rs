@@ -24,7 +24,7 @@ use super::{
 use crate::core::{
     files::{self, fingerprint},
     formats::{self, Format},
-    links,
+    links, specials,
     tabs::{self, Label, Trail},
     volumes,
     watch::Watch,
@@ -76,7 +76,7 @@ impl Tab {
     fn name(&self) -> String {
         let path = self.path.borrow();
         match self.is_new.get() {
-            true => tabs::short_name(&path),
+            true => specials::shown_short(&tabs::short_name(&path)),
             false => name_of(&path),
         }
     }
@@ -1472,7 +1472,7 @@ fn prepare_draft(path: &Path, keeps_copy: bool) -> io::Result<()> {
 
 fn name_of(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
-    name.to_string_lossy().into_owned()
+    specials::shown_short(&name.to_string_lossy())
 }
 
 fn folder_of(path: &Path) -> PathBuf {
