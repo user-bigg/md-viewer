@@ -241,10 +241,7 @@ impl Context<'_> {
         if is_verbatim(&line.kind) {
             return Some(self.code_line(caret));
         }
-        let before = self.slice(line.prefix.end..caret);
-        let can_break = line.kind == LineKind::Text && !before.trim().is_empty() && !before.ends_with("  ");
-        let hard_break = if can_break { "  " } else { "" };
-        let text = format!("{hard_break}{}{}", self.newline, continuation(line));
+        let text = format!("{}{}", self.newline, continuation(line));
         Some(Edit::new(caret..caret, text))
     }
 
@@ -483,7 +480,7 @@ mod tests {
                 ("👋\r- a|", "👋\r- a\r- |"),
             ],
         );
-        check(Key::ShiftEnter, &[("|", "\n|"), ("a|\r\n", "a  \r\n|\r\n")]);
+        check(Key::ShiftEnter, &[("|", "\n|"), ("a|\r\n", "a\r\n|\r\n")]);
     }
 
     #[test]
@@ -541,12 +538,12 @@ mod tests {
         check(
             Key::ShiftEnter,
             &[
-                ("a|", "a  \n|"),
+                ("a|", "a\n|"),
                 ("a  |", "a  \n|"),
-                ("- a|", "- a  \n  |"),
-                ("- [ ] a|", "- [ ] a  \n  |"),
-                ("10. a|", "10. a  \n    |"),
-                ("> a|", "> a  \n> |"),
+                ("- a|", "- a\n  |"),
+                ("- [ ] a|", "- [ ] a\n  |"),
+                ("10. a|", "10. a\n    |"),
+                ("> a|", "> a\n> |"),
                 ("```\na|\n```", "```\na\n|\n```"),
                 ("```\n  a|b\n```", "```\n  a\n  |b\n```"),
                 ("> ```\n> \ta|\n> ```", "> ```\n> \ta\n> \t|\n> ```"),

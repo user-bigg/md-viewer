@@ -253,7 +253,7 @@ fn check_keys(window: &NSWindow, editor: &Editor) {
     editor.setEditable(true);
     select(editor, 21);
     unsafe { editor.insertLineBreak(None) };
-    assert_eq!(editor.string().to_string(), source.replace("Draw", "Draw  \n  "));
+    assert_eq!(editor.string().to_string(), source.replace("Draw", "Draw\n  "));
     editor.undoManager().unwrap().undo();
     assert_eq!(editor.string().to_string(), source);
 
