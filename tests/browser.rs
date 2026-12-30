@@ -142,9 +142,35 @@ fn main() {
     commands_during_preview(&desk);
     changing_projects(&desk);
     paging_to_the_end(&desk);
+    code_of_others(&desk);
     fs::remove_dir_all(&desk.folder).unwrap();
     check_window_place(mtm);
     println!("browser test passed");
+}
+
+fn code_of_others(desk: &Desk) {
+    while desk.files.tab_count() > 1 {
+        desk.files.close_current();
+    }
+    let library = desk.folder.join("shop/vendor/lib/README.md");
+    fs::create_dir_all(library.parent().unwrap()).unwrap();
+    fs::write(&library, "library").unwrap();
+    fs::write(library.with_file_name("CHANGES.md"), "changes").unwrap();
+    let shop = desk.folder.join("shop/plan.md");
+    fs::write(&shop, "plan").unwrap();
+    desk.files.open(&shop);
+    if !desk.browser.is_sidebar_open() {
+        desk.browser.toggle_sidebar();
+    }
+    let has = |name: &str| desk.rows().iter().any(|row| row == name);
+    desk.wait("the shop", || has("plan"));
+    assert!(!has("vendor") && !has("lib"));
+    desk.files.open(&library);
+    desk.wait("the library", || has("lib") && has("CHANGES") && has("plan"));
+    assert!(!has("vendor"));
+    desk.files.close_current();
+    desk.wait("the shop alone", || has("plan") && !has("CHANGES"));
+    desk.browser.toggle_sidebar();
 }
 
 fn sidebar(desk: &Desk) {

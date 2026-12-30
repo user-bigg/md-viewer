@@ -10,8 +10,20 @@ use super::tabs;
 const MAX_FILES: usize = 20_000;
 const MAX_FOLDERS: usize = 50_000;
 pub const EXTENSIONS: [&str; 3] = ["md", "markdown", "mdown"];
-const SKIPPED: [&str; 4] = ["node_modules", "bower_components", "__pycache__", "Library"];
-const CACHE_MARK: &str = "CACHEDIR.TAG";
+const SKIPPED: [&str; 10] = [
+    "node_modules",
+    "bower_components",
+    "vendor",
+    "Pods",
+    "Carthage",
+    "third_party",
+    "third-party",
+    "3rdparty",
+    "__pycache__",
+    "Library",
+];
+const MARKS_INSIDE: [&str; 2] = ["CACHEDIR.TAG", "pyvenv.cfg"];
+const MARKS_BESIDE: [(&str, &str); 1] = [("deps", "mix.exs")];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
@@ -86,6 +98,7 @@ fn absorbed(root: PathBuf, known: &[Project]) -> Listing {
     let mut files = Vec::new();
     for listing in known.iter().map(|project| &project.listing) {
         if !is_too_broad(&root)
+            && covers(&root, &listing.root)
             && let Ok(inside) = listing.root.strip_prefix(&root)
             && let Some(inside) = inside.to_str()
         {
@@ -120,7 +133,15 @@ fn covers(root: &Path, path: &Path) -> bool {
     if is_too_broad(root) {
         return path.parent() == Some(root);
     }
-    path.starts_with(root)
+    let Ok(inside) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut parent = root.to_owned();
+    inside.components().all(|part| {
+        let is_own = !is_foreign(&parent, &part.as_os_str().to_string_lossy());
+        parent.push(part);
+        is_own
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +159,21 @@ pub fn is_markdown(name: &str) -> bool {
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
     })
+}
+
+fn is_foreign(parent: &Path, name: &str) -> bool {
+    let folder = parent.join(name);
+    let mut beside = MARKS_BESIDE.iter().filter(|(known, _)| *known == name);
+    SKIPPED.contains(&name)
+        || MARKS_INSIDE.iter().any(|mark| folder.join(mark).exists())
+        || beside.any(|(_, mark)| parent.join(mark).exists())
+        || name == "packages" && holds_nuget(&folder)
+}
+
+fn holds_nuget(folder: &Path) -> bool {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+    names.any(|name| folder.join(&name).join(format!("{name}.nupkg")).exists())
 }
 
 pub fn scan(root: &Path, cancel: &AtomicBool) -> Listing {
@@ -165,7 +201,7 @@ pub fn scan(root: &Path, cancel: &AtomicBool) -> Listing {
             }
             if kind.is_dir() {
                 let path = entry.path();
-                if !is_shallow && !SKIPPED.contains(&name.as_str()) && !path.join(CACHE_MARK).exists() {
+                if !is_shallow && !is_foreign(&folder, &name) {
                     folders.push((path, format!("{prefix}{name}/")));
                 }
             } else if is_markdown(&name) && (kind.is_file() || entry.path().is_file()) {
@@ -368,5 +404,62 @@ mod tests {
         assert!(is_too_broad(Path::new("/opt")), "a top folder of the disk");
         assert!(is_too_broad(&env::home_dir().unwrap()));
         assert!(!is_too_broad(&env::home_dir().unwrap().join("notes")));
+    }
+
+    #[test]
+    fn leaves_out_the_code_of_others() {
+        let root = env::temp_dir().join(format!("mdv-foreign-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for path in [
+            "own/a.md",
+            "own/packages/ui/b.md",
+            "own/deps/c.md",
+            "own/env/d.md",
+            "own/vendors.md",
+            "go/vendor/lib/x.md",
+            "go/sub/third_party/x.md",
+            "ios/Pods/x.md",
+            "py/env/pyvenv.cfg",
+            "py/env/lib/x.md",
+            "elixir/mix.exs",
+            "elixir/deps/x.md",
+            "net/packages/Lib.1.2.0/Lib.1.2.0.nupkg",
+            "net/packages/Lib.1.2.0/x.md",
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        let scan = |root: &Path| scan(root, &AtomicBool::new(false)).files;
+        let mut files = scan(&root);
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "own/a.md",
+                "own/deps/c.md",
+                "own/env/d.md",
+                "own/packages/ui/b.md",
+                "own/vendors.md"
+            ]
+        );
+        let (go, library) = (root.join("go"), root.join("go/vendor/lib"));
+        let open = [go.join("main.md"), library.join("x.md")];
+        let both = [go.clone(), library.clone()];
+        assert_eq!(roots(&[], &open), both, "a file from there brings its folder");
+        assert_eq!(roots(&both, &open[..1]), both[..1], "which leaves with it");
+        let turned = [open[1].clone(), open[0].clone()];
+        assert_eq!(roots(&[], &turned), [library.clone(), go.clone()]);
+        let mut known = projects(vec![library], &[]);
+        known[0].listing.files = vec!["x.md".to_owned()];
+        assert!(projects(vec![go], &known)[0].listing.files.is_empty());
+        let own = [root.join("own/packages/ui/b.md"), root.join("own/a.md")];
+        assert_eq!(roots(&[], &own), [root.join("own")]);
+        assert_eq!(
+            scan(&root.join("go/vendor/lib")),
+            ["x.md"],
+            "a folder opened on purpose shows"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }
