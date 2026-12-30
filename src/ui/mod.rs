@@ -1,6 +1,7 @@
 pub mod alerts;
 pub mod app;
 mod background;
+mod bar;
 pub mod browser;
 mod colors;
 mod content;

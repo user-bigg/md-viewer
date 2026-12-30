@@ -2,9 +2,11 @@ use std::cell::OnceCell;
 
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
 use objc2_app_kit::{NSClipView, NSScrollView};
-use objc2_foundation::{NSRect, NSSize};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-use super::{editor::Editor, exhibit::ExhibitView, ruler::Ruler};
+use super::{bar::Bar, editor::Editor, exhibit::ExhibitView, ruler::Ruler};
+
+const BAR: f64 = 16.0;
 
 define_class!(
     #[unsafe(super(NSClipView))]
@@ -37,8 +39,15 @@ define_class!(
 
         #[unsafe(method(reflectScrolledClipView:))]
         fn reflect(&self, clip: &NSClipView) {
-            let _: () = unsafe { msg_send![super(self), reflectScrolledClipView: clip] };
+            let reflect = || {
+                let _: () = unsafe { msg_send![super(self), reflectScrolledClipView: clip] };
+            };
+            match self.bar() {
+                Some(bar) => bar.follow(reflect),
+                None => reflect(),
+            }
             if let Some(editor) = self.editor() {
+                editor.show_share();
                 editor.prepare_hints_later();
             }
             if let Some(ruler) = self.ruler() {
@@ -59,6 +68,10 @@ impl Scroll {
         let scroll: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         let clip: Retained<Clip> = unsafe { msg_send![Clip::alloc(mtm), initWithFrame: frame] };
         scroll.setContentView(&clip);
+        scroll.setVerticalScroller(Some(&Bar::new(
+            mtm,
+            NSRect::new(NSPoint::ZERO, NSSize::new(BAR, frame.size.height)),
+        )));
         let ruler = Ruler::new(mtm);
         scroll.addSubview(&ruler);
         let _ = scroll.ivars().set(ruler);
@@ -67,6 +80,10 @@ impl Scroll {
 
     pub fn ruler(&self) -> Option<&Ruler> {
         self.ivars().get().map(|ruler| &**ruler)
+    }
+
+    pub fn bar(&self) -> Option<Retained<Bar>> {
+        self.verticalScroller()?.downcast::<Bar>().ok()
     }
 
     pub fn editor(&self) -> Option<Retained<Editor>> {

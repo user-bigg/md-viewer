@@ -41,6 +41,7 @@ use super::{
 use crate::core::{
     cells,
     formats::Format,
+    gauge::Gauge,
     indent::Shift,
     keys::Key,
     links,
@@ -52,6 +53,7 @@ use crate::core::{
 mod caret;
 mod edits;
 mod form;
+mod gauge;
 mod grid;
 mod hints;
 mod mouse;
@@ -100,6 +102,7 @@ pub struct Ivars {
     on_link: OnceCell<LinkHandler>,
     finder: OnceCell<Retained<Finder>>,
     content: OnceCell<Retained<Content>>,
+    gauge: RefCell<Option<((u64, f64), Gauge)>>,
     hints: RefCell<Vec<NSToolTipTag>>,
     hinted: RefCell<Vec<(NSRect, String)>>,
     selects_drawn: Cell<bool>,
@@ -599,6 +602,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), layout] };
             self.stretch_layers();
             self.fit_caret();
+            self.show_share();
         }
     }
 

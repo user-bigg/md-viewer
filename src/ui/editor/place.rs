@@ -258,8 +258,9 @@ impl Editor {
         };
         let (start, _) = line_at(top)?;
         let covered = self.enclosingScrollView()?.contentInsets().bottom / self.zoom();
-        let end = line_at(top + (bounds.size.height - covered).max(0.0))
-            .map_or(self.string().length(), |(_, end)| end);
+        let last = line_at(top + (bounds.size.height - covered).max(0.0));
+        let end = last.map(|(_, end)| end).filter(|end| *end >= start);
+        let end = end.unwrap_or(self.string().length());
         Some(NSRange::new(start, end.saturating_sub(start)))
     }
 

@@ -20,9 +20,9 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSCursor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSFont, NSFontAttributeName, NSKernAttributeName, NSMenuItem, NSParagraphStyle,
-    NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeString,
-    NSStandardKeyBindingResponding, NSTextContainer, NSTextContentManagerEnumerationOptions, NSTextElement,
-    NSTextElementProvider, NSTextField, NSTextFinderAction, NSTextInputClient,
+    NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardNameFind, NSPasteboardTypeString, NSScrollView,
+    NSScroller, NSStandardKeyBindingResponding, NSTextContainer, NSTextContentManagerEnumerationOptions,
+    NSTextElement, NSTextElementProvider, NSTextField, NSTextFinderAction, NSTextInputClient,
     NSTextLayoutManagerSegmentOptions, NSTextLayoutManagerSegmentType, NSTextParagraph, NSTextRange,
     NSTextSelectionDataSource, NSView, NSWindow, NSWindowStyleMask,
 };
@@ -52,6 +52,8 @@ fn main() {
     cases.run("undo_while_composing", || {
         check_undo_while_composing(&window, &editor)
     });
+    cases.run("still_scroller", || check_still_scroller(&window, &editor));
+    cases.run("dragged_scroller", || check_dragged_scroller(&window, &editor));
     cases.run("escaped_pipes", || check_escaped_pipes(&window, &editor));
     cases.run("copy_while_composing", || {
         check_copy_while_composing(&window, &editor)
@@ -1240,6 +1242,73 @@ fn check_undo_while_composing(window: &NSWindow, editor: &Editor) {
         draw(window);
         assert!(editor.source().contains('に'));
     }
+}
+
+fn scroller(editor: &Editor) -> Retained<NSScroller> {
+    editor.enclosingScrollView().unwrap().verticalScroller().unwrap()
+}
+
+fn check_still_scroller(window: &NSWindow, editor: &Editor) {
+    let long = "A paragraph that takes several lines in the column. ".repeat(12);
+    let source = format!("# Title\n\n{long}\n\n- item\n\n```\ncode\n```\n\n").repeat(40);
+    edit(window, editor, &source);
+    let scroll = editor.enclosingScrollView().unwrap();
+    let clip = scroll.contentView();
+    let bar = scroller(editor);
+    draw(window);
+    assert_eq!(bar.doubleValue(), 0.0);
+    select(editor, 3);
+    let mut last = 0.0;
+    for _ in 0..80 {
+        let bounds = clip.bounds();
+        clip.scrollToPoint(NSPoint::new(0.0, bounds.origin.y + 100.0));
+        scroll.reflectScrolledClipView(&clip);
+        draw(window);
+        assert!(bar.doubleValue() >= last, "the knob never steps back");
+        last = bar.doubleValue();
+    }
+    assert!(last > 0.05 && last < 0.95, "{last}");
+    let height = editor.frame().size.height;
+    let shown = editor.shown_range().unwrap();
+    select(editor, shown.location + shown.length / 2);
+    draw(window);
+    assert_ne!(
+        editor.frame().size.height,
+        height,
+        "the system guesses the height anew"
+    );
+    assert!(
+        (bar.doubleValue() - last).abs() < 0.002,
+        "a click does not move the knob"
+    );
+    insert(editor, "x");
+    draw(window);
+    assert!(
+        (bar.doubleValue() - last).abs() < 0.002,
+        "and neither does typing"
+    );
+}
+
+fn check_dragged_scroller(window: &NSWindow, editor: &Editor) {
+    edit(window, editor, &include_str!("../docs/example.md").repeat(10));
+    draw(window);
+    let bar = scroller(editor);
+    for share in [0.5, 0.1, 0.9, 1.0, 0.0] {
+        editor.go_to_share(share);
+        draw(window);
+        assert!(
+            (bar.doubleValue() - share).abs() < 0.02,
+            "{share}: {}",
+            bar.doubleValue()
+        );
+        let shown = editor.shown_range().unwrap();
+        assert_eq!(shown.location == 0, share == 0.0);
+        assert_eq!(shown.end() == editor.string().length(), share == 1.0);
+    }
+    let action = bar.action();
+    let target = bar.target();
+    assert!(action.is_some() && target.is_some());
+    assert!(target.unwrap().downcast::<NSScrollView>().is_ok());
 }
 
 fn check_escaped_pipes(window: &NSWindow, editor: &Editor) {

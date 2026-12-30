@@ -91,6 +91,10 @@ impl Styler {
         lines
     }
 
+    pub fn picture_height(&self, source: &str, width: f64) -> Option<f64> {
+        self.images.get(source).map(|picture| picture.fit(width).height)
+    }
+
     pub fn column(&self) -> f64 {
         self.column
     }

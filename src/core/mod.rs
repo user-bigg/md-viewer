@@ -2,6 +2,7 @@ pub mod cells;
 pub mod changes;
 pub mod files;
 pub mod formats;
+pub mod gauge;
 pub mod git;
 pub mod highlight;
 pub mod indent;
