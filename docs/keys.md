@@ -12,9 +12,10 @@
 | Code | new line with the same indent | the same |
 
 - `Enter` in an empty item or quote leaves it, one level at a time.
+- `⌫` at the start of a paragraph takes back a whole `Enter`: the blank line above goes together with its line break, and the paragraphs join. With several blank lines above it removes one at a time.
 - `⌫` at the start of an item or quote removes the whole marker at once, because the reader does not see its separate characters. In a following line of the same item or quote it joins the line with the one above.
 - `⇧Enter` in text ends the line with two spaces. Without them, other Markdown viewers join the lines.
-- A line cleared while editing keeps its full height until the caret leaves. Then it becomes a normal 12 pt gap.
+- A blank line is a 12 pt gap, with the caret in it or not. Lines never change their height because the caret moves: the text below would jump, as if a line had been added or removed.
 - In code, `Tab` goes to the next indent step and `⇧Tab` one step back; with a selection both move every line by the same distance, so the shape of the code stays. The step comes from the text, not from a setting: a document keeps the style of its author. It is the most common difference between the indents of neighbouring lines in the block, then in other blocks of the same language, then the custom of the language. A real tab is never mixed into code indented with spaces, because Python and YAML refuse it. Only in Go and Makefiles one tab in the block is enough to choose tabs.
 - In a list, `Tab` moves the item with everything inside it under the item above, and `⇧Tab` brings it back one level. The indent follows the list, and numbers follow the new order. The result is parsed again before it is used: if any other line would change its place, the key does nothing.
 - An empty nested item, `- ` under a line of text, underlines a heading in Markdown. The viewer still shows an item, because after `Enter` and `Tab` it is one, and the first letter makes it one everywhere.

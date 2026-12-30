@@ -119,12 +119,7 @@ impl StyledLine {
     }
 }
 
-pub fn style(
-    block: &Block,
-    caret: Option<usize>,
-    edited: bool,
-    can_show_image: &dyn Fn(&str) -> bool,
-) -> Vec<StyledLine> {
+pub fn style(block: &Block, caret: Option<usize>, can_show_image: &dyn Fn(&str) -> bool) -> Vec<StyledLine> {
     let mut edges = vec![0, block.len];
     for span in &block.spans {
         edges.extend([
@@ -165,7 +160,7 @@ pub fn style(
     let mut styled = Vec::with_capacity(block.lines.len());
     for line in &block.lines {
         let mut look = look(line, caret, can_show_image);
-        look.revealed &= edited || look.kind != LineKind::Blank;
+        look.revealed &= look.kind != LineKind::Blank;
         look.table = line.row.as_ref().map(|row| TableLook {
             mode: TableMode::Grid,
             kind: row.kind,
@@ -404,7 +399,7 @@ mod tests {
                 let local = caret
                     .and_then(|caret| caret.checked_sub(block.start))
                     .filter(|&caret| caret <= block.len);
-                style(block, local, false, &|_| true)
+                style(block, local, &|_| true)
                     .into_iter()
                     .flat_map(|line| {
                         let shift =
@@ -426,7 +421,7 @@ mod tests {
     fn looks(source: &str) -> Vec<Look> {
         parse(source)
             .iter()
-            .flat_map(|block| style(block, None, false, &|_| true))
+            .flat_map(|block| style(block, None, &|_| true))
             .map(|line| line.look)
             .collect()
     }
@@ -441,11 +436,11 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_line_opens_only_while_editing() {
-        let blocks = parse("a\n\nb\n");
-        let blank = |edited| style(&blocks[0], Some(2), edited, &|_| true)[1].look.revealed;
-        assert!(!blank(false), "a passing caret changes no heights");
-        assert!(blank(true));
+    fn a_blank_line_looks_the_same_with_the_caret() {
+        let block = &parse("a\n\nb\n")[0];
+        let look = |caret| style(block, caret, &|_| true).swap_remove(1).look;
+        assert_eq!(look(Some(2)).revealed, look(None).revealed);
+        assert_eq!(look(Some(2)).kind, LineKind::Blank);
     }
 
     #[test]
@@ -471,7 +466,7 @@ mod tests {
         let units: Vec<u16> = source.encode_utf16().collect();
         let mut colored = Vec::new();
         for block in parse(source) {
-            for line in style(&block, None, false, &|_| true) {
+            for line in style(&block, None, &|_| true) {
                 for (range, style) in line.runs {
                     let start = block.start + line.start;
                     let text = String::from_utf16(&units[start + range.start..start + range.end]).unwrap();
@@ -489,7 +484,7 @@ mod tests {
 
     #[test]
     fn combines_nested_styles() {
-        let lines = style(&parse("***a***")[0], None, false, &|_| true);
+        let lines = style(&parse("***a***")[0], None, &|_| true);
         let content = lines[0].runs.iter().find(|(range, _)| range.start == 3);
         let style = content.unwrap().1;
         assert!(style.bold && style.italic);
@@ -518,10 +513,10 @@ mod tests {
     fn shows_alt_text_when_the_image_is_missing() {
         let block = &parse("![alt](a.png)")[0];
         assert_eq!(
-            style(block, None, false, &|_| true)[0].look.kind,
+            style(block, None, &|_| true)[0].look.kind,
             LineKind::Image("a.png".into())
         );
-        assert_eq!(style(block, None, false, &|_| false)[0].look.kind, LineKind::Text);
+        assert_eq!(style(block, None, &|_| false)[0].look.kind, LineKind::Text);
     }
 
     #[test]

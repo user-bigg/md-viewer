@@ -267,6 +267,25 @@ impl Editor {
         self.setSelectedRange(NSRange::new(caret, 0));
     }
 
+    pub(super) fn join_paragraphs(&self) -> bool {
+        self.restyle_changes();
+        let caret = self.selectedRange();
+        let is_free = self.isEditable() && !self.hasMarkedText() && !self.ivars().stale.get();
+        if caret.length > 0 || !is_free || self.ivars().format.get() != Format::Markdown {
+            return false;
+        }
+        let string = self.string();
+        let is_line_start =
+            caret.location > 0 && matches!(string.characterAtIndex(caret.location - 1), 0x0A | 0x0D | 0x2029);
+        if !is_line_start {
+            return false;
+        }
+        let text = self.text(NSRange::new(0, caret.location));
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let edit = keys::join_paragraphs(&self.ivars().state.borrow().blocks, &text);
+        edit.map(|edit| self.apply_edit(edit)).is_some()
+    }
+
     pub(super) fn delete_badge(&self) -> bool {
         let caret = self.selectedRange();
         if caret.length > 0 || !self.isEditable() || self.hasMarkedText() {

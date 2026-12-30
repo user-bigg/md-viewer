@@ -75,8 +75,8 @@ impl Styler {
         changed
     }
 
-    pub fn style(&self, block: &Block, caret: Option<usize>, edited: bool) -> Vec<StyledLine> {
-        let mut lines = style::style(block, caret, edited, &|source| self.images.get(source).is_some());
+    pub fn style(&self, block: &Block, caret: Option<usize>) -> Vec<StyledLine> {
+        let mut lines = style::style(block, caret, &|source| self.images.get(source).is_some());
         if block.lines.iter().any(|line| line.row.is_some()) {
             self.tables.arrange(self, block, &mut lines, caret);
         }
@@ -289,11 +289,7 @@ fn style_attributes(style: Style) -> Retained<Attributes> {
 
 fn look_attributes(details: Details) -> Retained<Attributes> {
     let look = &details.look;
-    let kind = match look.kind {
-        LineKind::Blank if look.revealed => &LineKind::Text,
-        ref kind => kind,
-    };
-    let mut height = theme::line_height(kind);
+    let mut height = theme::line_height(&look.kind);
     let mut space_after = 0.0;
     if let Some((_, size)) = &details.image {
         if look.revealed {

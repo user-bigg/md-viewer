@@ -11,6 +11,7 @@ pub const NARROW_COLUMN: f64 = 320.0;
 pub const MATCH_PADDING: f64 = 1.5;
 pub const MATCH_RADIUS: f64 = 4.0;
 pub const VERTICAL_INSET: f64 = 48.0;
+pub const TEXT_BASELINE: f64 = 21.0;
 pub const REVEAL_MARGIN: f64 = 24.0;
 pub const OVERDRAW: f64 = 240.0;
 pub const ZOOMS: [f64; 9] = [0.75, 0.85, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0, 2.5];

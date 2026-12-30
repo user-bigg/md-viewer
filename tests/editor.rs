@@ -187,6 +187,36 @@ fn check_caret_height(editor: &Editor) {
         let caret = editor.fitted_caret(tall).unwrap();
         assert_eq!(caret.size.height, 19.0, "caret height in row {baseline_row}");
     }
+    let caret_in = |source: &str| {
+        editor.load(source, Path::new("docs"));
+        let line = NSRect::new(NSPoint::new(80.0, 48.0), NSSize::new(2.0, 24.0));
+        editor.fitted_caret(line).unwrap()
+    };
+    assert_eq!(caret_in(""), caret_in("x"), "an empty file has a usual caret");
+    for (text, row) in [
+        ("one", 84.0),
+        ("one\n\n", 96.0),
+        ("# one", 96.0),
+        ("one\n\ntwo", 84.0),
+    ] {
+        editor.load(text, Path::new("docs"));
+        editor.setEditable(true);
+        select(editor, text.find("\n\ntwo").unwrap_or(text.len()));
+        let place = || {
+            let line = NSRect::new(NSPoint::new(80.0, row), NSSize::new(2.0, 12.0));
+            let manager = editor.textLayoutManager().unwrap();
+            manager.ensureLayoutForRange(&manager.documentRange());
+            editor.fitted_caret(line).unwrap().origin.y
+        };
+        unsafe { editor.insertNewline(None) };
+        let empty = place();
+        insert(editor, "x");
+        assert_eq!(
+            empty,
+            place(),
+            "a letter moves the caret only sideways after {text:?}"
+        );
+    }
 }
 
 fn check_keys(window: &NSWindow, editor: &Editor) {
@@ -203,6 +233,16 @@ fn check_keys(window: &NSWindow, editor: &Editor) {
     assert_eq!(editor.selectedRange(), NSRange::new(28, 0));
     unsafe { editor.insertNewline(None) };
     assert_eq!(editor.string().to_string(), source.replace("Draw", "Draw\n\n"));
+
+    for (source, place) in [("one", 3), ("one two", 3), ("# head\n\ntext", 6)] {
+        edit(window, editor, source);
+        select(editor, place);
+        unsafe { editor.insertNewline(None) };
+        assert_eq!(editor.selectedRange(), NSRange::new(place + 2, 0));
+        unsafe { editor.deleteBackward(None) };
+        assert_eq!(editor.source(), source, "one key takes back one Enter");
+        assert_eq!(editor.selectedRange(), NSRange::new(place, 0));
+    }
 
     editor.load(source, Path::new("docs"));
     editor.setEditable(true);
@@ -223,13 +263,34 @@ fn check_keys(window: &NSWindow, editor: &Editor) {
             .unwrap()
             .minimumLineHeight()
     };
-    assert_eq!(
-        height(11),
-        24.0,
-        "a cleared line keeps its height under the caret"
-    );
+    assert_eq!(height(11), 12.0);
     select(editor, 8);
-    assert_eq!(height(11), 12.0, "it becomes a gap when the caret leaves");
+    assert_eq!(height(11), 12.0, "the caret changes no heights");
+
+    for source in ["abc", "abc\n\ndef"] {
+        edit(window, editor, source);
+        select(editor, 3);
+        unsafe { editor.insertNewline(None) };
+        unsafe { editor.insertNewline(None) };
+        let written = editor.source();
+        let bottom = || {
+            let manager = editor.textLayoutManager().unwrap();
+            manager.ensureLayoutForRange(&manager.documentRange());
+            manager.usageBoundsForTextContainer().size.height
+        };
+        let before = bottom();
+        for command in [
+            sel!(moveUp:),
+            sel!(moveUp:),
+            sel!(moveUp:),
+            sel!(moveDown:),
+            sel!(moveDown:),
+        ] {
+            let _: () = unsafe { msg_send![editor, doCommandBySelector: command] };
+            assert_eq!(bottom(), before, "an arrow key moves only the caret");
+        }
+        assert_eq!(editor.source(), written);
+    }
 }
 
 fn edit(window: &NSWindow, editor: &Editor, source: &str) {

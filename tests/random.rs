@@ -100,7 +100,7 @@ fn check(source: &str, random: &mut Random) {
         let caret = Some(random.below(block.len + 1));
         for caret in [None, caret] {
             let mut inside = 0;
-            for line in style(block, caret, true, &|_| true) {
+            for line in style(block, caret, &|_| true) {
                 assert_eq!(line.start, inside, "{source:?}");
                 let mut covered = 0;
                 for (range, _) in &line.runs {
@@ -156,7 +156,7 @@ fn deep_nesting_does_not_freeze() {
     let quotes = format!("{}a\n{}", ">".repeat(3_000), "b\n".repeat(100));
     let deepest = parse(&quotes)
         .iter()
-        .flat_map(|block| style(block, None, false, &|_| true))
+        .flat_map(|block| style(block, None, &|_| true))
         .map(|line| line.look.nesting.len())
         .max();
     assert!(
@@ -169,7 +169,7 @@ fn deep_nesting_does_not_freeze() {
         let source = strong(depth);
         let started = Instant::now();
         for block in parse(&source) {
-            style(&block, None, false, &|_| true);
+            style(&block, None, &|_| true);
         }
         started.elapsed()
     });

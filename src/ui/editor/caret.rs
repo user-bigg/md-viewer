@@ -1,16 +1,16 @@
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSSelectionAffinity, NSTextInputClient, NSTextInsertionIndicator, NSTextLocation,
+    NSSelectionAffinity, NSTextInputClient, NSTextInsertionIndicator, NSTextLineFragment, NSTextLocation,
     NSTextSelectionDataSource,
 };
-use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize, NSUInteger};
+use objc2_foundation::{NSArray, NSInteger, NSPoint, NSRect, NSSize, NSUInteger};
 
 use super::Editor;
 use crate::core::{lines::LineKind, style::Face};
 use crate::ui::{
     fragment::Fragment,
     layout::{edge, has_right_to_left},
-    styler,
+    styler, theme,
 };
 
 const HIDDEN_CARET: f64 = -1000.0;
@@ -63,9 +63,10 @@ impl Editor {
                         first < index || first == index && (!is_upstream || index == 0)
                     })
                     .last()?;
-                Some((frame, line, index))
+                let top = line_top(&lines, &line);
+                Some((frame, line, index, top))
             });
-        let Some((frame, line, index)) = line else {
+        let Some((frame, line, index, top)) = line else {
             return caret;
         };
         let origin = self.textContainerOrigin();
@@ -75,15 +76,37 @@ impl Editor {
         } else {
             origin.x + frame.origin.x + bounds.origin.x + edge(&line, index)
         };
-        let y = origin.y + frame.origin.y + bounds.origin.y;
+        let y = origin.y + frame.origin.y + top;
         NSRect::new(
             NSPoint::new(x, y),
             NSSize::new(caret.size.width, bounds.size.height),
         )
     }
 
+    fn has_room_below(&self, gap: &Fragment) -> bool {
+        let frame = gap.layoutFragmentFrame();
+        let below = NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height + 1.0);
+        let is_last = gap.lines().is_some_and(|lines| lines.len() > 1);
+        let next = self
+            .textLayoutManager()
+            .and_then(|manager| manager.textLayoutFragmentForPosition(below));
+        let next = next.and_then(|next| next.downcast::<Fragment>().ok());
+        let decoration = next.and_then(|next| next.decoration());
+        is_last || decoration.is_some_and(|next| next.details().look.kind == LineKind::Blank)
+    }
+
     pub fn fitted_caret(&self, caret: NSRect) -> Option<NSRect> {
         let origin = self.textContainerOrigin();
+        if self.string().length() == 0 {
+            let (ascender, descender) = styler::font_metrics(Face::Body);
+            return Some(NSRect::new(
+                NSPoint::new(
+                    caret.origin.x,
+                    (origin.y + theme::TEXT_BASELINE - ascender).round(),
+                ),
+                NSSize::new(caret.size.width, (ascender - descender).round()),
+            ));
+        }
         let middle = caret.origin.y + caret.size.height / 2.0 - origin.y;
         let point = NSPoint::new(caret.origin.x - origin.x, middle);
         let fragment = self.textLayoutManager()?.textLayoutFragmentForPosition(point)?;
@@ -92,27 +115,41 @@ impl Editor {
         let lines = fragment.lines()?;
         let line = lines
             .iter()
-            .filter(|line| top + line.typographicBounds().origin.y <= middle)
+            .filter(|line| top + line_top(&lines, line) <= middle)
             .last()?;
         let is_extra = line.characterRange().length == 0;
         let decoration = fragment.decoration();
-        let in_gap = !is_extra
-            && decoration.as_ref().is_some_and(|decoration| {
-                let look = &decoration.details().look;
-                look.kind == LineKind::Blank && !look.revealed
-            });
+        let is_gap = !is_extra
+            && decoration
+                .as_ref()
+                .is_some_and(|decoration| decoration.details().look.kind == LineKind::Blank);
+        let is_tight = is_gap && !self.has_room_below(&fragment);
         let face = match decoration {
             Some(decoration) if !is_extra => decoration.details().look.face(),
             _ => Face::Body,
         };
         let (ascender, descender) = styler::font_metrics(face);
-        let baseline = origin.y + top + line.typographicBounds().origin.y + line.glyphOrigin().y;
-        let line_top = origin.y + top + line.typographicBounds().origin.y;
-        let y = if in_gap { line_top } else { baseline - ascender }.round();
+        let line_top = origin.y + top + line_top(&lines, &line);
+        let letters = match is_gap {
+            true => theme::line_height(&LineKind::Text) - theme::line_height(&LineKind::Blank),
+            false => 0.0,
+        };
+        let baseline = line_top + line.glyphOrigin().y + letters;
+        let y = if is_tight { line_top } else { baseline - ascender }.round();
         let height = (ascender - descender).round();
         Some(NSRect::new(
             NSPoint::new(caret.origin.x, y),
             NSSize::new(caret.size.width, height),
         ))
     }
+}
+
+fn line_top(lines: &NSArray<NSTextLineFragment>, line: &NSTextLineFragment) -> f64 {
+    let own = line.typographicBounds().origin.y;
+    if line.characterRange().length > 0 {
+        return own;
+    }
+    let above = lines.iter().map(|line| line.typographicBounds());
+    let above = above.filter(|above| above.origin.y < own).last();
+    above.map_or(own, |above| above.origin.y + above.size.height)
 }

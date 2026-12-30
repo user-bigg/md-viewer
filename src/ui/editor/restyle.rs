@@ -70,7 +70,6 @@ impl Editor {
         let old = state.style_all(old_range);
         state.blocks = blocks;
         state.caret = caret;
-        state.edited |= is_editing;
         let new = state.style_all(new_range);
         let prefix = old.iter().zip(&new).take_while(|(a, b)| a.looks_like(b)).count();
         let limit = old.len().min(new.len()) - prefix;
@@ -121,7 +120,6 @@ impl Editor {
         };
         let old = style(&state);
         state.caret = caret;
-        state.edited = false;
         let new: Vec<StyledLine> = style(&state)
             .into_iter()
             .zip(&old)
@@ -184,7 +182,7 @@ impl State {
             .caret
             .and_then(|caret| caret.checked_sub(block.start))
             .filter(|&caret| caret <= block.len);
-        let mut lines = self.styler.style(block, local, self.edited);
+        let mut lines = self.styler.style(block, local);
         for line in &mut lines {
             line.start += block.start;
         }

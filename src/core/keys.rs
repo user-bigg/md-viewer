@@ -69,6 +69,44 @@ pub fn break_code(block: &Block, text: &[u16], selection: &Range<usize>, newline
     })
 }
 
+pub fn join_paragraphs(blocks: &[Block], text: &[u16]) -> Option<Edit> {
+    let caret = text.len();
+    let last = blocks
+        .partition_point(|block| block.start < caret)
+        .checked_sub(1)?;
+    let above = &blocks[last.saturating_sub(1)..=last];
+    let lines = above
+        .iter()
+        .flat_map(|block| block.lines.iter().map(move |line| (block.start, line)));
+    let mut lines = lines
+        .rev()
+        .skip_while(|(start, line)| start + line.range.start >= caret);
+    let (start, blank) = lines.next()?;
+    let (above_start, above) = lines.next()?;
+    let is_text = matches!(
+        above.kind,
+        LineKind::Text | LineKind::Heading(_) | LineKind::Image(_)
+    );
+    if start + blank.range.end != caret
+        || !ends_line(text)
+        || blank.kind != LineKind::Blank
+        || !blank.nesting.is_empty()
+        || !above.nesting.is_empty()
+        || !is_text
+    {
+        return None;
+    }
+    let line =
+        String::from_utf16_lossy(&text[above_start + above.range.start..above_start + above.range.end]);
+    let end = above_start + above.range.start + utf16_len(without_newline(&line));
+    Some(Edit::new(end..caret, String::new()))
+}
+
+fn ends_line(text: &[u16]) -> bool {
+    let last = text.last().and_then(|unit| char::from_u32(u32::from(*unit)));
+    matches!(last, Some('\n' | '\r' | '\u{2029}'))
+}
+
 pub fn edit(block: &Block, text: &[u16], caret: usize, key: Key, newline: &str) -> Option<Edit> {
     let index = block.lines.iter().position(|line| line.range.contains(&caret));
     let index = match index {
@@ -754,5 +792,41 @@ mod tests {
             "| a | b |\n|---|---|\n| c | d |\n| h | i |\n| x | y^ |",
             "the delimiter of a pasted table is not data"
         );
+    }
+
+    #[test]
+    fn backspace_takes_back_a_whole_enter() {
+        let join = |marked: &str| {
+            let (before, after) = marked.split_once('^').unwrap();
+            let blocks = parse(&format!("{before}{after}"));
+            let mut text: Vec<u16> = before.encode_utf16().collect();
+            let edit = join_paragraphs(&blocks, &text)?;
+            text.splice(edit.range, edit.text.encode_utf16());
+            Some(format!("{}^{after}", String::from_utf16(&text).unwrap()))
+        };
+        for (before, after) in [
+            ("текст\n\n^", "текст^"),
+            ("one\n\n^two", "one^two"),
+            ("one\r\n\r\n^two\r\n", "one^two\r\n"),
+            ("# one\n\n^two", "# one^two"),
+            ("one\n\n^\n\ntwo", "one^\n\ntwo"),
+            ("- a\n\ntext\n\n^two", "- a\n\ntext^two"),
+        ] {
+            assert_eq!(join(before).as_deref(), Some(after), "{before:?}");
+        }
+        for alone in [
+            "^one",
+            "one\n^",
+            "one\n^two",
+            "one\n\nt^wo",
+            "one\n\n\n^",
+            "```\ncode\n```\n\n^",
+            "|a|b|\n|---|---|\n\n^",
+            "- a\n\n^b",
+            "> a\n\n^b",
+            "\n\n^",
+        ] {
+            assert_eq!(join(alone), None, "{alone:?}");
+        }
     }
 }

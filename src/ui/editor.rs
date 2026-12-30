@@ -131,7 +131,6 @@ pub struct Ivars {
 struct State {
     blocks: Vec<Block>,
     caret: Option<usize>,
-    edited: bool,
     newline: &'static str,
     styler: Styler,
 }
@@ -554,7 +553,7 @@ define_class!(
 
         #[unsafe(method(deleteBackward:))]
         fn delete_backward(&self, sender: Option<&AnyObject>) {
-            if !self.press(Key::Backspace) && !self.cut_from_cell() && !self.delete_badge() {
+            if !self.press(Key::Backspace) && !self.cut_from_cell() && !self.join_paragraphs() && !self.delete_badge() {
                 let _: () = unsafe { msg_send![super(self), deleteBackward: sender] };
             }
         }
@@ -768,7 +767,6 @@ impl Editor {
             let mut state = self.ivars().state.borrow_mut();
             state.blocks.clear();
             state.caret = None;
-            state.edited = false;
             state.styler.set_folder(folder);
             self.ivars().far_tables.take();
         }
