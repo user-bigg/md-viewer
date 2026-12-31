@@ -88,6 +88,7 @@ define_class!(
             });
             if may_quit {
                 self.remember_tabs();
+                recent::forget_written();
                 if !self.desks().is_empty() {
                     self.desk().window.saveFrameUsingName(ns_string!("Window"));
                 }
@@ -642,7 +643,9 @@ impl AppDelegate {
             let folder = NSString::from_str(&folder.to_string_lossy());
             panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&folder, true)));
         }
-        if panel.runModal() != NSModalResponseOK {
+        let answer = panel.runModal();
+        recent::forget_written();
+        if answer != NSModalResponseOK {
             return;
         }
         if let Some(path) = panel.URL().and_then(|url| url.path()) {

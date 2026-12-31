@@ -14,6 +14,7 @@ use super::{
     files::{Files, SettingsPage},
     menu,
     opener::Opener,
+    recent,
 };
 use crate::core::{
     files,
@@ -290,6 +291,10 @@ impl Preferences {
 
     fn apply(&self) {
         let settings = self.current.borrow();
+        let is_blank = |text: &String| text.trim().is_empty();
+        if settings.is_recognized || self.text.borrow().as_ref().is_none_or(is_blank) {
+            recent::set_kept(settings.keeps_recent);
+        }
         let app = NSApplication::sharedApplication(self.mtm);
         let name = match settings.theme {
             Theme::Auto => None,

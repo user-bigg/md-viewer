@@ -4,7 +4,7 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 
 ## What belongs there
 
-- Only what a person chooses: the theme, the shortcuts and whether the last tabs come back. The size of the text and the place of the window stay in the system preferences, because the app changes them by itself, and a file that changes by itself is hard to edit and to share.
+- Only what a person chooses: the theme, the shortcuts, whether the last tabs come back and whether recent files are remembered. The size of the text and the place of the window stay in the system preferences, because the app changes them by itself, and a file that changes by itself is hard to edit and to share.
 - Before adding a setting, try to find the answer in the document or the system. The indent of code, for example, comes from the code.
 
 ## Opening and applying
@@ -17,6 +17,12 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 - The themes are a choice of one, so checking one clears the others. Any other checkbox, in this file too, is independent.
 - `View → Appearance` writes to the same file. Two places to keep a theme would disagree one day.
 
+## Recent files
+
+- Names of files say a lot about a person, so nothing about them is written down unless the reader asks. By default the recent files live in memory and end with the app. Turning the setting off erases the list at once, and also the last folder of the system open panel, which macOS writes by itself.
+- A settings file that cannot be recognized erases nothing: it may have said to keep the list.
+- “Reopen last tabs” writes the open files down as well, but that is what it is for.
+
 ## The default app
 
 - While another app opens Markdown files, the page has a button for changing that, above the first section. It looks like a link and is ordinary Markdown, so it wraps and takes its place like any other text. Without a section there is no button.
@@ -27,7 +33,7 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 
 ## Reading
 
-- The file is read line by line, and every line stands alone: a checkbox with the name of a theme or with “Reopen last tabs”, a table row with the name of an action. Order, headings and other text do not matter, so people may add notes, and one mistake does not cost the rest. Lines inside a closed code block are examples and do not count.
+- The file is read line by line, and every line stands alone: a checkbox with the name of a theme or with “Reopen last tabs” or “Remember recent files”, a table row with the name of an action. Order, headings and other text do not matter, so people may add notes, and one mistake does not cost the rest. Lines inside a closed code block are examples and do not count.
 - A shortcut needs `⌘` or `⌃`, otherwise it would take a letter away from typing. Function keys may stand alone. Shortcuts that every Mac app shares, such as `⌘C` and `⌘W`, and the numbers of tabs cannot be taken.
 - An action keeps its usual shortcut when its line is missing or wrong. If another action took that shortcut, it stays without one. Mistakes made in the file by hand are explained while the page is open.
 - A file that cannot be recognized at all, for example half written by another program, changes nothing while the app runs.

@@ -114,6 +114,7 @@ const FIXED: [(&str, &str); 19] = [
 pub const MAKE_DEFAULT: &str = "mdv:make-default";
 
 const LAST_TABS: &str = "Reopen last tabs";
+const RECENT_FILES: &str = "Remember recent files";
 
 const OFF: [&str; 5] = ["", "-", "—", "none", "off"];
 
@@ -312,6 +313,7 @@ impl fmt::Display for Shortcut {
 pub struct Settings {
     pub theme: Theme,
     pub opens_last_tabs: bool,
+    pub keeps_recent: bool,
     pub problems: Vec<String>,
     pub is_recognized: bool,
     shortcuts: Vec<(Action, Option<Shortcut>)>,
@@ -328,7 +330,10 @@ impl Settings {
         let mut problems = Vec::new();
         let lines = lines(source);
         let has_themes = lines.iter().any(|(_, line)| theme_mark(line).is_some());
-        let has_tabs = lines.iter().any(|(_, line)| tabs_mark(line).is_some());
+        let has_switches = [LAST_TABS, RECENT_FILES]
+            .iter()
+            .any(|name| lines.iter().any(|(_, line)| switch(line, name).is_some()));
+        let is_on = |name| lines.iter().any(|(_, line)| switch(line, name) == Some(true));
         let mut checked: Vec<Theme> = lines
             .iter()
             .filter_map(|(_, line)| theme_mark(line))
@@ -349,9 +354,10 @@ impl Settings {
         let shortcuts = resolve(&written, &mut problems);
         Self {
             theme,
-            opens_last_tabs: lines.iter().any(|(_, line)| tabs_mark(line) == Some(true)),
+            opens_last_tabs: is_on(LAST_TABS),
+            keeps_recent: is_on(RECENT_FILES),
             problems,
-            is_recognized: has_themes || has_tabs || !written.is_empty(),
+            is_recognized: has_themes || has_switches || !written.is_empty(),
             shortcuts,
         }
     }
@@ -436,9 +442,9 @@ fn plain(text: &str) -> String {
     text.replace(['*', '_', '`'], "").trim().to_lowercase()
 }
 
-fn tabs_mark(line: &str) -> Option<bool> {
+fn switch(line: &str, wanted: &str) -> Option<bool> {
     let (_, name, is_checked) = checkbox(line)?;
-    (name == LAST_TABS.to_lowercase()).then_some(is_checked)
+    (name == wanted.to_lowercase()).then_some(is_checked)
 }
 
 fn checkbox(line: &str) -> Option<(Range<usize>, String, bool)> {
@@ -712,7 +718,9 @@ pub fn without_offer(source: &str) -> String {
 
 pub fn completed(source: &str) -> String {
     let settings = Settings::parse(source);
-    let mut result = with_last_tabs(&with_all_themes(source, settings.theme));
+    let themes = with_all_themes(source, settings.theme);
+    let tabs = with_switch(&themes, LAST_TABS, &start_section(false));
+    let mut result = with_switch(&tabs, RECENT_FILES, &quit_section(false));
     let is_rule = |line: &str| {
         line.contains("--")
             && line.contains('|')
@@ -792,12 +800,13 @@ fn with_all_themes(source: &str, current: Theme) -> String {
     result
 }
 
-fn with_last_tabs(source: &str) -> String {
+fn with_switch(source: &str, name: &str, section: &str) -> String {
     let lines = lines(source);
-    if lines.iter().any(|(_, line)| tabs_mark(line).is_some()) {
+    if lines.iter().any(|(_, line)| switch(line, name).is_some()) {
         return source.to_owned();
     }
-    let mut marks = lines.iter().filter(|(_, line)| theme_mark(line).is_some());
+    let is_choice = |line: &str| theme_mark(line).is_some() || switch(line, LAST_TABS).is_some();
+    let mut marks = lines.iter().filter(|(_, line)| is_choice(line));
     let Some((start, line)) = marks.next_back() else {
         return source.to_owned();
     };
@@ -809,7 +818,7 @@ fn with_last_tabs(source: &str) -> String {
     } else {
         "\n"
     };
-    let section = format!("{gap}\n{}{tail}", start_section(false)).replace('\n', ending);
+    let section = format!("{gap}\n{section}{tail}").replace('\n', ending);
     let mut result = source.to_owned();
     result.insert_str(start + line.len(), &section);
     result
@@ -818,6 +827,11 @@ fn with_last_tabs(source: &str) -> String {
 fn start_section(opens_last_tabs: bool) -> String {
     let mark = if opens_last_tabs { 'x' } else { ' ' };
     format!("## On launch\n\n- [{mark}] {LAST_TABS}\n")
+}
+
+fn quit_section(keeps_recent: bool) -> String {
+    let mark = if keeps_recent { 'x' } else { ' ' };
+    format!("## On quit\n\n- [{mark}] {RECENT_FILES}\n")
 }
 
 fn theme_section(theme: Theme) -> String {
@@ -836,10 +850,11 @@ impl Settings {
         });
         format!(
             "# Settings\n\nClick a setting to change it. Changes apply at once.\n\n\
-            {}\n{}\n## Shortcuts\n\n| Action | Shortcut |\n|---|---|\n{}\n\
+            {}\n{}\n{}\n## Shortcuts\n\n| Action | Shortcut |\n|---|---|\n{}\n\
             This page is a file, `~/.config/md-viewer/settings.md`, so your agent can change it too.\n",
             theme_section(self.theme),
             start_section(self.opens_last_tabs),
+            quit_section(self.keeps_recent),
             rows.concat()
         )
     }
@@ -856,10 +871,23 @@ mod tests {
         assert!(!Settings::default().opens_last_tabs);
         let whole = completed("- [x] Auto\r\n- [ ] Light\r\n- [ ] Dark\r\nmy note\r\n");
         assert!(
-            whole.contains("- [ ] Reopen last tabs\r\n\r\nmy note"),
+            whole.contains("- [ ] Reopen last tabs\r\n\r\n## On quit\r\n")
+                && whole.contains("- [ ] Remember recent files\r\n\r\nmy note"),
             "{whole:?}"
         );
         assert_eq!(whole.matches('\n').count(), whole.matches("\r\n").count());
+        assert_eq!(completed(&whole), whole);
+    }
+
+    #[test]
+    fn forgets_recent_files_unless_asked() {
+        assert!(!Settings::default().keeps_recent);
+        let only = Settings::parse("* [X] **Remember recent files**\n");
+        assert!(only.is_recognized && only.keeps_recent && !only.opens_last_tabs);
+        assert!(Settings::parse(&only.to_text()).keeps_recent);
+        let old = "- [x] Dark\n\n## On launch\n\n- [x] Reopen last tabs\n\n## Shortcuts\n";
+        let whole = completed(old);
+        assert!(whole.contains("- [x] Reopen last tabs\n\n## On quit\n\n- [ ] Remember recent files\n"));
         assert_eq!(completed(&whole), whole);
     }
 
