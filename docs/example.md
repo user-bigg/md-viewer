@@ -80,7 +80,7 @@ Other markers:
 
 + A plus
 
-1) A bracket
+1) A parenthesis
 
 Numbers with two digits:
 

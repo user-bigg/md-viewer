@@ -8,7 +8,7 @@ The app is named "MD Viewer", the package `md-viewer`, the command `mdv`.
 ```sh
 cargo run -- docs/example.md
 cargo test --workspace
-cargo test --test editor -- ruler     # one scenario; also for files, browser
+cargo test --test editor -- ruler     # one scenario; also for files, browser, panels
 bundle/build.sh                       # target/MD Viewer.app
 cargo clippy --workspace --all-targets -- -D warnings
 git config core.hooksPath .githooks   # once per clone
@@ -43,7 +43,7 @@ Read the relevant file before changing its topic:
 
 `docs/example.md` shows every supported element. Tests read it; extend it when adding an element.
 
-Docs hold only what the code cannot tell: intent, constraints and reasons.
+Docs hold only what the code cannot tell you: intent, constraints and reasons.
 
 - One topic per file, about 100 lines at most.
 - State the reason next to the rule. No decision logs, plans, task lists, reports or module descriptions.
