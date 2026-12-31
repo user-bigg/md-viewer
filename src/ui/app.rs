@@ -22,6 +22,7 @@ use objc2_foundation::{
 };
 
 use super::{
+    about,
     alerts::Alerts,
     browser::Browser,
     desk::Desk,
@@ -302,6 +303,11 @@ define_class!(
             if self.files().save() {
                 self.preferences().reload();
             }
+        }
+
+        #[unsafe(method(showAbout:))]
+        fn show_about(&self, _sender: Option<&AnyObject>) {
+            about::show(self.mtm());
         }
 
         #[unsafe(method(toggleSettings:))]

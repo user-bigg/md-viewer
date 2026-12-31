@@ -133,6 +133,7 @@ pub const RULER_EDGE: f64 = 20.0;
 pub const RULER_AIR: f64 = 4.0;
 pub const RULER_DOT: f64 = 3.0;
 pub const RULER_FADE: f64 = 180.0;
+pub const ABOUT_FONT: f64 = 11.0;
 pub const RULER_FONT: f64 = 11.0;
 pub const RULER_MAGNET: f64 = 10.0;
 pub const RULER_DELAY: f64 = 0.15;

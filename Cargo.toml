@@ -12,6 +12,8 @@ missing_safety_doc = "allow"
 [package]
 name = "md-viewer"
 description = "Fast, minimal Markdown viewer and editor for macOS"
+repository = "https://github.com/user-bigg/md-viewer"
+license = "MIT"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

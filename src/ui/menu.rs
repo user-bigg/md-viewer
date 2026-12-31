@@ -21,6 +21,7 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
         (
             "MD Viewer",
             vec![
+                ("About MD Viewer", sel!(showAbout:), Fixed("")),
                 ("Settings…", sel!(toggleSettings:), Chosen(Action::Settings)),
                 ("Quit MD Viewer", sel!(terminate:), Fixed("⌘Q")),
             ],

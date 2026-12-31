@@ -136,6 +136,10 @@ Keep this list short. A new shortcut needs a strong reason. These are the defaul
 
 `⌘B` belongs to the sidebar, so there is no shortcut for bold. Other standard keys, such as `⌘Z`, `⌘W` for a tab, `⇧⌘W` for the window and `⌘1` to `⌘9` for tabs, work as they do everywhere and are not listed.
 
+## About
+
+The About window is the standard one, with a link to the repository. The app never goes online, so it cannot tell that there is a new version; a year later the reader should still find where it came from.
+
 ## Questions
 
 - A question looks like the palette and appears in the same place, so the eye knows where to look. `←`, `→` and `Tab` move between answers, `Enter` confirms, and `Esc` picks the answer that changes nothing.
