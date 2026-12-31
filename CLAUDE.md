@@ -8,7 +8,7 @@ The app is named "MD Viewer", the package `md-viewer`, the command `mdv`.
 ```sh
 cargo run -- docs/example.md
 cargo test --workspace
-cargo test --test editor -- ruler       # one scenario; also for files, browser
+cargo test --test editor -- ruler     # one scenario; also for files, browser
 bundle/build.sh                       # target/MD Viewer.app
 cargo clippy --workspace --all-targets -- -D warnings
 git config core.hooksPath .githooks   # once per clone
