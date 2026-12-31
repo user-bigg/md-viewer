@@ -4,6 +4,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     ptr::NonNull,
+    rc::Rc,
 };
 
 use objc2::{
@@ -20,7 +21,7 @@ use objc2_app_kit::{
     NSTextLayoutManagerDelegate, NSTextLocation, NSTextParagraph, NSTextStorage, NSTextStorageDelegate,
     NSTextStorageEditActions, NSTextStorageObserving, NSTextView, NSTextViewDelegate,
     NSTextViewportLayoutController, NSToolTipTag, NSView, NSWindowDidBecomeKeyNotification,
-    NSWindowDidResignKeyNotification, NSWorkspace,
+    NSWindowDidChangeOcclusionStateNotification, NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSCopying, NSInteger, NSNotFound, NSNotification, NSNotificationCenter,
@@ -31,8 +32,10 @@ use objc2_foundation::{
 use super::{
     content::Content,
     drops,
+    film::Film,
     finder::Finder,
     fragment::{self, Fragment},
+    images::Picture,
     layout::Layout,
     scroll::Scroll,
     styler::Styler,
@@ -52,6 +55,7 @@ use crate::core::{
 
 mod caret;
 mod edits;
+mod films;
 mod form;
 mod gauge;
 mod grid;
@@ -104,6 +108,8 @@ pub struct Ivars {
     finder: OnceCell<Retained<Finder>>,
     content: OnceCell<Retained<Content>>,
     gauge: RefCell<Option<((u64, f64), Gauge)>>,
+    films: RefCell<Vec<(Rc<Picture>, Film)>>,
+    is_seeking_films: Cell<bool>,
     hints: RefCell<Vec<NSToolTipTag>>,
     hinted: RefCell<Vec<(NSRect, String)>>,
     selects_drawn: Cell<bool>,
@@ -221,6 +227,30 @@ define_class!(
         #[unsafe(method(refresh))]
         fn refresh(&self) {
             self.restyle_changes();
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn moved_to_window(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
+            self.ivars().films.take();
+            if self.window().is_some() {
+                self.prepare_hints_later();
+            }
+        }
+
+        #[unsafe(method(visibilityChanged:))]
+        fn visibility_changed(&self, _notification: &NSNotification) {
+            if self.window().is_some() {
+                self.prepare_hints_later();
+            }
+        }
+
+        #[unsafe(method(runFilms))]
+        fn run_films_now(&self) {
+            self.ivars().is_seeking_films.set(false);
+            if !self.ivars().stale.get() {
+                self.run_films();
+            }
         }
 
         #[unsafe(method(prepareHints))]
@@ -747,6 +777,14 @@ impl Editor {
             unsafe {
                 center.addObserver_selector_name_object(&editor, sel!(activityChanged:), Some(name), None);
             }
+        }
+        unsafe {
+            center.addObserver_selector_name_object(
+                &editor,
+                sel!(visibilityChanged:),
+                Some(NSWindowDidChangeOcclusionStateNotification),
+                None,
+            );
         }
         editor
     }

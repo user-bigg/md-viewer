@@ -56,6 +56,7 @@ impl Editor {
         if self.ivars().stale.get() {
             return;
         }
+        self.run_films();
         let badges = self.shown_hints();
         if *self.ivars().hinted.borrow() == badges {
             return;
@@ -72,7 +73,7 @@ impl Editor {
     }
 
     fn image_hint(&self, line: &Fragment, start: usize) -> Option<(NSRect, String)> {
-        let bounds = line.image_bounds()?;
+        let bounds = self.image_area(line)?;
         let source = self.with_block(start, |block, local| {
             let line = block.lines.iter().find(|line| line.range.contains(&local))?;
             let mut spans = block.spans.iter();
@@ -84,43 +85,56 @@ impl Editor {
             ))
         })?;
         let text = markdown::plain_description(&self.text(source));
+        (!text.trim().is_empty()).then_some((bounds, text))
+    }
+
+    pub(super) fn image_area(&self, line: &Fragment) -> Option<NSRect> {
+        let bounds = line.image_bounds()?;
         let decoration = line.decoration()?;
         let origin = self.textContainerOrigin();
         let x = origin.x + theme::GUTTER + theme::indent(&decoration.details().look.nesting);
         let y = origin.y + line.layoutFragmentFrame().origin.y + bounds.origin.y;
-        let bounds = NSRect::new(NSPoint::new(x, y), bounds.size);
-        (!text.trim().is_empty()).then_some((bounds, text))
+        Some(NSRect::new(NSPoint::new(x, y), bounds.size))
     }
 
     fn shown_hints(&self) -> Vec<(NSRect, String)> {
-        let badges = RefCell::new(Vec::new());
+        let mut badges = Vec::new();
+        self.for_each_shown(0.0, |line, start| {
+            let marks = self.badges_in(line).into_iter();
+            badges.extend(marks.map(|bounds| (bounds, BADGE_HINT.to_owned())));
+            badges.extend(self.image_hint(line, start));
+            let usual = self.usual_shortcut(start);
+            let area = usual.and_then(|usual| Some((self.restore_area(line)?, usual.1)));
+            badges.extend(area.map(|(bounds, usual)| (bounds, format!("Restore {usual}"))));
+        });
+        let visible = self.visibleRect();
+        badges.retain(|(bounds, _)| meets(*bounds, visible));
+        badges
+    }
+
+    pub(super) fn for_each_shown(&self, margin: f64, call: impl FnMut(&Fragment, usize)) {
         let Some(manager) = self.textLayoutManager() else {
-            return Vec::new();
+            return;
         };
         let Some(shown) = manager.textViewportLayoutController().viewportRange() else {
-            return Vec::new();
+            return;
         };
         let bottom = {
             let visible = self.visibleRect();
-            visible.origin.y + visible.size.height - self.textContainerOrigin().y
+            visible.origin.y + visible.size.height + margin - self.textContainerOrigin().y
         };
-        let collect = RcBlock::new(|fragment: NonNull<NSTextLayoutFragment>| {
+        let call = RefCell::new(call);
+        let visit = RcBlock::new(|fragment: NonNull<NSTextLayoutFragment>| {
             let fragment = unsafe { fragment.as_ref() };
             if fragment.layoutFragmentFrame().origin.y > bottom {
                 return Bool::NO;
             }
             if let Some(line) = fragment.downcast_ref::<Fragment>() {
-                let marks = self.badges_in(line).into_iter();
-                let mut badges = badges.borrow_mut();
-                badges.extend(marks.map(|bounds| (bounds, BADGE_HINT.to_owned())));
                 let start = manager.offsetFromLocation_toLocation(
                     &manager.documentRange().location(),
                     &line.rangeInElement().location(),
                 );
-                badges.extend(self.image_hint(line, start as usize));
-                let usual = self.usual_shortcut(start as usize);
-                let area = usual.and_then(|usual| Some((self.restore_area(line)?, usual.1)));
-                badges.extend(area.map(|(bounds, usual)| (bounds, format!("Restore {usual}"))));
+                (*call.borrow_mut())(line, start as usize);
             }
             Bool::YES
         });
@@ -128,13 +142,8 @@ impl Editor {
         manager.enumerateTextLayoutFragmentsFromLocation_options_usingBlock(
             Some(&shown.location()),
             options,
-            &collect,
+            &visit,
         );
-        drop(collect);
-        let visible = self.visibleRect();
-        let mut badges = badges.into_inner();
-        badges.retain(|(bounds, _)| meets(*bounds, visible));
-        badges
     }
 
     fn badges_in(&self, line: &Fragment) -> Vec<NSRect> {

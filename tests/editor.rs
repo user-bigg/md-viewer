@@ -40,6 +40,7 @@ fn main() {
     cases.run("first_steps", || check_first_steps(&window, &editor));
     cases.run("caret_height", || check_caret_height(&editor));
     cases.run("first_letter", || check_first_letter(&window, &editor));
+    cases.run("films", || check_films(&window, &editor));
     cases.run("image_clicks", || check_image_clicks(&window, &editor));
     cases.run("keys", || check_keys(&window, &editor));
     cases.run("page_stays_still", || check_page_stays_still(&window, &editor));
@@ -2599,6 +2600,37 @@ fn check_page_stays_still(window: &NSWindow, editor: &Editor) {
     assert!(visible(editor).contains("**"), "the click shows markers");
     let moved = clip.bounds().origin.y - top;
     assert_eq!(moved, 0.0, "a click leaves the page in place under a cut line");
+}
+
+fn blinking_gif() -> Vec<u8> {
+    let mut bytes = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+    bytes.extend(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\0\0\0");
+    for pixel in [0x44, 0x4c] {
+        bytes.extend(b"\x21\xf9\x04\0\x05\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02");
+        bytes.extend([pixel, 1, 0]);
+    }
+    bytes.push(0x3b);
+    bytes
+}
+
+fn check_films(window: &NSWindow, editor: &Editor) {
+    let path = std::env::temp_dir().join(format!("mdv-film-{}.gif", std::process::id()));
+    std::fs::write(&path, blinking_gif()).unwrap();
+    let film = format!("![]({})\n", path.display());
+    edit(window, editor, &format!("{film}\n![](assets/earthrise.jpg)\n"));
+    wait("the second frame", || editor.film_frames() == [1]);
+    wait("the first frame again", || editor.film_frames() == [0]);
+
+    edit(window, editor, &format!("{film}\n{}", "line\n\n".repeat(200)));
+    wait("the film at the top", || editor.film_frames().len() == 1);
+    editor.scrollRangeToVisible(NSRange::new(editor.string().length(), 0));
+    wait("a film out of sight to stop", || editor.film_frames().is_empty());
+    editor.scrollRangeToVisible(NSRange::new(0, 0));
+    wait("the film to go on", || editor.film_frames().len() == 1);
+
+    edit(window, editor, "![](assets/earthrise.jpg)\n");
+    wait("a removed film to stop", || editor.film_frames().is_empty());
+    std::fs::remove_file(path).unwrap();
 }
 
 fn check_image_clicks(window: &NSWindow, editor: &Editor) {

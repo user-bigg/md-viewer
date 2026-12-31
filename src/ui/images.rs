@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
@@ -17,13 +17,18 @@ use objc2_image_io::{
     kCGImageSourceShouldCache, kCGImageSourceShouldCacheImmediately, kCGImageSourceThumbnailMaxPixelSize,
 };
 
-use super::theme;
-use crate::core::{svg, volumes};
+use super::{
+    film::{Film, Reel},
+    theme,
+};
+use crate::core::{film, svg, volumes};
 
 const CACHE_BYTES: usize = 64 << 20;
 const VECTOR_FILE_BYTES: u64 = 5 << 20;
 const VECTOR_PAGE_BYTES: u64 = 100 << 20;
 const MOST_PIXELS: f64 = 268_435_456.0;
+const MOST_REELS: usize = 4;
+const MOST_FILM_PIXELS: f64 = 16_777_216.0;
 const PIXEL_BYTES: usize = 8;
 const RETINA_SCALE: f64 = 2.0;
 const PIXEL_STEP: f64 = 512.0;
@@ -39,12 +44,15 @@ pub struct Picture {
     path: PathBuf,
     size: NSSize,
     is_vector: bool,
+    is_film: Cell<Option<bool>>,
+    frame: Rc<Cell<usize>>,
     cache: Rc<Cache>,
 }
 
 #[derive(Default)]
 struct Cache {
     images: RefCell<VecDeque<Cached>>,
+    reels: RefCell<VecDeque<(PathBuf, Rc<Reel>)>>,
 }
 
 struct Cached {
@@ -94,6 +102,8 @@ impl Images {
             path,
             size,
             is_vector: raster.is_none(),
+            is_film: Cell::new(None),
+            frame: Rc::default(),
             cache: self.cache.clone(),
         })
     }
@@ -101,13 +111,75 @@ impl Images {
 
 impl Drop for Images {
     fn drop(&mut self) {
-        self.cache.images.borrow_mut().clear();
+        self.cache.clear();
+    }
+}
+
+impl Cache {
+    fn clear(&self) {
+        self.images.borrow_mut().clear();
+        self.reels.borrow_mut().clear();
+    }
+
+    fn reel(&self, path: &Path) -> Rc<Reel> {
+        let mut reels = self.reels.borrow_mut();
+        let known = reels.iter().position(|(known, _)| known == path);
+        let known = known.and_then(|index| reels.remove(index));
+        let reel = known.map_or_else(
+            || Rc::new(Reel::new(path, MOST_FILM_PIXELS as usize)),
+            |(_, reel)| reel,
+        );
+        reels.push_back((path.to_owned(), reel.clone()));
+        if reels.len() > MOST_REELS {
+            reels.pop_front();
+        }
+        reel
+    }
+
+    fn keep(&self, added: Cached) {
+        let mut images = self.images.borrow_mut();
+        images.retain(|cached| cached.path != added.path);
+        images.push_back(added);
+        while images.len() > 1 && images.iter().map(|cached| cached.bytes).sum::<usize>() > CACHE_BYTES {
+            images.pop_front();
+        }
     }
 }
 
 impl Picture {
+    pub fn is_film(&self) -> bool {
+        if let Some(is_film) = self.is_film.get() {
+            return is_film;
+        }
+        let is_film = !self.is_vector
+            && self.size.width * self.size.height <= MOST_FILM_PIXELS
+            && film::is_film(&self.path);
+        self.is_film.set(Some(is_film));
+        is_film
+    }
+
+    pub fn play(&self, redraw: impl Fn() + 'static) -> Film {
+        let (path, size) = (self.path.clone(), self.size);
+        let (frame, cache) = (self.frame.clone(), self.cache.clone());
+        let reel = self.cache.reel(&self.path);
+        Film::play(&reel, move |index, image| {
+            frame.set(index);
+            cache.keep(Cached {
+                path: path.clone(),
+                image: NSImage::initWithCGImage_size(NSImage::alloc(), image, size),
+                pixels: f64::INFINITY,
+                bytes: CGImage::bytes_per_row(Some(image)) * CGImage::height(Some(image)),
+            });
+            redraw();
+        })
+    }
+
+    pub fn frame(&self) -> usize {
+        self.frame.get()
+    }
+
     pub fn forget(&self) {
-        self.cache.images.borrow_mut().clear();
+        self.cache.clear();
     }
 
     pub fn size(&self) -> NSSize {
@@ -160,15 +232,13 @@ impl Picture {
         } else {
             self.thumbnail(pixels)?
         };
-        images.push_back(Cached {
+        drop(images);
+        self.cache.keep(Cached {
             path: self.path.clone(),
             image: image.clone(),
             pixels,
             bytes,
         });
-        while images.len() > 1 && images.iter().map(|cached| cached.bytes).sum::<usize>() > CACHE_BYTES {
-            images.pop_front();
-        }
         Some(image)
     }
 

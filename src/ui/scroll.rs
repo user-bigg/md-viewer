@@ -49,6 +49,7 @@ define_class!(
             if let Some(editor) = self.editor() {
                 editor.show_share();
                 editor.prepare_hints_later();
+                editor.run_films_soon();
             }
             if let Some(ruler) = self.ruler() {
                 ruler.follow_scroll(self.contentView().bounds().origin.y);

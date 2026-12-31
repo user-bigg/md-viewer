@@ -1,16 +1,27 @@
-use std::{cell::OnceCell, fs, path::Path, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    fs,
+    path::Path,
+    rc::Rc,
+};
 
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::{Retained, Weak},
+    sel,
+};
 use objc2_app_kit::{
     NSColor, NSCursor, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSRectFill,
-    NSStringDrawing, NSView,
+    NSStringDrawing, NSView, NSWindowDidChangeOcclusionStateNotification,
 };
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{
-    NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLLocalizedTypeDescriptionKey,
+    NSDictionary, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString, NSURL,
+    NSURLLocalizedTypeDescriptionKey,
 };
 
 use super::{
+    film::{self, Film},
     fragment,
     images::{Images, Picture},
     theme,
@@ -66,6 +77,7 @@ type PressHandler = Box<dyn Fn()>;
 pub struct Ivars {
     exhibit: Exhibit,
     on_press: OnceCell<PressHandler>,
+    film: RefCell<Option<Film>>,
 }
 
 define_class!(
@@ -90,11 +102,17 @@ define_class!(
 
         #[unsafe(method(viewDidMoveToWindow))]
         fn moved_to_window(&self) {
+            self.run_film();
             if self.window().is_none()
                 && let Some(picture) = &self.ivars().exhibit.picture
             {
                 picture.forget();
             }
+        }
+
+        #[unsafe(method(visibilityChanged:))]
+        fn visibility_changed(&self, _notification: &NSNotification) {
+            self.run_film();
         }
 
         #[unsafe(method(resetCursorRects))]
@@ -124,14 +142,41 @@ impl ExhibitView {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             exhibit,
             on_press: press,
+            film: RefCell::default(),
         });
         let view: Retained<Self> = unsafe { msg_send![super(this), init] };
         view.setClipsToBounds(true);
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &view,
+                sel!(visibilityChanged:),
+                Some(NSWindowDidChangeOcclusionStateNotification),
+                None,
+            );
+        }
         view
     }
 
     pub fn text(&self) -> String {
         self.ivars().exhibit.text()
+    }
+
+    fn run_film(&self) {
+        let picture = self.ivars().exhibit.picture.as_ref();
+        let Some(picture) = picture.filter(|picture| film::is_watched(self) && picture.is_film()) else {
+            self.ivars().film.take();
+            return;
+        };
+        if self.ivars().film.borrow().is_some() {
+            return;
+        }
+        let view = Weak::from(self);
+        let film = picture.play(move || {
+            if let Some(view) = view.load() {
+                view.setNeedsDisplay(true);
+            }
+        });
+        self.ivars().film.replace(Some(film));
     }
 
     fn draw_exhibit(&self, exhibit: &Exhibit) {

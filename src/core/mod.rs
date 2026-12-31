@@ -1,6 +1,7 @@
 pub mod cells;
 pub mod changes;
 pub mod files;
+pub mod film;
 pub mod formats;
 pub mod gauge;
 pub mod git;

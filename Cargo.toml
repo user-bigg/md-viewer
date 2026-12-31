@@ -23,6 +23,12 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[profile.dev]
+opt-level = 1
+
+[profile.test]
+opt-level = 0
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
@@ -32,12 +38,13 @@ strip = true
 [dependencies]
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 libc = "0.2.192"
 nucleo-matcher = "0.3.1"
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
 objc2-core-foundation = "0.3.2"
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGContext"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 objc2-foundation = "0.3.2"
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["CGImageSource", "CGImageProperties", "objc2-core-graphics"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }

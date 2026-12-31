@@ -10,6 +10,7 @@ mod drops;
 pub mod editor;
 mod exhibit;
 pub mod files;
+pub mod film;
 mod finder;
 mod fragment;
 mod glimpse;

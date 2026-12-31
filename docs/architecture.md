@@ -68,4 +68,4 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 | App size | 5 MB |
 | Palette response with 10,000 files | 16 ms |
 
-These are limits to measure against in release builds, not measured results. `cargo run --release --example bench` measures typing and opening. The tests have no time limits, because a busy computer would fail them; they check that four times the text does not take ten times as long, which catches work that grows as the square.
+These are limits to measure against in release builds, not measured results. A development build is slightly optimized, because without that scrolling drops frames and looks like a bug. Tests are not, because the ratio they check was chosen for plain builds. `cargo run --release --example bench` measures typing and opening. The tests have no time limits, because a busy computer would fail them; they check that four times the text does not take ten times as long, which catches work that grows as the square.
