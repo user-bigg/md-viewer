@@ -21,7 +21,7 @@ git config core.hooksPath .githooks   # once per clone
 - Standard Rust layout and naming. `cargo fmt` decides formatting.
 - `src/core` never imports AppKit or `src/ui`.
 - Low resource use is a feature. Justify every new dependency.
-- While working, run only the scenarios you touch; before a commit, everything. Never weaken or shorten a check to make tests faster.
+- During development, just run the scenarios you're working on. Pre-commit already covers the full suite, so no need to run everything manually before committing.
 
 ## Commits and pull requests
 
