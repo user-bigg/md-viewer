@@ -130,6 +130,7 @@ define_class!(
                 self.draw_restore(point);
                 self.draw_marks(decoration.details(), point);
                 self.draw_waiting(point);
+                self.draw_differences(point);
                 self.draw_matches(point);
                 NSGraphicsContext::restoreGraphicsState_class();
             }
@@ -199,7 +200,10 @@ impl Fragment {
         let top = point.y + first.typographicBounds().origin.y;
         let last = last.typographicBounds();
         let bottom = point.y + last.origin.y + last.size.height;
-        colors::changed().setFill();
+        match editor.is_past_side() {
+            true => colors::lost().setFill(),
+            false => colors::changed().setFill(),
+        }
         for mark in marks {
             let place = match mark.is_gone {
                 true if mark.range.start == start => rect(
@@ -289,6 +293,11 @@ impl Fragment {
             .as_ref()
             .and_then(|_| self.matches())
             .unwrap_or_default();
+        let (different, is_past) = details
+            .row
+            .as_ref()
+            .and_then(|_| self.differences())
+            .unwrap_or_default();
         let cells = details.row.iter().flat_map(|row| row.cells.iter().enumerate());
         let selected = details.row.as_ref().and_then(|_| self.selection());
         for (_, cell) in cells.filter(|(column, _)| live.is_none_or(|live| live.column != *column)) {
@@ -303,6 +312,8 @@ impl Fragment {
                     NSBezierPath::fillRect(part.frame);
                 }
             }
+            let other = different.iter().filter_map(|range| cell.drawn_range(range));
+            draw_differences_in_cell(&cell.text, bounds, other, is_past);
             let drawn = found
                 .iter()
                 .filter_map(|(range, is_current)| Some((cell.drawn_range(range)?, *is_current)));
@@ -589,6 +600,19 @@ impl Fragment {
         })
     }
 
+    fn differences(&self) -> Option<(Vec<Range<usize>>, bool)> {
+        let (editor, start) = self.editor_and_start()?;
+        let ranges = editor.differences_in(start, self.text()?.length());
+        Some((ranges, editor.is_past_side()))
+    }
+
+    fn draw_differences(&self, point: CGPoint) {
+        if let Some((ranges, is_past)) = self.differences() {
+            let ranges = ranges.into_iter().map(|range| (range, is_past)).collect();
+            self.for_each_part(point, ranges, draw_difference);
+        }
+    }
+
     fn draw_matches(&self, point: CGPoint) {
         self.for_each_match(point, draw_match);
     }
@@ -596,14 +620,25 @@ impl Fragment {
     fn for_each_match(
         &self,
         point: CGPoint,
+        call: impl FnMut(&NSAttributedString, usize, f64, f64, f64, bool),
+    ) {
+        if let Some(matches) = self.matches() {
+            self.for_each_part(point, matches, call);
+        }
+    }
+
+    fn for_each_part(
+        &self,
+        point: CGPoint,
+        matches: Vec<(Range<usize>, bool)>,
         mut call: impl FnMut(&NSAttributedString, usize, f64, f64, f64, bool),
     ) {
-        let (Some(text), Some(lines), Some(matches)) = (self.text(), self.lines(), self.matches()) else {
-            return;
-        };
         if matches.is_empty() {
             return;
         }
+        let (Some(text), Some(lines)) = (self.text(), self.lines()) else {
+            return;
+        };
         let has_right_to_left = has_right_to_left(&text.string());
         for (range, is_current) in matches {
             for line in &lines {
@@ -814,6 +849,51 @@ fn draw_match(text: &NSAttributedString, index: usize, x: f64, width: f64, basel
     if let Some(bounds) = match_frame(text, index, x, width, baseline) {
         colors::found(is_current).setFill();
         rounded(bounds, theme::MATCH_RADIUS).fill();
+    }
+}
+
+fn draw_difference(
+    text: &NSAttributedString,
+    index: usize,
+    x: f64,
+    width: f64,
+    baseline: f64,
+    is_past: bool,
+) {
+    let index = first_visible(text, index).unwrap_or(index);
+    if let Some(bounds) = match_frame(text, index, x, width, baseline) {
+        colors::difference(is_past).setFill();
+        rounded(bounds, theme::MATCH_RADIUS).fill();
+    }
+}
+
+fn first_visible(text: &NSAttributedString, index: usize) -> Option<usize> {
+    let mut place = index;
+    while place < text.length() {
+        let mut run = NSRange::new(place, 0);
+        let font = unsafe { text.attribute_atIndex_effectiveRange(NSFontAttributeName, place, &raw mut run) };
+        let font = font.and_then(|font| font.downcast::<NSFont>().ok());
+        if font.is_some_and(|font| font.pointSize() >= 1.0) {
+            return Some(place);
+        }
+        place = run.end().max(place + 1);
+    }
+    None
+}
+
+fn draw_differences_in_cell(
+    text: &NSAttributedString,
+    bounds: CGRect,
+    ranges: impl Iterator<Item = Range<usize>>,
+    is_past: bool,
+) {
+    for range in ranges {
+        for part in parts_in_cell(text, bounds, slice::from_ref(&range)) {
+            if part.frame.size.width >= 1.0 {
+                let (x, width) = (part.frame.origin.x, part.frame.size.width);
+                draw_difference(text, range.start, x, width, part.baseline, is_past);
+            }
+        }
     }
 }
 

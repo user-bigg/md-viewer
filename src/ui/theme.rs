@@ -164,6 +164,7 @@ pub const STRIP_SHORT: f64 = 9.0;
 pub const STRIP_GAP: f64 = 10.0;
 pub const STRIP_LINE: f64 = 18.0;
 pub const STRIP_DATE: f64 = 150.0;
+pub const STRIP_ASIDE: f64 = 16.0;
 pub const STRIP_FONT: f64 = 13.0;
 pub const STRIP_HEIGHT: f64 = 104.0;
 pub const PAST_PLACE: f64 = 180.0;

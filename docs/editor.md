@@ -109,6 +109,10 @@ Some of them, such as U+200D, form one character with the letter before them, an
 
 Hints for badges and images are system tooltips. Their areas must exist before the pointer arrives: the system does not notice a pointer that is already inside a new area. So everything on screen that has a hint gets its area shortly after every restyle, scroll and resize.
 
+## Comparison
+
+Words are compared only inside the lines that differ, and the result is computed again in the background after an edit. A page tells the other one about its scrolling from `reflectScrolledClipView:`, and the page that follows must not answer. It does not follow while the window is being resized, when laying out text is not safe.
+
 ## Images
 
 Read the size from the file header and decode a thumbnail when the image is drawn: large enough for the widest column on a Retina screen, so resizing does not decode it again. When the page is zoomed in, the image is decoded again with as many pixels as the zoom needs, but never more than the file has. Do not use `NSImage` for this, because it decodes the full picture: a 1 MB file can take 1 GB of memory. Decoded images share a 64 MB cache. SVG and PDF files have no such header, so they do go through `NSImage`, up to 5 MB. They are kept as the pixels they take up on screen, 8 bytes each. A closed page empties its cache itself, because AppKit may hold its text attributes, and with them the pictures, for much longer.

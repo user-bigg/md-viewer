@@ -4,7 +4,7 @@ use objc2::{AnyThread, DefinedClass, rc::Retained};
 use objc2_app_kit::{NSTextInputClient, NSTextRange, NSTextSelectionDataSource};
 use objc2_foundation::{NSEdgeInsets, NSInteger, NSPoint, NSRange, NSRect};
 
-use super::{Anchor, Editor, Mark, Place};
+use super::{Anchor, Editor, Mark, Place, ScrollHandler};
 use crate::core::markdown;
 use crate::ui::{fragment::Fragment, theme};
 
@@ -160,6 +160,52 @@ impl Editor {
         marks.iter().filter(is_here).cloned().collect()
     }
 
+    pub fn set_differences(&self, ranges: Vec<Range<usize>>, is_past_side: bool) {
+        let was_past_side = self.ivars().is_past_side.replace(is_past_side);
+        let before = self.ivars().differences.replace(ranges);
+        if before != *self.ivars().differences.borrow() || was_past_side != is_past_side {
+            self.redraw();
+        }
+    }
+
+    pub fn is_past_side(&self) -> bool {
+        self.ivars().is_past_side.get()
+    }
+
+    pub fn differences_in(&self, start: usize, length: usize) -> Vec<Range<usize>> {
+        let ranges = self.ivars().differences.borrow();
+        let first = ranges.partition_point(|range| range.end <= start);
+        ranges[first..]
+            .iter()
+            .take_while(|range| range.start < start + length)
+            .map(|range| range.start.saturating_sub(start)..(range.end - start).min(length))
+            .collect()
+    }
+
+    pub fn on_scroll(&self, call: Option<ScrollHandler>) {
+        self.ivars().on_scroll.replace(call);
+    }
+
+    pub fn tell_scroll(&self) {
+        let call = self.ivars().on_scroll.borrow().clone();
+        if let Some(call) = call {
+            call();
+        }
+    }
+
+    pub fn top_line(&self) -> Option<(usize, f64)> {
+        let anchor = self.anchor()?;
+        Some((anchor.location.max(0) as usize, anchor.offset))
+    }
+
+    pub fn set_top_line(&self, place: usize, offset: f64) {
+        self.restore(&Anchor {
+            location: place.min(self.string().length()) as NSInteger,
+            offset,
+            image_height: None,
+        });
+    }
+
     pub fn first_shown(&self) -> usize {
         self.shown_range().map_or(0, |range| range.location)
     }
@@ -175,6 +221,20 @@ impl Editor {
             offset: self.textContainerOrigin().y - below / self.zoom(),
             image_height: None,
         });
+    }
+
+    pub fn bring_exactly(&self, place: usize, below: f64) {
+        self.set_top_line(place, self.textContainerOrigin().y - below / self.zoom());
+    }
+
+    pub fn distance_from_top(&self, place: usize) -> Option<f64> {
+        let line = Anchor {
+            location: place.min(self.string().length()) as NSInteger,
+            offset: self.textContainerOrigin().y,
+            image_height: None,
+        };
+        let top = self.enclosingScrollView()?.contentView().bounds().origin.y;
+        Some((self.line_top(&line)? - top) * self.zoom())
     }
 
     pub fn make_room_below(&self, room: f64) {

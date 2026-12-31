@@ -13,7 +13,7 @@ use objc2_app_kit::{
     NSEvent, NSEventMask, NSEventModifierFlags, NSScrollView, NSTextInputClient, NSTextView, NSView,
 };
 
-use super::{Files, Tab};
+use super::{Files, Tab, compare::Comparison};
 use crate::{
     core::{
         changes::{self, Change},
@@ -24,7 +24,7 @@ use crate::{
     ui::{
         background,
         editor::{Editor, Mark},
-        strip::{self, Caption, Strip},
+        strip::{self, Caption, Choice, Strip},
         theme,
     },
 };
@@ -33,6 +33,10 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const ESCAPE: u16 = 53;
 const LEFT: u16 = 123;
 const RIGHT: u16 = 124;
+const DOWN: u16 = 125;
+const UP: u16 = 126;
+const RETURN: u16 = 36;
+const ENTER: u16 = 76;
 
 pub(super) struct Request {
     path: PathBuf,
@@ -40,15 +44,19 @@ pub(super) struct Request {
 }
 
 pub(super) struct Past {
-    tab: Rc<Tab>,
+    pub(super) tab: Rc<Tab>,
     path: PathBuf,
     versions: Vec<Version>,
-    has_now: bool,
-    index: Cell<usize>,
+    has_now: Cell<bool>,
+    pub(super) index: Cell<usize>,
     shown: Cell<usize>,
     texts: RefCell<HashMap<usize, Option<Rc<str>>>>,
-    page: (Retained<Editor>, Retained<NSScrollView>),
-    strip: Retained<Strip>,
+    pub(super) page: (Retained<Editor>, Retained<NSScrollView>),
+    pub(super) strip: Retained<Strip>,
+    pub(super) comparison: RefCell<Option<Rc<Comparison>>>,
+    pub(super) chosen: Cell<Option<usize>>,
+    pub(super) is_following: Cell<bool>,
+    pub(super) is_reading: Cell<bool>,
     keys: OnceCell<Retained<AnyObject>>,
 }
 
@@ -62,19 +70,39 @@ impl Drop for Past {
 
 impl Past {
     fn count(&self) -> usize {
-        self.versions.len() + usize::from(self.has_now)
+        self.versions.len() + usize::from(self.has_now.get())
     }
 
     fn last(&self) -> usize {
         self.count() - 1
     }
 
-    fn is_now(&self) -> bool {
+    pub(super) fn is_shown(&self) -> bool {
+        !self.is_now() && self.shown.get() == self.index.get()
+    }
+
+    pub(super) fn is_lost(&self) -> bool {
+        matches!(self.texts.borrow().get(&self.index.get()), Some(None))
+    }
+
+    pub(super) fn notice_edits(&self, now: &str) {
+        let last = self
+            .texts
+            .borrow()
+            .get(&(self.versions.len() - 1))
+            .cloned()
+            .flatten();
+        if last.is_some_and(|last| !git::is_same_text(&last, now)) {
+            self.has_now.set(true);
+        }
+    }
+
+    pub(super) fn is_now(&self) -> bool {
         self.index.get() == self.last()
     }
 
     fn caption(&self) -> Caption {
-        let is_lost = matches!(self.texts.borrow().get(&self.index.get()), Some(None));
+        let is_lost = self.is_lost();
         match self.versions.get(self.index.get()) {
             Some(version) if is_lost => Caption {
                 date: strip::date(version.time, false),
@@ -107,8 +135,12 @@ fn plain(text: &str) -> Rc<str> {
 }
 
 impl Files {
-    fn past(&self) -> Option<Rc<Past>> {
+    pub(super) fn past(&self) -> Option<Rc<Past>> {
         self.past.borrow().clone()
+    }
+
+    pub(super) fn is_past(&self, past: &Rc<Past>) -> bool {
+        self.past().is_some_and(|now| Rc::ptr_eq(&now, past))
     }
 
     pub fn is_in_past(&self) -> bool {
@@ -117,6 +149,9 @@ impl Files {
 
     pub fn front_editor(&self) -> Option<Retained<Editor>> {
         match self.past() {
+            Some(past) if self.is_comparing() && self.is_focused(&past.tab.scroll) => {
+                Some(past.tab.editor.clone())
+            }
             Some(past) => Some(past.front().clone()),
             None => self.editor(),
         }
@@ -134,6 +169,11 @@ impl Files {
     }
 
     pub fn step_version(&self, is_older: bool) {
+        self.wants_pair.set(false);
+        self.walk(is_older);
+    }
+
+    pub(super) fn walk(&self, is_older: bool) {
         match self.past() {
             Some(past) => {
                 let index = past.index.get();
@@ -195,9 +235,13 @@ impl Files {
     fn open_past(&self, tab: Rc<Tab>, path: PathBuf, versions: Vec<Version>, last: &str) {
         self.end_preview(false);
         let this = self.this.clone();
-        let strip = Strip::new(self.mtm, move |index| {
-            if let Some(files) = this.upgrade() {
-                files.go_to_version(index);
+        let strip = Strip::new(self.mtm, move |choice| {
+            let Some(files) = this.upgrade() else {
+                return;
+            };
+            match choice {
+                Choice::Version(index) => files.go_to_version(index),
+                Choice::Aside => files.press_aside(),
             }
         });
         let has_now = !git::is_same_text(last, &tab.editor.source());
@@ -207,12 +251,16 @@ impl Files {
             tab,
             path,
             versions,
-            has_now,
+            has_now: Cell::new(has_now),
             index: Cell::new(count - 1),
             shown: Cell::new(count - 1),
             texts: RefCell::new(texts),
             page: self.new_page(),
             strip,
+            comparison: RefCell::default(),
+            chosen: Cell::new(None),
+            is_following: Cell::new(false),
+            is_reading: Cell::new(false),
             keys: OnceCell::new(),
         });
         *self.past.borrow_mut() = Some(past.clone());
@@ -265,8 +313,14 @@ impl Files {
         if is_in_field || is_composing || !is_on_page && event.keyCode() != ESCAPE {
             return false;
         }
+        let is_comparing = self.is_comparing();
+        if is_comparing && self.is_focused(&past.tab.scroll) && event.keyCode() != ESCAPE {
+            return false;
+        }
         match event.keyCode() {
             ESCAPE => self.end_past(),
+            RETURN | ENTER if !past.is_now() => self.toggle_comparison(),
+            UP | DOWN if is_comparing => self.step_change(event.keyCode() == UP),
             LEFT if !past.is_now() => self.step_version(true),
             RIGHT if !past.is_now() => self.step_version(false),
             _ => {
@@ -284,7 +338,7 @@ impl Files {
             return;
         };
         past.index.set(index);
-        past.strip.show(past.count(), index, past.caption(), past.front());
+        self.show_strip(&past);
         self.show_state();
         let wanted: Vec<usize> = (index.saturating_sub(1)..=index)
             .filter(|index| *index < past.versions.len() && !past.texts.borrow().contains_key(index))
@@ -307,21 +361,25 @@ impl Files {
             for (index, text) in wanted.into_iter().zip(texts) {
                 past.texts.borrow_mut().insert(index, text.as_deref().map(plain));
             }
-            let is_same = files.past().is_some_and(|now| Rc::ptr_eq(&now, &past));
-            if is_same && past.index.get() == index {
+            if files.is_past(&past) && past.index.get() == index {
                 files.show_version(&past);
             }
         });
     }
 
-    fn text_of(past: &Past, index: usize) -> Option<Rc<str>> {
+    pub(super) fn show_strip(&self, past: &Past) {
+        let look = (past.count(), past.index.get(), past.caption());
+        past.strip.show(look, self.aside(past), past.front());
+    }
+
+    pub(super) fn text_of(past: &Past, index: usize) -> Option<Rc<str>> {
         match past.texts.borrow().get(&index) {
             Some(text) if index != past.last() => text.clone(),
             _ => Some(plain(&past.tab.editor.source())),
         }
     }
 
-    fn show_version(&self, past: &Rc<Past>) {
+    pub(super) fn show_version(&self, past: &Rc<Past>) {
         let index = past.index.get();
         let known = Self::text_of(past, index);
         let is_known = known.is_some();
@@ -331,14 +389,15 @@ impl Files {
         let found = previous.map_or_else(Vec::new, |previous| changes::changes(&previous, &text));
         let marks = marks(&text, &found);
         if past.is_now() {
+            self.stop_comparing(past);
+            self.wants_pair.set(false);
             past.shown.set(index);
             past.page.0.set_marks(Vec::new());
             past.tab.editor.set_marks(marks);
             past.tab.editor.make_room_below(theme::STRIP_HEIGHT);
             self.stage.cover(None);
             self.focus_page();
-            past.strip
-                .show(past.count(), index, past.caption(), &past.tab.editor);
+            self.show_strip(past);
             return;
         }
         let before = past.front().clone();
@@ -346,16 +405,28 @@ impl Files {
         let top = line_at(&old, before.first_shown());
         let line = changes::moved(top, &changes::changes(&old, &text));
         let (editor, scroll) = &past.page;
-        past.tab.editor.finish_input();
-        self.stage.cover_current(scroll);
+        let is_comparing = self.is_comparing();
+        if !is_comparing {
+            past.tab.editor.finish_input();
+            self.stage.cover_current(scroll);
+        }
         self.fit_editor(editor);
+        let was_following = past.is_following.replace(true);
         editor.set_format(Format::of(&past.path));
         editor.load(&text, &super::folder_of(&past.path));
         editor.set_reading(true);
         editor.make_room_below(theme::STRIP_HEIGHT);
+        past.shown.set(index);
+        if is_comparing {
+            self.compare(past);
+            self.align(past, false);
+            past.is_following.set(was_following);
+            self.show_strip(past);
+            return;
+        }
+        past.is_following.set(was_following);
         editor.bring(start_of(&text, line), 0.0);
         editor.set_marks(marks.clone());
-        past.shown.set(index);
         let shown = editor.shown_range().unwrap_or_default();
         let is_shown = |mark: &Mark| mark.range.start < shown.end() && mark.range.end >= shown.location;
         if !marks.iter().any(is_shown) {
@@ -365,13 +436,17 @@ impl Files {
             }
         }
         self.window.makeFirstResponder(Some(scroll));
-        past.strip.show(past.count(), index, past.caption(), editor);
+        self.show_strip(past);
+        if self.wants_pair.take() {
+            self.toggle_comparison();
+        }
     }
 
     pub(super) fn fit_past(&self) {
         if let Some(past) = self.past().filter(|past| past.shown.get() != past.last()) {
             self.fit_editor(&past.page.0);
-            past.strip.setNeedsDisplay(true);
+            self.align(&past, true);
+            self.show_strip(&past);
         }
     }
 
@@ -385,6 +460,7 @@ impl Files {
         let Some(past) = self.past.take() else {
             return;
         };
+        self.stop_comparing(&past);
         past.tab.editor.set_marks(Vec::new());
         past.tab.editor.make_room_below(0.0);
         self.stage.set_strip(None);
@@ -408,29 +484,21 @@ impl Files {
     }
 }
 
-fn starts(text: &str) -> Vec<usize> {
-    let mut start = 0;
-    let mut starts = vec![0];
-    for line in text.split_inclusive('\n') {
-        start += line.encode_utf16().count();
-        starts.push(start);
-    }
-    starts
+pub(super) fn line_in(starts: &[usize], place: usize) -> usize {
+    starts.partition_point(|start| *start <= place).saturating_sub(1)
 }
 
 fn line_at(text: &str, place: usize) -> usize {
-    starts(text)
-        .partition_point(|start| *start <= place)
-        .saturating_sub(1)
+    line_in(&changes::starts(text), place)
 }
 
 fn start_of(text: &str, line: usize) -> usize {
-    let starts = starts(text);
+    let starts = changes::starts(text);
     starts.get(line).or(starts.last()).copied().unwrap_or(0)
 }
 
-fn marks(text: &str, changes: &[Change]) -> Vec<Mark> {
-    let starts = starts(text);
+pub(super) fn marks(text: &str, changes: &[Change]) -> Vec<Mark> {
+    let starts = changes::starts(text);
     let at = |line: usize| starts[line.min(starts.len() - 1)];
     changes
         .iter()

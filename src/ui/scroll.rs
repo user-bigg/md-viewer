@@ -50,6 +50,7 @@ define_class!(
                 editor.show_share();
                 editor.prepare_hints_later();
                 editor.run_films_soon();
+                editor.tell_scroll();
             }
             if let Some(ruler) = self.ruler() {
                 ruler.follow_scroll(self.contentView().bounds().origin.y);

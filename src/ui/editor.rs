@@ -70,6 +70,7 @@ use restyle::block_at;
 type FilesHandler = Box<dyn Fn(Vec<PathBuf>)>;
 type PressHandler = Box<dyn Fn(&Editor)>;
 type LinkHandler = Box<dyn Fn(&str)>;
+type ScrollHandler = Rc<dyn Fn()>;
 type FormHandler = Box<dyn Fn(FormEvent) -> Option<String>>;
 
 #[derive(Clone)]
@@ -119,6 +120,9 @@ pub struct Ivars {
     is_covered: Cell<bool>,
     format: Cell<Format>,
     marks: RefCell<Vec<Mark>>,
+    differences: RefCell<Vec<Range<usize>>>,
+    is_past_side: Cell<bool>,
+    on_scroll: RefCell<Option<ScrollHandler>>,
     on_files: OnceCell<FilesHandler>,
     shown_place: RefCell<Option<Range<usize>>>,
     was_editable: Cell<bool>,

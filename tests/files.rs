@@ -284,6 +284,7 @@ fn main() {
         marks_in_other_scripts(&Desk::new(mtm, "marks_in_other_scripts"))
     });
     cases.run("clicking_versions", || clicking_versions(mtm));
+    cases.run("comparing_versions", || comparing_versions(mtm));
     cases.run("many_tabs", || many_tabs(mtm));
     cases.run("palette_while_composing", || palette_while_composing(mtm));
     cases.finish("files");
@@ -1979,6 +1980,137 @@ fn clicking_versions(mtm: MainThreadMarker) {
     assert_eq!(title().as_deref(), Some("commit 3"));
     click(last + 8.0, strokes);
     assert_eq!(title().as_deref(), Some("commit 5"));
+}
+
+fn comparing_versions(mtm: MainThreadMarker) {
+    let desk = shown_desk(mtm, "compare");
+    git(&desk, &["init", "-q"]);
+    let body = "same\n\n".repeat(60);
+    let path = desk.file("a.md", &format!("first\n\n{body}"));
+    let commit = |text: &str, name: &str| {
+        fs::write(&path, text).unwrap();
+        git(&desk, &["add", "-A"]);
+        git(&desk, &["commit", "-q", "-m", name]);
+    };
+    commit(&format!("first\n\n{body}"), "one");
+    commit(&format!("green tea\n\n{body}gone\n\nlast\n"), "two");
+    fs::write(&path, format!("black tea\n\n{body}last\n\nmore\n")).unwrap();
+    desk.files.open(&path);
+
+    let files = &desk.files;
+    let key = |code: u16| {
+        let none = NSEventModifierFlags::empty();
+        let empty = NSString::new();
+        let event = {
+            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown, NSPoint::ZERO, none, 0.0, desk.window.windowNumber(), None, &empty, &empty, false, code,
+            )
+        };
+        files.take_past_key(&event.unwrap())
+    };
+    let (enter, escape, left, right, down, up) = (36, 53, 123, 124, 125, 126);
+    let title = || files.past_caption().map(|caption| caption.title);
+    let aside = || files.aside_text().unwrap_or_default();
+    let width = |editor: &Editor| editor.enclosingScrollView().unwrap().frame().size.width;
+
+    files.step_version(true);
+    wait("the last commit", || aside() == "Compare ↩");
+    let words = |editor: &Editor, start: usize, length: usize| -> Vec<String> {
+        let text = editor.source()[start..start + length].to_owned();
+        let ranges = editor.differences_in(start, length).into_iter();
+        ranges.map(|range| text[range].to_owned()).collect()
+    };
+    let whole = width(&files.past_editor().unwrap());
+    assert!(key(enter));
+    wait("both pages", || files.is_comparing());
+    let old = files.past_editor().unwrap();
+    assert!(old.source().starts_with("green tea"));
+    assert!(desk.editor().source().starts_with("black tea"));
+    assert!(
+        width(&old) < whole && width(&desk.editor()) < whole,
+        "both share the page"
+    );
+    assert_eq!(aside(), "3 changes ↑↓");
+    assert_eq!(words(&old, 0, 9), ["green"], "only the word that differs");
+    assert_eq!(words(&desk.editor(), 0, 9), ["black"]);
+    let gone = old.source().find("gone").unwrap();
+    assert_eq!(words(&old, gone, 4), ["gone"]);
+
+    let shows = |editor: &Editor, word: &str| {
+        let place = editor.source().find(word).unwrap();
+        let shown = editor.shown_range().unwrap();
+        (shown.location..shown.end()).contains(&place)
+    };
+    assert!(key(down));
+    assert_eq!(aside(), "1 of 3 ↑↓");
+    assert!(key(down));
+    assert_eq!(aside(), "2 of 3 ↑↓");
+    assert!(shows(&old, "gone") && shows(&desk.editor(), "last"));
+    let height = |editor: &Editor, word: &str| {
+        let place = editor.source().find(word).unwrap();
+        editor.distance_from_top(place).unwrap()
+    };
+    let (before, after) = (height(&old, "gone"), height(&desk.editor(), "last"));
+    assert!(
+        (before - after).abs() < 1.0,
+        "a change is level on both pages: {before}, {after}"
+    );
+    assert!(key(up) && key(up));
+    assert_eq!(aside(), "3 of 3 ↑↓", "the first change follows the last");
+    assert!(shows(&desk.editor(), "more"));
+
+    let top = |editor: &Editor| editor.shown_range().unwrap().location;
+    let middle = desk.editor().source().match_indices("same").nth(30).unwrap().0;
+    desk.editor().bring(middle, 0.0);
+    assert_eq!(aside(), "3 changes ↑↓", "scrolling by hand leaves the change");
+    assert_eq!(top(&old), top(&desk.editor()), "the old page follows");
+    let middle = old.source().match_indices("same").nth(10).unwrap().0;
+    old.bring(middle, 0.0);
+    assert_eq!(top(&desk.editor()), top(&old), "and the other way around");
+
+    desk.type_at(0, "very ");
+    wait("the edit to be compared", || {
+        words(&desk.editor(), 0, 14) == ["very black"]
+    });
+    assert!(files.is_comparing(), "the file stays editable");
+    assert!(!key(down) && !key(enter), "the keys belong to the edited page");
+    desk.window
+        .makeFirstResponder(Some(&old.enclosingScrollView().unwrap()));
+    assert!(key(left));
+    wait("the first version", || {
+        title().as_deref() == Some("one") && old.source().starts_with("first")
+    });
+    assert!(files.is_comparing(), "another version stays beside the file");
+    assert!(key(right));
+    wait("the second version", || old.source().starts_with("green"));
+
+    assert!(key(enter) && !files.is_comparing());
+    assert_eq!(width(&files.front_editor().unwrap()), whole);
+    assert!(desk.editor().differences_in(0, 14).is_empty());
+    assert!(key(enter) && files.is_comparing());
+    assert!(key(right));
+    assert!(!files.is_comparing(), "now has nothing to compare with");
+    assert_eq!(width(&desk.editor()), whole);
+    files.compare_versions();
+    assert!(files.is_comparing());
+    assert!(key(escape));
+    assert!(!files.is_comparing() && title().is_none());
+    assert_eq!(width(&desk.editor()), whole);
+    assert!(desk.editor().source().starts_with("very black tea"));
+
+    files.compare_versions();
+    wait("the comparison at once", || files.is_comparing());
+    desk.window.setContentSize(NSSize::new(500.0, 500.0));
+    assert!(old.source().starts_with("green"));
+    assert!(key(escape));
+    files.step_version(true);
+    wait("the last commit", || title().is_some());
+    assert_eq!(
+        files.aside_text(),
+        None,
+        "a narrow window has no room for two pages"
+    );
+    assert!(key(enter) && !files.is_comparing());
 }
 
 fn many_tabs(mtm: MainThreadMarker) {

@@ -35,6 +35,7 @@ struct Look {
     count: usize,
     current: usize,
     caption: Caption,
+    aside: Option<Aside>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,7 +46,19 @@ struct Motion {
     width: f64,
 }
 
-type ChoiceHandler = Box<dyn Fn(usize)>;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aside {
+    pub text: String,
+    pub is_active: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Version(usize),
+    Aside,
+}
+
+type ChoiceHandler = Box<dyn Fn(Choice)>;
 
 #[derive(Default)]
 pub struct Ivars {
@@ -96,6 +109,10 @@ define_class!(
                 let (_, width) = self.column();
                 self.ivars().held.set(Some(self.motion(width).offset));
                 self.choose(event);
+            } else if self.is_on_aside(event)
+                && let Some(call) = self.ivars().on_choice.get()
+            {
+                call(Choice::Aside);
             }
         }
 
@@ -149,7 +166,7 @@ pub fn date(time: i64, is_short: bool) -> String {
 }
 
 impl Strip {
-    pub fn new(mtm: MainThreadMarker, on_choice: impl Fn(usize) + 'static) -> Retained<Self> {
+    pub fn new(mtm: MainThreadMarker, on_choice: impl Fn(Choice) + 'static) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars::default());
         let strip: Retained<Self> = unsafe { msg_send![super(this), init] };
         strip.setClipsToBounds(true);
@@ -171,12 +188,18 @@ impl Strip {
         strip
     }
 
-    pub fn show(&self, count: usize, current: usize, caption: Caption, editor: &Editor) {
+    pub fn show(
+        &self,
+        (count, current, caption): (usize, usize, Caption),
+        aside: Option<Aside>,
+        editor: &Editor,
+    ) {
         self.setToolTip(Some(&NSString::from_str(&caption.message)));
         self.ivars().look.replace(Look {
             count,
             current,
             caption,
+            aside,
         });
         self.ivars().editor.replace(Some(Weak::from(editor)));
         self.setNeedsDisplay(true);
@@ -238,6 +261,36 @@ impl Strip {
         self.ivars().look.borrow().caption.clone()
     }
 
+    pub fn aside(&self) -> Option<Aside> {
+        self.ivars().look.borrow().aside.clone()
+    }
+
+    fn aside_frame(&self) -> Option<NSRect> {
+        let look = self.ivars().look.borrow();
+        let aside = look.aside.as_ref()?;
+        let text = NSString::from_str(&aside.text);
+        let color = NSColor::labelColor();
+        let size = unsafe { text.sizeWithAttributes(Some(&attributes(&color))) };
+        let (left, width) = self.column();
+        let top = theme::STRIP_FADE + theme::STRIP_TOP + theme::STRIP_LONG + theme::STRIP_GAP;
+        let wide = size.width.ceil();
+        Some(NSRect::new(
+            NSPoint::new(left + width - wide, top),
+            NSSize::new(wide + 1.0, theme::STRIP_LINE),
+        ))
+    }
+
+    fn is_on_aside(&self, event: &NSEvent) -> bool {
+        let place = self.convertPoint_fromView(event.locationInWindow(), None);
+        let is_active = self.aside().is_some_and(|aside| aside.is_active);
+        let reach = theme::STRIP_REACH;
+        self.aside_frame().filter(|_| is_active).is_some_and(|frame| {
+            let (x, y) = (place.x - frame.origin.x, place.y - frame.origin.y);
+            (-reach..frame.size.width + reach).contains(&x)
+                && (-reach..frame.size.height + reach).contains(&y)
+        })
+    }
+
     fn column(&self) -> (f64, f64) {
         let editor = self.ivars().editor.borrow().as_ref().and_then(Weak::load);
         let Some(editor) = editor else {
@@ -270,7 +323,7 @@ impl Strip {
     }
 
     fn show_pointer(&self, event: &NSEvent) {
-        match self.is_on_strokes(event) {
+        match self.is_on_strokes(event) || self.is_on_aside(event) {
             true => NSCursor::pointingHandCursor().set(),
             false => NSCursor::arrowCursor().set(),
         }
@@ -283,7 +336,7 @@ impl Strip {
         if index != self.ivars().look.borrow().current
             && let Some(call) = self.ivars().on_choice.get()
         {
-            call(index);
+            call(Choice::Version(index));
         }
     }
 
@@ -338,25 +391,39 @@ impl Strip {
             true => ("No message", NSColor::tertiaryLabelColor()),
             false => (look.caption.title.as_str(), NSColor::labelColor()),
         };
-        let room = (width - theme::STRIP_DATE).max(theme::STRIP_DATE);
-        self.draw_text(title, &color, left + theme::STRIP_DATE, room, top);
+        let aside = self.aside_frame();
+        let end = aside.map_or(left + width, |frame| frame.origin.x - theme::STRIP_ASIDE);
+        let start = left + theme::STRIP_DATE;
+        if end > start {
+            self.draw_text(title, &color, start, end - start, top);
+        }
+        if let (Some(frame), Some(aside)) = (aside, look.aside.as_ref()) {
+            let color = match aside.is_active {
+                true => NSColor::secondaryLabelColor(),
+                false => NSColor::tertiaryLabelColor(),
+            };
+            self.draw_text(&aside.text, &color, frame.origin.x, frame.size.width, top);
+        }
     }
 
     fn draw_text(&self, text: &str, color: &NSColor, left: f64, width: f64, top: f64) {
-        let font =
-            NSFont::monospacedDigitSystemFontOfSize_weight(theme::STRIP_FONT, unsafe { NSFontWeightRegular });
-        let style = NSMutableParagraphStyle::new();
-        style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let keys = unsafe {
-            [
-                NSFontAttributeName,
-                NSForegroundColorAttributeName,
-                NSParagraphStyleAttributeName,
-            ]
-        };
-        let values: [&AnyObject; 3] = [font.as_ref(), color.as_ref(), style.as_ref()];
-        let attributes = NSDictionary::from_slices(&keys, &values);
         let place = NSRect::new(NSPoint::new(left, top), NSSize::new(width, theme::STRIP_LINE));
-        unsafe { NSString::from_str(text).drawInRect_withAttributes(place, Some(&attributes)) };
+        unsafe { NSString::from_str(text).drawInRect_withAttributes(place, Some(&attributes(color))) };
     }
+}
+
+fn attributes(color: &NSColor) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let font =
+        NSFont::monospacedDigitSystemFontOfSize_weight(theme::STRIP_FONT, unsafe { NSFontWeightRegular });
+    let style = NSMutableParagraphStyle::new();
+    style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    let keys = unsafe {
+        [
+            NSFontAttributeName,
+            NSForegroundColorAttributeName,
+            NSParagraphStyleAttributeName,
+        ]
+    };
+    let values: [&AnyObject; 3] = [font.as_ref(), color.as_ref(), style.as_ref()];
+    NSDictionary::from_slices(&keys, &values)
 }

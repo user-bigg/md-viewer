@@ -276,6 +276,12 @@ define_class!(
             !is_asking && (!is_reading_item || !self.files().is_settings_open())
         }
 
+        #[unsafe(method(compareVersions:))]
+        fn compare_versions(&self, _sender: Option<&AnyObject>) {
+            self.browser().palette().close();
+            self.files().compare_versions();
+        }
+
         #[unsafe(method(olderVersion:))]
         fn older_version(&self, _sender: Option<&AnyObject>) {
             self.browser().palette().close();

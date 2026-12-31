@@ -19,6 +19,7 @@ pub struct Ivars {
     first: Cell<usize>,
     cover: RefCell<Option<Retained<NSScrollView>>>,
     covers_current: Cell<bool>,
+    pair: RefCell<Option<Retained<NSScrollView>>>,
     strip: RefCell<Option<Retained<Strip>>>,
 }
 
@@ -81,6 +82,7 @@ impl Stage {
             first: Cell::new(0),
             cover: RefCell::default(),
             covers_current: Cell::new(false),
+            pair: RefCell::default(),
             strip: RefCell::default(),
         });
         let stage: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -111,9 +113,13 @@ impl Stage {
 
     fn places(&self) -> (Range<usize>, Vec<NSRect>) {
         let whole = self.page_frame();
-        let count = self.ivars().pages.borrow().len();
         let fits = ((whole.size.width / theme::PAGE_BESIDE) as usize).max(1);
-        let shown = tabs::shown_beside(count, self.ivars().current.get(), fits, self.ivars().first.get());
+        let shown = if self.is_paired() {
+            0..fits.min(2)
+        } else {
+            let count = self.ivars().pages.borrow().len();
+            tabs::shown_beside(count, self.ivars().current.get(), fits, self.ivars().first.get())
+        };
         let number = shown.len().max(1);
         let width = (whole.size.width - (number - 1) as f64) / number as f64;
         let edge = |index: usize| (index as f64 * (width + 1.0)).round();
@@ -127,10 +133,40 @@ impl Stage {
         (shown.clone(), frames.collect())
     }
 
+    fn is_paired(&self) -> bool {
+        self.ivars().pair.borrow().is_some()
+    }
+
+    fn pages_in(&self, shown: Range<usize>) -> Vec<Retained<NSScrollView>> {
+        let pages = self.ivars().pages.borrow();
+        match self.ivars().pair.borrow().as_ref() {
+            Some(past) => {
+                let current = pages.get(self.ivars().current.get());
+                let pair = [Some(past), current].into_iter().flatten();
+                pair.take(shown.len()).cloned().collect()
+            }
+            None => pages[shown].to_vec(),
+        }
+    }
+
+    pub fn has_room_for_pair(&self) -> bool {
+        self.page_frame().size.width >= theme::PAGE_BESIDE * 2.0
+    }
+
+    pub fn pair_current(&self, past: &Retained<NSScrollView>) {
+        self.ivars().covers_current.set(false);
+        self.ivars().cover.take();
+        self.ivars().pair.replace(Some(past.clone()));
+        self.arrange_pages();
+        self.arrange_cover();
+    }
+
     fn arrange_pages(&self) {
         let (shown, frames) = self.places();
-        self.ivars().first.set(shown.start);
-        let pages = self.ivars().pages.borrow()[shown].to_vec();
+        if !self.is_paired() {
+            self.ivars().first.set(shown.start);
+        }
+        let pages = self.pages_in(shown);
         let cover = self.ivars().cover.borrow().clone();
         for (page, frame) in pages.iter().zip(frames) {
             if page.frame() != frame {
@@ -157,7 +193,8 @@ impl Stage {
     }
 
     pub fn cover(&self, page: Option<&Retained<NSScrollView>>) {
-        let shown = self.ivars().pages.borrow()[self.places().0].to_vec();
+        self.ivars().pair.take();
+        let shown = self.pages_in(self.places().0);
         let page = page.filter(|page| !shown.contains(page));
         self.ivars().covers_current.set(false);
         *self.ivars().cover.borrow_mut() = page.cloned();
@@ -179,11 +216,15 @@ impl Stage {
 
     fn current_frame(&self) -> NSRect {
         let (shown, frames) = self.places();
-        let index = self.ivars().current.get().saturating_sub(shown.start);
+        let index = match self.is_paired() {
+            true => 0,
+            false => self.ivars().current.get().saturating_sub(shown.start),
+        };
         frames.get(index).copied().unwrap_or_else(|| self.page_frame())
     }
 
     pub fn cover_current(&self, page: &Retained<NSScrollView>) {
+        self.ivars().pair.take();
         self.ivars().covers_current.set(true);
         *self.ivars().cover.borrow_mut() = Some(page.clone());
         if unsafe { page.superview() }.is_none() {

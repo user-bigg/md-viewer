@@ -26,6 +26,7 @@ use crate::core::{
 };
 
 mod beside;
+mod compare;
 mod disk;
 mod links;
 mod opening;
@@ -156,6 +157,7 @@ pub struct Files {
     is_asking: Cell<bool>,
     past: RefCell<Option<Rc<past::Past>>>,
     asked_past: RefCell<Option<Rc<past::Request>>>,
+    wants_pair: Cell<bool>,
     keeps_group: Cell<bool>,
     zoom: Cell<f64>,
     column: Cell<f64>,
@@ -197,6 +199,7 @@ impl Files {
             is_asking: Cell::new(false),
             past: RefCell::default(),
             asked_past: RefCell::default(),
+            wants_pair: Cell::new(false),
             keeps_group: Cell::new(false),
             zoom: Cell::new(1.0),
             column: Cell::new(theme::COLUMN_WIDTH),
@@ -614,6 +617,7 @@ impl Files {
         }
         self.window.setDocumentEdited(!self.edited().is_empty());
         self.show_tabs(&current);
+        self.refresh_comparison();
         if let Some(call) = self.on_change.get() {
             call();
         }

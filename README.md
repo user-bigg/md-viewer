@@ -2,14 +2,14 @@
 
 A small Markdown viewer and editor for the Mac. Open a file, read it, fix a line, close it.
 
-![Editing in place, file search, dark theme and a file's git history](docs/assets/demo.gif)
+![Editing in place, file search, dark theme and comparing versions of a file](docs/assets/demo.gif)
 
 My agents write plans, notes and reports in `.md`, and I'm the one who has to read them. My code editor is usually open anyway, but there I'm looking at raw markup. Here I see the actual text, and I can fix it on the spot. For big edits, a code editor is still better. For reading, flipping through nearby files and fixing a couple of lines, I'd rather use this.
 
 - Text is always formatted. You only see the asterisks and pound signs where your cursor is.
 - `⌘B` shows the other files in the folder. Arrow keys flip through them.
 - `⌘P` finds a file by name, and `⇧⌘F` searches the text of all of them.
-- `⇧⌘,` steps back through older versions if the file is in git.
+- `⇧⌘,` steps back through older versions if the file is in git. `Enter` puts the old version next to the current one and shows what changed, down to the word.
 - If a file changes on disk, the page updates by itself.
 - Light and dark themes.
 
@@ -53,6 +53,7 @@ There are no automatic updates. To get a new version, run `git pull` and build a
 | `⌘S` | save |
 | `⌘E` | reading mode, no accidental edits |
 | `⇧⌘,` and `⇧⌘.` | older and newer version |
+| `Enter` in an older version | compare it with the file, `↑` `↓` jump between changes |
 | `⌘[` and `⌘]` | back and forward |
 | `⌘`-click a tab | open it side by side |
 | Hold `⌘` at the top of the page | a ruler for the text width |

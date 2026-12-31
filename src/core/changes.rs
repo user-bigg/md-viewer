@@ -1,6 +1,8 @@
 use std::ops::Range;
 
 const MOST_EDITS: usize = 1500;
+const MOST_WORDS: usize = 6000;
+const FIRST_IDEOGRAPH: char = '\u{2E80}';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -53,10 +55,187 @@ pub fn moved(line: usize, changes: &[Change]) -> usize {
     line.saturating_add_signed(shift)
 }
 
+pub fn counterpart(line: usize, changes: &[Change]) -> (usize, bool) {
+    let around = changes.iter().find(|change| change.old.contains(&line));
+    match around {
+        Some(change) if line - change.old.start >= change.new.len() => (change.new.end, false),
+        _ => (moved(line, changes), true),
+    }
+}
+
 pub fn lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n')
         .map(|line| line.trim_end_matches(['\n', '\r']))
         .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Differences {
+    pub changes: Vec<Change>,
+    pub gone: Vec<Range<usize>>,
+    pub added: Vec<Range<usize>>,
+}
+
+pub fn differences(old: &str, new: &str) -> Differences {
+    let changes = changes(old, new);
+    let (mut gone, mut added) = (Vec::new(), Vec::new());
+    let (mut before, mut after) = (Reader::new(old), Reader::new(new));
+    for change in &changes {
+        let (a, b) = (before.words(&change.old), after.words(&change.new));
+        let (from, to) = different(&a, &b);
+        gone.extend(joined(&a, &from));
+        added.extend(joined(&b, &to));
+    }
+    Differences { changes, gone, added }
+}
+
+pub fn starts(text: &str) -> Vec<usize> {
+    let mut start = 0;
+    let mut starts = vec![0];
+    for line in text.split_inclusive('\n') {
+        start += line.encode_utf16().count();
+        starts.push(start);
+    }
+    starts
+}
+
+pub fn flipped(changes: &[Change]) -> Vec<Change> {
+    let flip = |change: &Change| Change {
+        old: change.new.clone(),
+        new: change.old.clone(),
+    };
+    changes.iter().map(flip).collect()
+}
+
+struct Word<'a> {
+    text: &'a str,
+    start: usize,
+}
+
+impl Word<'_> {
+    fn end(&self) -> usize {
+        self.start + self.text.encode_utf16().count()
+    }
+
+    fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
+struct Reader<'a> {
+    lines: std::str::SplitInclusive<'a, char>,
+    line: usize,
+    place: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            lines: text.split_inclusive('\n'),
+            line: 0,
+            place: 0,
+        }
+    }
+
+    fn words(&mut self, range: &Range<usize>) -> Vec<Word<'a>> {
+        let mut words = Vec::new();
+        while self.line < range.end {
+            let Some(line) = self.lines.next() else {
+                break;
+            };
+            let is_wanted = self.line >= range.start;
+            self.line += 1;
+            if !is_wanted {
+                self.place += line.encode_utf16().count();
+                continue;
+            }
+            for text in split_words(line) {
+                let word = Word {
+                    text,
+                    start: self.place,
+                };
+                self.place = word.end();
+                words.push(word);
+            }
+        }
+        words
+    }
+}
+
+fn split_words(line: &str) -> impl Iterator<Item = &str> {
+    #[derive(PartialEq, Eq)]
+    enum Kind {
+        Word,
+        Space,
+        Single,
+    }
+    let kind = |letter: char| match letter {
+        '\n' | '\r' => Kind::Single,
+        _ if letter.is_whitespace() => Kind::Space,
+        _ if letter >= FIRST_IDEOGRAPH => Kind::Single,
+        _ if letter.is_alphanumeric() => Kind::Word,
+        _ => Kind::Single,
+    };
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let mut letters = rest.char_indices();
+        let (_, first) = letters.next()?;
+        let first = kind(first);
+        let end = letters.find(|(_, letter)| first == Kind::Single || kind(*letter) != first);
+        let (word, after) = rest.split_at(end.map_or(rest.len(), |(place, _)| place));
+        rest = after;
+        Some(word)
+    })
+}
+
+fn different(a: &[Word], b: &[Word]) -> (Vec<bool>, Vec<bool>) {
+    let whole = || (vec![true; a.len()], vec![true; b.len()]);
+    if a.is_empty() || b.is_empty() || a.len() + b.len() > MOST_WORDS {
+        return whole();
+    }
+    let old: Vec<&str> = a.iter().map(|word| word.text).collect();
+    let new: Vec<&str> = b.iter().map(|word| word.text).collect();
+    let Some(found) = compare(&old, &new) else {
+        return whole();
+    };
+    let (mut from, mut to) = (vec![false; a.len()], vec![false; b.len()]);
+    for change in found {
+        from[change.old].fill(true);
+        to[change.new].fill(true);
+    }
+    let count = |words: &[Word], is_changed: &[bool]| {
+        let pairs = words.iter().zip(is_changed).filter(|(word, _)| !word.is_blank());
+        let (all, kept) = pairs.fold((0, 0), |(all, kept), (_, is_changed)| {
+            (all + 1, kept + usize::from(!is_changed))
+        });
+        (all, kept)
+    };
+    let ((all, kept), (more, also)) = (count(a, &from), count(b, &to));
+    if kept + also < all.min(more) {
+        return whole();
+    }
+    (from, to)
+}
+
+fn joined(words: &[Word], is_changed: &[bool]) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut is_near = false;
+    for (word, is_changed) in words.iter().zip(is_changed) {
+        if word.is_blank() {
+            is_near &= !word.text.contains(['\n', '\r']);
+            continue;
+        }
+        if !is_changed {
+            is_near = false;
+            continue;
+        }
+        match ranges.last_mut().filter(|_| is_near) {
+            Some(last) => last.end = word.end(),
+            None => ranges.push(word.start..word.end()),
+        }
+        is_near = true;
+    }
+    ranges
 }
 
 fn compare(a: &[&str], b: &[&str]) -> Option<Vec<Change>> {
@@ -180,5 +359,63 @@ mod tests {
         let found = [Change { old: 2..3, new: 2..5 }, Change { old: 6..8, new: 8..8 }];
         let places = [0, 2, 3, 6, 7, 8].map(|line| moved(line, &found));
         assert_eq!(places, [0, 2, 5, 8, 8, 8]);
+    }
+
+    #[test]
+    fn finds_the_words_that_differ() {
+        let shown = |old: &str, new: &str| {
+            let found = differences(old, new);
+            let cut = |text: &str, ranges: &[Range<usize>]| -> Vec<String> {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let cut = |range: &Range<usize>| String::from_utf16(&units[range.clone()]).unwrap();
+                ranges.iter().map(cut).collect()
+            };
+            (cut(old, &found.gone), cut(new, &found.added))
+        };
+        let texts = |gone: &[&str], added: &[&str]| -> (Vec<String>, Vec<String>) {
+            let owned = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+            (owned(gone), owned(added))
+        };
+        assert_eq!(
+            shown(
+                "same\nThe tea is 😀 ready now.\n",
+                "same\nThe tea is 😀 cold now.\n"
+            ),
+            texts(&["ready"], &["cold"])
+        );
+        assert_eq!(
+            shown("I like green tea a lot.\n", "I like tea a lot, really.\n"),
+            texts(&["green"], &[", really"])
+        );
+        assert_eq!(
+            shown("one\n\nold text\nmore\n\ntwo\n", "one\n\ntwo\n"),
+            texts(&["old text", "more"], &[])
+        );
+        assert_eq!(
+            shown(
+                "Nothing here stays.\n",
+                "Quite another sentence, longer than before.\n"
+            ),
+            texts(
+                &["Nothing here stays."],
+                &["Quite another sentence, longer than before."]
+            ),
+            "a rewritten line is not cut into pieces"
+        );
+        assert_eq!(shown("喝绿茶吧\n", "喝红茶吧\n"), texts(&["绿"], &["红"]));
+        assert_eq!(shown("a b\r\n", "a b\n"), texts(&[], &[]));
+        assert_eq!(shown("same", "same"), texts(&[], &[]));
+    }
+
+    #[test]
+    fn a_line_is_found_on_the_other_side() {
+        let changes = changes("a\nb\nc\nd\n", "a\nx\ny\nz\nc\nd\n");
+        assert_eq!(moved(3, &changes), 5);
+        assert_eq!(moved(5, &flipped(&changes)), 3);
+        assert_eq!(moved(3, &flipped(&changes)), 1);
+        assert_eq!(counterpart(3, &changes), (5, true));
+        assert_eq!(counterpart(1, &changes), (1, true));
+        assert_eq!(counterpart(3, &flipped(&changes)), (2, false));
+        assert_eq!(starts("a\n😀b\nc"), [0, 2, 6, 7]);
     }
 }
