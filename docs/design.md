@@ -160,4 +160,4 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 
 ## Out of scope
 
-Export, Mermaid, math, plugins, a settings window.
+Export, Mermaid, math, plugins, a settings window (the “settings” are just a file, see `docs/settings.md`).
