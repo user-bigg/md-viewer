@@ -8,6 +8,7 @@ The app is named "MD Viewer", the package `md-viewer`, the command `mdv`.
 ```sh
 cargo run -- docs/example.md
 cargo test --workspace
+cargo test --test editor -- ruler       # one scenario; also for files, browser
 bundle/build.sh                       # target/MD Viewer.app
 cargo clippy --workspace --all-targets -- -D warnings
 git config core.hooksPath .githooks   # once per clone
@@ -20,6 +21,7 @@ git config core.hooksPath .githooks   # once per clone
 - Standard Rust layout and naming. `cargo fmt` decides formatting.
 - `src/core` never imports AppKit or `src/ui`.
 - Low resource use is a feature. Justify every new dependency.
+- While working, run only the scenarios you touch; before a commit, everything. Never weaken or shorten a check to make tests faster.
 
 ## Commits and pull requests
 
