@@ -435,6 +435,13 @@ impl Files {
         self.recent.borrow().clone()
     }
 
+    pub fn unwritten_paths(&self) -> Vec<PathBuf> {
+        let tabs = self.all().into_iter();
+        tabs.filter(|tab| !tab.is_on_disk.get())
+            .map(|tab| tab.path())
+            .collect()
+    }
+
     pub fn edited_paths(&self) -> Vec<PathBuf> {
         self.edited().iter().map(|tab| tab.path()).collect()
     }

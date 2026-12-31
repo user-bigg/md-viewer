@@ -33,6 +33,7 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 - AppKit objects stay on the main thread.
 - Folder walks and content searches run in the background. A new query cancels the previous one, so typing never waits for results. Matching names is fast enough for the main thread: 2 to 4 ms for 10,000 files.
 - Folders of a typed path are read in the background, because a network volume may not answer. `Enter` waits for the rows that belong to the typed text, or it would open a file of the previous one.
+- The recent files are shown before anyone knows whether they still exist, because a panel that opens empty and then grows looks slow. The check runs in the background; files it misses leave the list and are left out from the start next time.
 - File names are kept in memory and read again when the sidebar or the palette opens and, while one of them is open, when the app becomes active or the folder of the open file changes. File contents are not indexed: an index costs memory, and scanning Markdown files is fast enough without one.
 
 ## Git

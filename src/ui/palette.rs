@@ -453,6 +453,7 @@ impl Palette {
         ivars.panel.setTitle(name);
         ivars.field.setStringValue(&NSString::from_str(text));
         self.show_rows(Vec::new(), None);
+        self.ask();
         ivars.panel.show_over(parent);
         self.place();
         if ivars.panel.parentWindow().is_none() {
@@ -470,7 +471,6 @@ impl Palette {
         }
         self.select_name();
         self.tint();
-        self.ask();
     }
 
     fn text_view(&self) -> Option<Retained<NSTextView>> {
@@ -706,6 +706,10 @@ impl Palette {
     fn found_at(&self, row: NSInteger) -> Option<Found> {
         let row = usize::try_from(row).ok()?;
         self.ivars().found.borrow().get(row).cloned()
+    }
+
+    pub fn is_showing(&self, found: &[Found]) -> bool {
+        self.is_up_to_date() && *self.ivars().found.borrow() == found
     }
 
     fn is_up_to_date(&self) -> bool {

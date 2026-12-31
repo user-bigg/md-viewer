@@ -42,6 +42,7 @@ fn main() {
     cases.run("long_reason", || long_reason(&Desk::new(mtm)));
     cases.run("place_to_save", || place_to_save(&Desk::new(mtm)));
     cases.run("opening", || opening(&Work::new(mtm, "opening")));
+    cases.run("recent_at_once", || recent_at_once(&Work::new(mtm, "recent")));
     cases.run("quick_enter", || quick_enter(&Work::new(mtm, "quick")));
     cases.run("dropping", || dropping(&Work::new(mtm, "dropping")));
     cases.run("stale_rows", || stale_rows(&Work::new(mtm, "stale")));
@@ -395,6 +396,35 @@ fn opening(work: &Work) {
     work.run(sel!(cancelOperation:));
     assert!(!palette.is_open());
     assert_eq!(work.current(), "new.md");
+}
+
+fn recent_at_once(work: &Work) {
+    let palette = work.desk.browser.palette();
+    let known = [work.file("one.md", "1"), work.file("two.md", "2")];
+    let gone = known[0].clone();
+    work.desk.browser.set_known_paths(move || known.to_vec());
+    work.desk.files.open_blank(None);
+    work.desk.browser.open_file();
+    assert_eq!(
+        work.rows(),
+        ["one.md", "two.md", ""],
+        "the rows come with the panel"
+    );
+    let height = palette.window().frame().size.height;
+    palette.close();
+
+    fs::remove_file(&gone).unwrap();
+    work.desk.browser.open_file();
+    wait("the missing file to leave", || work.rows() == ["two.md", ""]);
+    assert!(palette.window().frame().size.height < height);
+    palette.close();
+    work.desk.browser.open_file();
+    assert_eq!(work.rows(), ["two.md", ""], "a missing file does not flash again");
+    palette.close();
+
+    fs::write(&gone, "1").unwrap();
+    work.desk.browser.open_file();
+    wait("the file to return", || work.rows() == ["one.md", "two.md", ""]);
 }
 
 fn quick_enter(work: &Work) {

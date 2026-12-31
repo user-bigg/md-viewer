@@ -49,6 +49,7 @@ pub struct Browser {
     scanning: RefCell<Option<Arc<AtomicBool>>>,
     searching: RefCell<Option<Arc<AtomicBool>>>,
     known_paths: OnceCell<Box<dyn Fn() -> Vec<PathBuf>>>,
+    missing: RefCell<HashSet<PathBuf>>,
     on_finder: OnceCell<Box<dyn Fn()>>,
 }
 
@@ -86,6 +87,7 @@ impl Browser {
             scanning: RefCell::default(),
             searching: RefCell::default(),
             known_paths: OnceCell::new(),
+            missing: RefCell::default(),
             on_finder: OnceCell::new(),
         });
         let weak = Rc::downgrade(&browser);
@@ -451,7 +453,9 @@ impl Browser {
                     found.push(search::Found::named(nothing, PathBuf::new(), Kind::Nothing));
                 }
                 found.push(place::finder_row());
-                browser.palette.show_found(found);
+                if !browser.palette.is_showing(&found) {
+                    browser.palette.show_found(found);
+                }
             }
         };
         if paths::is_path(&query) {
@@ -461,24 +465,33 @@ impl Browser {
             return;
         }
         let projects = self.projects.borrow().clone();
-        let mut files: Vec<(String, PathBuf)> = projects.iter().flat_map(Project::files).collect();
+        let files: Vec<(String, PathBuf)> = projects.iter().flat_map(Project::files).collect();
         let mut recent = self.recent_paths();
         for path in self.known_paths.get().iter().flat_map(|known| known()) {
             if !recent.contains(&path) {
                 recent.push(path);
             }
         }
-        let job = move || {
-            recent.retain(|path| path.is_file());
-            let listed: HashSet<&PathBuf> = files.iter().map(|(_, path)| path).collect();
-            let others = recent.iter().filter(|path| !listed.contains(path));
-            let others: Vec<_> = others
-                .map(|path| (paths::shortened(path, &home), path.clone()))
+        if query.trim().is_empty() {
+            let (missing, unwritten) = (self.missing.borrow(), self.files.unwritten_paths());
+            let present: Vec<_> = recent
+                .iter()
+                .filter(|path| !missing.contains(*path) && !unwritten.contains(path))
+                .cloned()
                 .collect();
-            files.extend(others);
-            search::names(&files, &query, &decomposed, &recent)
+            let mut found = names_to_open(files.clone(), &present, &home, &query, &decomposed);
+            found.push(place::finder_row());
+            self.palette.show_found(found);
+        }
+        let job = move || {
+            let (present, missing): (Vec<_>, Vec<_>) = recent.into_iter().partition(|path| path.is_file());
+            let found = names_to_open(files, &present, &home, &query, &decomposed);
+            (found, missing.into_iter().collect())
         };
-        self.when_done(job, cancel, show);
+        self.when_done(job, cancel, move |browser, (found, missing)| {
+            *browser.missing.borrow_mut() = missing;
+            show(browser, found);
+        });
     }
 
     fn recent_paths(&self) -> Vec<PathBuf> {
@@ -492,6 +505,22 @@ impl Browser {
         });
         recent
     }
+}
+
+fn names_to_open(
+    mut files: Vec<(String, PathBuf)>,
+    recent: &[PathBuf],
+    home: &Path,
+    query: &str,
+    decomposed: &str,
+) -> Vec<search::Found> {
+    let listed: HashSet<&PathBuf> = files.iter().map(|(_, path)| path).collect();
+    let others = recent.iter().filter(|path| !listed.contains(path));
+    let others: Vec<_> = others
+        .map(|path| (paths::shortened(path, home), path.clone()))
+        .collect();
+    files.extend(others);
+    search::names(&files, query, decomposed, recent)
 }
 
 fn stop(job: &RefCell<Option<Arc<AtomicBool>>>) {
