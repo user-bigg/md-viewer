@@ -55,6 +55,7 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 
 - `build.rs` puts the same `bundle/Info.plist` into the executable. Without it, macOS shows `mdv` in the menu bar when the app starts from a terminal, and keeps its preferences apart from those of the app.
 - `bundle/build.sh` makes `target/MD Viewer.app`: the same `mdv` executable with an icon and a description. It is signed for this Mac only; giving it to others needs a developer certificate.
+- Started from a terminal, `mdv` inside the bundle passes the file to the system with `open` and ends. A file that does not exist cannot be passed that way, so the app starts once more, cut off from the terminal. Outside a bundle, as with `cargo run`, it stays in the terminal. `MDV_STAYS=1` keeps it there from the bundle too.
 - The app offers itself for Markdown files but does not claim to be the default. Which program opens them is the user's choice, made in Finder or with the button in the settings, see `docs/settings.md`. Started from a terminal, `mdv` offers the installed app, because only a bundle can open files.
 - The minimum system is macOS 14: the caret relies on `NSTextInsertionIndicator`.
 

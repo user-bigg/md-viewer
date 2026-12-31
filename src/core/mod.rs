@@ -9,6 +9,7 @@ pub mod highlight;
 pub mod indent;
 pub mod keys;
 pub mod languages;
+pub mod launch;
 pub mod lines;
 pub mod links;
 pub mod markdown;
