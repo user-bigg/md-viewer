@@ -4,6 +4,7 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, Weak},
     runtime::AnyObject,
+    sel,
 };
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSCursor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightRegular,
@@ -15,8 +16,12 @@ use objc2_foundation::{
     NSDate, NSDateFormatter, NSDictionary, NSLocale, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 
-use super::{editor::Editor, theme};
-use crate::core::timeline::Timeline;
+use super::{
+    editor::Editor,
+    pulse::{self, Pulse},
+    theme,
+};
+use crate::core::{tabs::glide, timeline::Timeline};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Caption {
@@ -32,6 +37,14 @@ struct Look {
     caption: Caption,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Motion {
+    place: f64,
+    offset: f64,
+    count: usize,
+    width: f64,
+}
+
 type ChoiceHandler = Box<dyn Fn(usize)>;
 
 #[derive(Default)]
@@ -40,6 +53,8 @@ pub struct Ivars {
     editor: RefCell<Option<Weak<Editor>>>,
     on_choice: OnceCell<ChoiceHandler>,
     held: Cell<Option<f64>>,
+    motion: Cell<Option<Motion>>,
+    pulse: Pulse,
 }
 
 define_class!(
@@ -79,7 +94,7 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             if self.is_on_strokes(event) {
                 let (_, width) = self.column();
-                self.ivars().held.set(Some(self.timeline(width).offset()));
+                self.ivars().held.set(Some(self.motion(width).offset));
                 self.choose(event);
             }
         }
@@ -87,7 +102,7 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
             self.ivars().held.set(None);
-            self.setNeedsDisplay(true);
+            self.start();
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -100,6 +115,21 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _area: NSRect) {
             self.draw_strip();
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn moved_to_window(&self) {
+            if self.window().is_none() {
+                self.ivars().pulse.stop();
+            }
+        }
+
+        #[unsafe(method(tick:))]
+        fn tick(&self, _link: &AnyObject) {
+            let (_, time) = self.ivars().pulse.step();
+            if !self.glide(time) {
+                self.ivars().pulse.stop();
+            }
         }
     }
 );
@@ -150,6 +180,58 @@ impl Strip {
         });
         self.ivars().editor.replace(Some(Weak::from(editor)));
         self.setNeedsDisplay(true);
+        self.start();
+    }
+
+    fn start(&self) {
+        if !pulse::can_glide(self) {
+            self.glide(f64::MAX);
+        } else if self.glide(0.0) {
+            self.ivars().pulse.start(self, sel!(tick:));
+        }
+    }
+
+    fn goal(&self, width: f64) -> Motion {
+        let timeline = self.timeline(width);
+        Motion {
+            place: timeline.current as f64,
+            offset: timeline.offset(),
+            count: timeline.count,
+            width,
+        }
+    }
+
+    fn motion(&self, width: f64) -> Motion {
+        let same = |motion: &Motion| {
+            (motion.width - width).abs() < 0.5 && motion.count == self.ivars().look.borrow().count
+        };
+        let motion = self.ivars().motion.get().filter(same);
+        let motion = motion.unwrap_or_else(|| self.goal(width));
+        self.ivars().motion.set(Some(motion));
+        motion
+    }
+
+    fn glide(&self, time: f64) -> bool {
+        let (_, width) = self.column();
+        let (before, goal) = (self.motion(width), self.goal(width));
+        let toward = |from: f64, to: f64| glide(from, to, time, theme::GLIDE_TIME);
+        let next = Motion {
+            place: toward(before.place * 100.0, goal.place * 100.0) / 100.0,
+            offset: toward(before.offset, goal.offset),
+            ..goal
+        };
+        self.ivars().motion.set(Some(next));
+        if next != before {
+            self.setNeedsDisplay(true);
+        }
+        next != goal
+    }
+
+    fn shown_timeline(&self, width: f64) -> Timeline {
+        Timeline {
+            held: Some(self.motion(width).offset),
+            ..self.timeline(width)
+        }
     }
 
     pub fn caption(&self) -> Caption {
@@ -182,7 +264,9 @@ impl Strip {
         let (left, width) = self.column();
         let bottom = theme::STRIP_FADE + theme::STRIP_TOP + theme::STRIP_LONG + theme::STRIP_GAP;
         (theme::STRIP_FADE..bottom).contains(&place.y)
-            && self.timeline(width).reaches(place.x - left, theme::STRIP_REACH)
+            && self
+                .shown_timeline(width)
+                .reaches(place.x - left, theme::STRIP_REACH)
     }
 
     fn show_pointer(&self, event: &NSEvent) {
@@ -195,7 +279,7 @@ impl Strip {
     fn choose(&self, event: &NSEvent) {
         let x = self.convertPoint_fromView(event.locationInWindow(), None).x;
         let (left, width) = self.column();
-        let index = self.timeline(width).nearest(x - left);
+        let index = self.shown_timeline(width).nearest(x - left);
         if index != self.ivars().look.borrow().current
             && let Some(call) = self.ivars().on_choice.get()
         {
@@ -219,19 +303,26 @@ impl Strip {
         ));
 
         let (left, width) = self.column();
-        let timeline = self.timeline(width);
+        let (timeline, middle) = (self.shown_timeline(width), self.motion(width).place);
+        let mix = |from: &NSColor, to: &NSColor, share: f64| {
+            let mixed = from.blendedColorWithFraction_ofColor(share, to);
+            mixed.unwrap_or_else(|| to.colorWithAlphaComponent(to.alphaComponent()))
+        };
+        let (past, future) = (NSColor::secondaryLabelColor(), NSColor::tertiaryLabelColor());
         let bottom = theme::STRIP_FADE + theme::STRIP_TOP + theme::STRIP_LONG;
         for index in 0..timeline.count {
             let Some((x, alpha)) = timeline.place(index) else {
                 continue;
             };
-            let is_current = index == timeline.current;
-            let (color, length, thick) = match index.cmp(&timeline.current) {
-                std::cmp::Ordering::Less => (NSColor::secondaryLabelColor(), theme::STRIP_SHORT, 1.5),
-                std::cmp::Ordering::Equal => (NSColor::labelColor(), theme::STRIP_LONG, 2.0),
-                std::cmp::Ordering::Greater => (NSColor::tertiaryLabelColor(), theme::STRIP_SHORT, 1.5),
-            };
-            let alpha = if is_current { 1.0 } else { alpha };
+            let emphasis = Timeline::emphasis(index, middle);
+            let grow = |from: f64, to: f64| from + (to - from) * emphasis.current;
+            let color = mix(
+                &mix(&future, &past, emphasis.past),
+                &NSColor::labelColor(),
+                emphasis.current,
+            );
+            let (length, thick) = (grow(theme::STRIP_SHORT, theme::STRIP_LONG), grow(1.5, 2.0));
+            let alpha = grow(alpha, 1.0);
             color
                 .colorWithAlphaComponent(color.alphaComponent() * alpha)
                 .setFill();

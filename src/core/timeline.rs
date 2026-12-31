@@ -9,6 +9,12 @@ pub struct Timeline {
     pub held: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Emphasis {
+    pub current: f64,
+    pub past: f64,
+}
+
 impl Timeline {
     fn gap(&self) -> f64 {
         let steps = self.count.saturating_sub(1).max(1) as f64;
@@ -51,6 +57,14 @@ impl Timeline {
         Some((x, start.min(end).max(0.0)))
     }
 
+    pub fn emphasis(index: usize, place: f64) -> Emphasis {
+        let ahead = place - index as f64;
+        Emphasis {
+            current: (1.0 - ahead.abs()).max(0.0),
+            past: ((ahead + 1.0) / 2.0).clamp(0.0, 1.0),
+        }
+    }
+
     pub fn reaches(&self, x: f64, margin: f64) -> bool {
         let end = (self.length() - self.offset()).min(self.width);
         self.count > 0 && (-margin..=end + margin).contains(&x)
@@ -89,6 +103,20 @@ mod tests {
         };
         assert_eq!(one.place(0), Some((0.0, 1.0)));
         assert_eq!(one.nearest(300.0), 0);
+    }
+
+    #[test]
+    fn emphasis_flows_from_stroke_to_stroke() {
+        let at = |index, place| {
+            let found = Timeline::emphasis(index, place);
+            (found.current, found.past)
+        };
+        assert_eq!(at(6, 7.0), (0.0, 1.0));
+        assert_eq!(at(7, 7.0).0, 1.0);
+        assert_eq!(at(8, 7.0), (0.0, 0.0));
+        assert_eq!(at(7, 7.25).0, 0.75);
+        assert_eq!(at(8, 7.25).0, 0.25);
+        assert_eq!(at(3, 7.25), (0.0, 1.0));
     }
 
     #[test]

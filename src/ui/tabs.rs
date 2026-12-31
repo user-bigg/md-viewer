@@ -13,14 +13,18 @@ use objc2_app_kit::{
     NSParagraphStyleAttributeName, NSStringDrawing, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSWindowButton, NSWindowDidBecomeMainNotification, NSWindowDidEnterFullScreenNotification,
     NSWindowDidExitFullScreenNotification, NSWindowDidResignMainNotification, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWorkspace,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSProcessInfo, NSRect,
-    NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSUserDefaults, ns_string,
+    NSSize, NSString, NSUserDefaults, ns_string,
 };
 
-use super::{colors, theme};
+use super::{
+    colors,
+    pulse::{self, Pulse},
+    theme,
+};
 use crate::core::{
     specials,
     tabs::{self, Fit, Label},
@@ -83,8 +87,7 @@ pub struct BarIvars {
     room: Cell<(f64, f64)>,
     pill: Cell<Pill>,
     grab: Cell<Option<Grab>>,
-    link: RefCell<Option<Retained<AnyObject>>>,
-    ticked: Cell<f64>,
+    pulse: Pulse,
     push: Cell<Push>,
     fit: RefCell<Option<Fit>>,
     is_scrolled: Cell<bool>,
@@ -195,11 +198,10 @@ define_class!(
 
         #[unsafe(method(tick:))]
         fn tick(&self, _link: &AnyObject) {
-            let now = NSProcessInfo::processInfo().systemUptime();
-            let time = (now - self.ivars().ticked.replace(now)).clamp(0.0, 0.05);
+            let (now, time) = self.ivars().pulse.step();
             self.push_on(now);
             if !self.needs_ticks(self.glide(time)) {
-                self.stop();
+                self.ivars().pulse.stop();
             }
         }
     }
@@ -380,32 +382,13 @@ impl TabBar {
         self.start();
     }
 
-    fn can_glide(&self) -> bool {
-        let is_calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        !is_calm && self.window().is_some_and(|window| window.isVisible())
-    }
-
     fn start(&self) {
-        if !self.can_glide() {
+        if !pulse::can_glide(self) {
             self.glide(f64::MAX);
             return;
         }
-        if self.ivars().link.borrow().is_some() || !self.needs_ticks(self.glide(0.0)) {
-            return;
-        }
-        let now = NSProcessInfo::processInfo().systemUptime();
-        self.ivars().ticked.set(now);
-        let link: Retained<AnyObject> =
-            unsafe { msg_send![self, displayLinkWithTarget: self, selector: sel!(tick:)] };
-        let run_loop = NSRunLoop::currentRunLoop();
-        let mode = unsafe { NSRunLoopCommonModes };
-        let _: () = unsafe { msg_send![&*link, addToRunLoop: &*run_loop, forMode: mode] };
-        *self.ivars().link.borrow_mut() = Some(link);
-    }
-
-    fn stop(&self) {
-        if let Some(link) = self.ivars().link.take() {
-            let _: () = unsafe { msg_send![&*link, invalidate] };
+        if !self.ivars().pulse.is_running() && self.needs_ticks(self.glide(0.0)) {
+            self.ivars().pulse.start(self, sel!(tick:));
         }
     }
 

@@ -17,6 +17,7 @@ mod images;
 mod layout;
 pub mod menu;
 pub mod palette;
+pub mod pulse;
 mod rows;
 mod ruler;
 mod scroll;
