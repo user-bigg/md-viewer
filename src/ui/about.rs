@@ -10,7 +10,6 @@ use super::theme;
 
 const PAGE: &str = env!("CARGO_PKG_REPOSITORY");
 const SUMMARY: &str = "A small Markdown viewer and editor";
-const UPDATES: &str = "No auto-updates, so check back here";
 
 pub fn show(mtm: MainThreadMarker) {
     let version = ns_string!("");
@@ -24,7 +23,7 @@ pub fn show(mtm: MainThreadMarker) {
 fn credits() -> Retained<NSMutableAttributedString> {
     let address = PAGE.trim_start_matches("https://");
     let before = NSString::from_str(&format!("{SUMMARY}\n\n"));
-    let whole = NSString::from_str(&format!("{SUMMARY}\n\n{address}\n{UPDATES}"));
+    let whole = NSString::from_str(&format!("{SUMMARY}\n\n{address}"));
     let text = NSMutableAttributedString::from_nsstring(&whole);
     let paragraph = NSMutableParagraphStyle::new();
     paragraph.setAlignment(NSTextAlignment::Center);
