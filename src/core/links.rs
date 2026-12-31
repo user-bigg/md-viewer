@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::workspace::is_markdown;
+use super::{settings::MAKE_DEFAULT, workspace::is_markdown};
 
 const SCHEMES: [&str; 3] = ["http://", "https://", "mailto:"];
 
@@ -23,7 +23,8 @@ pub fn local_document(target: &str) -> Option<&str> {
 }
 
 pub fn is_followed(target: &str) -> bool {
-    is_openable(target) || target.starts_with('#') || local_document(target).is_some()
+    let is_button = target == MAKE_DEFAULT;
+    is_button || is_openable(target) || target.starts_with('#') || local_document(target).is_some()
 }
 
 pub fn section(target: &str) -> Option<&str> {

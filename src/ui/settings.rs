@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     env, fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -13,6 +13,7 @@ use super::{
     editor::FormEvent,
     files::{Files, SettingsPage},
     menu,
+    opener::Opener,
 };
 use crate::core::{
     files,
@@ -29,6 +30,7 @@ pub struct Preferences {
     watch: RefCell<Option<Watch>>,
     watched: RefCell<PathBuf>,
     notify: fn(),
+    opener: OnceCell<Box<dyn Opener>>,
 }
 
 pub fn usual_path() -> PathBuf {
@@ -54,6 +56,7 @@ impl Preferences {
             watch: RefCell::default(),
             watched: RefCell::default(),
             notify,
+            opener: OnceCell::new(),
         });
         preferences.follow_form();
         preferences.supply_page();
@@ -65,6 +68,22 @@ impl Preferences {
         *preferences.text.borrow_mut() = text;
         preferences.apply();
         preferences
+    }
+
+    pub fn set_opener(&self, opener: impl Opener + 'static) {
+        let _ = self.opener.set(Box::new(opener));
+    }
+
+    fn dressed(&self, text: &str) -> String {
+        let plain = settings::without_offer(text);
+        match self.opener.get().is_some_and(|opener| opener.can_take()) {
+            true => settings::with_offer(&plain),
+            false => plain,
+        }
+    }
+
+    pub fn refresh_offer(&self) {
+        self.files.refresh_settings(|text| self.dressed(text));
     }
 
     fn follow_form(self: &Rc<Self>) {
@@ -85,6 +104,12 @@ impl Preferences {
                 None
             }
             FormEvent::Pressed(action, shortcut) => self.change(action, shortcut),
+            FormEvent::MadeDefault => {
+                if let Some(opener) = self.opener.get() {
+                    opener.take(self.notify);
+                }
+                None
+            }
         }
     }
 
@@ -111,7 +136,8 @@ impl Preferences {
 
     fn keep(&self, before: &str) {
         if !self.files.save() {
-            let in_force = self.whole_text().map(|text| settings::completed(&text));
+            let in_force = self.whole_text();
+            let in_force = in_force.map(|text| self.dressed(&settings::completed(&text)));
             let page = in_force.as_deref().unwrap_or(before);
             if let Some(editor) = self.files.editor() {
                 editor.change_to(page);
@@ -194,7 +220,10 @@ impl Preferences {
     }
 
     fn page(&self) -> Option<SettingsPage> {
-        let page = |text, keeps_copy| Some(SettingsPage { text, keeps_copy });
+        let page = |text: String, keeps_copy| {
+            let text = self.dressed(&text);
+            Some(SettingsPage { text, keeps_copy })
+        };
         let is_blank = || files::read(&self.path).is_ok_and(|text| text.trim().is_empty());
         if !self.path.exists() || is_blank() {
             return page(Settings::default().to_text(), false);

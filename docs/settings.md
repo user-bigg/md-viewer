@@ -17,9 +17,17 @@ The settings are a Markdown file, `~/.config/md-viewer/settings.md`, and the app
 - The themes are a choice of one, so checking one clears the others. Any other checkbox, in this file too, is independent.
 - `View → Appearance` writes to the same file. Two places to keep a theme would disagree one day.
 
+## The default app
+
+- While another app opens Markdown files, the page has a button for changing that, above the first section. It looks like a link and is ordinary Markdown, so it wraps and takes its place like any other text. Without a section there is no button.
+- The button is never in the file. macOS remembers the default app and can change it without us, so a line in the file would soon be wrong, and a copied file must not choose an app on another Mac. The line is added when the page is shown and taken out when it is saved.
+- It is there only while it has something to do. A click does not remove it: macOS may ask for a confirmation, and only its answer counts. The app looks again when it comes to the front.
+- The same link in any other document does nothing: a document must not change the system.
+- The app never asks by itself, not even once. People who want this look in the settings.
+
 ## Reading
 
-- The file is read line by line, and every line stands alone: a checkbox with the name of a theme or with “Open the last tabs”, a table row with the name of an action. Order, headings and other text do not matter, so people may add notes, and one mistake does not cost the rest. Lines inside a closed code block are examples and do not count.
+- The file is read line by line, and every line stands alone: a checkbox with the name of a theme or with “Reopen last tabs”, a table row with the name of an action. Order, headings and other text do not matter, so people may add notes, and one mistake does not cost the rest. Lines inside a closed code block are examples and do not count.
 - A shortcut needs `⌘` or `⌃`, otherwise it would take a letter away from typing. Function keys may stand alone. Shortcuts that every Mac app shares, such as `⌘C` and `⌘W`, and the numbers of tabs cannot be taken.
 - An action keeps its usual shortcut when its line is missing or wrong. If another action took that shortcut, it stays without one. Mistakes made in the file by hand are explained while the page is open.
 - A file that cannot be recognized at all, for example half written by another program, changes nothing while the app runs.

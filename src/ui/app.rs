@@ -27,6 +27,7 @@ use super::{
     desk::Desk,
     drops,
     files::Files,
+    opener::Finder,
     palette::Mode,
     panel, recent,
     settings::{self, Preferences},
@@ -458,6 +459,7 @@ impl AppDelegate {
             near.as_deref(),
         );
         let _ = window.set(objc2::rc::Weak::from(&*desk.window));
+        desk.preferences.set_opener(Finder);
         desk.window.setDelegate(Some(ProtocolObject::from_ref(self)));
         desk.window
             .registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));

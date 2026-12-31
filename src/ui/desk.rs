@@ -75,12 +75,14 @@ impl Desk {
     pub fn check_disk_like(&self, front: &Self) {
         self.preferences.adopt(&front.preferences);
         self.files.check_disk();
+        self.preferences.refresh_offer();
         self.browser.refresh_if_shown();
     }
 
     pub fn check_disk(&self) {
         self.files.check_disk();
         self.preferences.reload();
+        self.preferences.refresh_offer();
         self.browser.refresh_if_shown();
     }
 

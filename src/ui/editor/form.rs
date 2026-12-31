@@ -103,6 +103,11 @@ impl Editor {
         Some(bounds)
     }
 
+    pub(super) fn is_offer_at(&self, point: NSPoint) -> bool {
+        let link = self.link_at(point);
+        self.ivars().is_form.get() && link.is_some_and(|(_, target)| target == settings::MAKE_DEFAULT)
+    }
+
     pub(super) fn wait_for_keys(&self, target: Option<(Action, Range<usize>)>) {
         let note = target.as_ref().map(|(_, cell)| FormNote {
             cell: cell.clone(),
@@ -126,6 +131,12 @@ impl Editor {
             return;
         }
         self.wait_for_keys(None);
+        if self.is_offer_at(point) {
+            if event.clickCount() == 1 {
+                self.tell_form(FormEvent::MadeDefault);
+            }
+            return;
+        }
         if let Some((action, usual, cell)) = self.restore_at(point) {
             if let Some(refusal) = self.tell_form(FormEvent::Pressed(action, Some(usual))) {
                 self.refuse(cell, refusal);

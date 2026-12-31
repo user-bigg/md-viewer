@@ -111,7 +111,9 @@ const FIXED: [(&str, &str); 19] = [
     ("Select All", "⌘A"),
 ];
 
-const LAST_TABS: &str = "Open the last tabs";
+pub const MAKE_DEFAULT: &str = "mdv:make-default";
+
+const LAST_TABS: &str = "Reopen last tabs";
 
 const OFF: [&str; 5] = ["", "-", "—", "none", "off"];
 
@@ -678,6 +680,36 @@ pub fn with_shortcut(source: &str, action: Action, shortcut: Option<Shortcut>) -
     result
 }
 
+fn offer() -> String {
+    format!("[Open Markdown files in MD Viewer]({MAKE_DEFAULT})")
+}
+
+pub fn with_offer(source: &str) -> String {
+    let mut result = source.to_owned();
+    let lines = lines(source);
+    let section = lines.iter().find(|(_, line)| line.starts_with("## "));
+    if let Some((start, _)) = section {
+        let ending = if source.contains("\r\n") { "\r\n" } else { "\n" };
+        result.insert_str(*start, &format!("{}{ending}{ending}", offer()));
+    }
+    result
+}
+
+pub fn without_offer(source: &str) -> String {
+    let offer = offer();
+    let mut result = source.to_owned();
+    for (start, line) in lines(source).into_iter().rev() {
+        if line.trim() == offer {
+            let end = start + line.len();
+            let blank = split_lines(&source[end..])
+                .next()
+                .filter(|next| next.trim().is_empty());
+            result.replace_range(start..end + blank.map_or(0, str::len), "");
+        }
+    }
+    result
+}
+
 pub fn completed(source: &str) -> String {
     let settings = Settings::parse(source);
     let mut result = with_last_tabs(&with_all_themes(source, settings.theme));
@@ -785,7 +817,7 @@ fn with_last_tabs(source: &str) -> String {
 
 fn start_section(opens_last_tabs: bool) -> String {
     let mark = if opens_last_tabs { 'x' } else { ' ' };
-    format!("## At start\n\n- [{mark}] {LAST_TABS}\n")
+    format!("## On launch\n\n- [{mark}] {LAST_TABS}\n")
 }
 
 fn theme_section(theme: Theme) -> String {
@@ -803,9 +835,8 @@ impl Settings {
             format!("| {title} | {keys} |\n")
         });
         format!(
-            "# Settings\n\nClick what you want to change, it applies at once. Press the same keys again to go back.\n\n\
+            "# Settings\n\nClick a setting to change it. Changes apply at once.\n\n\
             {}\n{}\n## Shortcuts\n\n| Action | Shortcut |\n|---|---|\n{}\n\
-            Click a shortcut and press the new keys. `⌫` turns it off, `Esc` leaves it as it was.\n\n\
             This page is a file, `~/.config/md-viewer/settings.md`, so your agent can change it too.\n",
             theme_section(self.theme),
             start_section(self.opens_last_tabs),
@@ -820,16 +851,42 @@ mod tests {
 
     #[test]
     fn knows_the_last_tabs() {
-        let only = Settings::parse("- [x] Open the last tabs\n");
+        let only = Settings::parse("- [x] Reopen last tabs\n");
         assert!(only.is_recognized && only.opens_last_tabs);
         assert!(!Settings::default().opens_last_tabs);
         let whole = completed("- [x] Auto\r\n- [ ] Light\r\n- [ ] Dark\r\nmy note\r\n");
         assert!(
-            whole.contains("- [ ] Open the last tabs\r\n\r\nmy note"),
+            whole.contains("- [ ] Reopen last tabs\r\n\r\nmy note"),
             "{whole:?}"
         );
         assert_eq!(whole.matches('\n').count(), whole.matches("\r\n").count());
         assert_eq!(completed(&whole), whole);
+    }
+
+    #[test]
+    fn offers_to_open_files() {
+        let page = Settings::default().to_text();
+        let offered = with_offer(&page);
+        assert!(
+            offered.contains("at once.\n\n[Open Markdown files in MD Viewer](mdv:make-default)\n\n## Theme"),
+            "{offered}"
+        );
+        assert_eq!(Settings::parse(&offered), Settings::parse(&page));
+        let windows = page.replace('\n', "\r\n");
+        for text in [
+            &page,
+            &windows,
+            "## Theme",
+            "text\n## Theme\n",
+            "- [x] Dark\n",
+            "",
+        ] {
+            assert_eq!(without_offer(&with_offer(text)), *text);
+            assert_eq!(without_offer(text), *text);
+        }
+        assert_eq!(with_offer("- [x] Dark\n"), "- [x] Dark\n", "no place for it");
+        let example = format!("```\n{}\n```\n", offer());
+        assert_eq!(without_offer(&example), example);
     }
 
     fn keys(text: &str) -> Option<String> {

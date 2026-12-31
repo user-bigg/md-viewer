@@ -10,6 +10,7 @@ use objc2_foundation::{NSInteger, NSPoint, NSRange, NSRect, NSUInteger};
 use super::{Editor, Pointer, place::LINE_EDGE, restyle::block_at};
 use crate::core::{
     lines::{LineKind, MarkerKind},
+    settings::MAKE_DEFAULT,
     table::{self, Direction, RowKind},
 };
 use crate::ui::{
@@ -74,7 +75,10 @@ impl Editor {
         let opens_links = is_command || self.is_reading();
         let link = self.link_at(point).filter(|_| opens_links && is_inside);
         let hit = self.hit(point).filter(|_| is_inside && !self.is_reading());
-        let is_choice = is_inside && (self.shortcut_at(point).is_some() || self.restore_at(point).is_some());
+        let is_choice = is_inside
+            && (self.shortcut_at(point).is_some()
+                || self.restore_at(point).is_some()
+                || self.is_offer_at(point));
         let pointer = if link.is_some() || is_choice {
             Pointer::Hand
         } else if hit.is_some_and(|hit| hit.is_checkbox() || hit.is_image()) {
@@ -110,7 +114,8 @@ impl Editor {
         let start = manager.offsetFromLocation_toLocation(&document, &start) as NSUInteger;
         let local = NSPoint::new(point.x - frame.origin.x, point.y - frame.origin.y);
         let (range, target) = fragment.downcast::<Fragment>().ok()?.link_at(local)?;
-        Some((NSRange::new(start + range.start, range.len()), target))
+        let is_idle = target == MAKE_DEFAULT && !self.ivars().is_form.get();
+        (!is_idle).then(|| (NSRange::new(start + range.start, range.len()), target))
     }
 
     fn drawn_offset(&self, point: NSPoint) -> Option<usize> {
@@ -330,6 +335,7 @@ impl Editor {
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
         if event.modifierFlags().contains(NSEventModifierFlags::Command)
             && let Some((_, target)) = self.link_at(point)
+            && target != MAKE_DEFAULT
         {
             self.open_target(&target);
             return;

@@ -17,6 +17,7 @@ use md_viewer::ui::{
     editor::Editor,
     files::{Ask, Files, SettingsPage, Unsaved},
     menu,
+    opener::Opener,
     palette::Mode,
     settings::Preferences,
     tabs::Side,
@@ -247,6 +248,7 @@ fn main() {
     });
     cases.run("cancelled_quit", || cancelled_quit(&Desk::new(mtm, "quit")));
     cases.run("settings_anywhere", || settings_anywhere(mtm));
+    cases.run("offer_in_settings", || offer_in_settings(mtm));
     cases.run("clicking_tabs", || clicking_tabs(mtm));
     cases.run("pages_beside", || pages_beside(mtm));
     cases.run("closing_near_a_split", || closing_near_a_split(mtm));
@@ -1651,6 +1653,104 @@ fn settings_anywhere(mtm: MainThreadMarker) {
     assert_eq!(desk.answers.take(), Vec::<String>::new());
     preferences.choose(Theme::Auto);
     desk.answers.take();
+}
+
+#[derive(Clone, Default)]
+struct OtherApp {
+    is_chosen: Rc<Cell<bool>>,
+    takes: Rc<Cell<usize>>,
+}
+
+impl Opener for OtherApp {
+    fn can_take(&self) -> bool {
+        self.is_chosen.get()
+    }
+
+    fn take(&self, done: fn()) {
+        self.takes.set(self.takes.get() + 1);
+        done();
+    }
+}
+
+fn offer_in_settings(mtm: MainThreadMarker) {
+    let base = Desk::new(mtm, "offer");
+    let path = base.folder.join("config/settings.md");
+    let page = base.file("page.md", "[a](mdv:make-default)\n");
+    let ask = Box::new(base.answers.clone());
+    let desk = desk::Desk::new(mtm, ask, path.clone(), || {}, None);
+    let app = OtherApp::default();
+    app.is_chosen.set(true);
+    desk.preferences.set_opener(app.clone());
+    let offer = "[Open Markdown files in MD Viewer](mdv:make-default)\n\n";
+    let source = || desk.files.editor().unwrap().source();
+    let click = |part: &str, flags: NSEventModifierFlags| {
+        let editor = desk.files.editor().unwrap();
+        let source = editor.source();
+        let place = source[..source.find(part).unwrap()].encode_utf16().count();
+        let range = NSRange::new(place, 1);
+        editor.scrollRangeToVisible(range);
+        let rect = unsafe { editor.firstRectForCharacterRange_actualRange(range, std::ptr::null_mut()) };
+        let rect = desk.window.convertRectFromScreen(rect);
+        let place = NSPoint::new(rect.origin.x + 2.0, rect.origin.y + rect.size.height / 2.0);
+        let event = |kind| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, place, flags, NSProcessInfo::processInfo().systemUptime(),
+                desk.window.windowNumber(), None, 0, 1, 1.0,
+            )
+            .unwrap()
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        app.postEvent_atStart(&event(NSEventType::LeftMouseUp), true);
+        editor.mouseDown(&event(NSEventType::LeftMouseDown));
+        app.discardEventsMatchingMask_beforeEvent(NSEventMask::LeftMouseUp, None);
+    };
+    let (plain, command) = (NSEventModifierFlags::empty(), NSEventModifierFlags::Command);
+
+    desk.files.open(&page);
+    click("a]", command);
+    assert_eq!(app.takes.get(), 0, "other documents have no such button");
+
+    desk.preferences.toggle_document();
+    assert!(
+        source().contains(&format!("at once.\n\n{offer}## Theme")),
+        "{}",
+        source()
+    );
+    assert!(!desk.files.is_edited() && !path.exists());
+    desk.preferences.choose(Theme::Dark);
+    assert!(source().contains(offer), "the button stays after a change");
+    let saved = fs::read_to_string(&path).unwrap();
+    assert_eq!(saved, source().replace(offer, ""), "and is not in the file");
+    assert!(!desk.files.is_edited());
+    desk.check_disk();
+    assert!(source().contains(offer) && !desk.files.is_edited());
+
+    click("Open Markdown", plain);
+    click("Open Markdown", command);
+    assert_eq!(app.takes.get(), 2);
+    desk.check_disk();
+    assert!(source().contains(offer), "a refusal keeps the button");
+    app.is_chosen.set(false);
+    desk.check_disk();
+    assert_eq!(source(), saved, "the button goes away when it has nothing to do");
+    assert!(!desk.files.is_edited());
+    app.is_chosen.set(true);
+    desk.check_disk();
+    assert!(source().contains(offer), "and comes back");
+
+    fs::write(&path, saved.replace("⌘P", "⌘K")).unwrap();
+    desk.check_disk();
+    assert!(
+        source().contains("⌘K") && source().contains(offer),
+        "the open page follows the file"
+    );
+    fs::write(&path, format!("{offer}{saved}")).unwrap();
+    desk.check_disk();
+    assert_eq!(source().matches(offer).count(), 1);
+    desk.preferences.choose(Theme::Auto);
+    assert!(!fs::read_to_string(&path).unwrap().contains(offer));
+    assert_eq!(base.answers.take(), Vec::<String>::new());
+    desk.window.close();
 }
 
 fn shown_desk(mtm: MainThreadMarker, name: &str) -> Desk {

@@ -16,6 +16,7 @@ mod glimpse;
 mod images;
 mod layout;
 pub mod menu;
+pub mod opener;
 pub mod palette;
 pub mod panel;
 pub mod place;

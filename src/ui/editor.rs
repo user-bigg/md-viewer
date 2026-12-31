@@ -84,6 +84,7 @@ pub struct Mark {
 pub enum FormEvent {
     Toggled(String),
     Pressed(Action, Option<Shortcut>),
+    MadeDefault,
 }
 
 #[derive(Default)]

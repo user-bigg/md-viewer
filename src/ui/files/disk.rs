@@ -10,6 +10,7 @@ use crate::{
     core::{
         files::{self, fingerprint},
         formats::{self, Format},
+        settings,
         watch::Watch,
     },
     ui::exhibit::Exhibit,
@@ -115,7 +116,11 @@ impl Files {
             self.error("Cannot save", &path, &reason);
             return false;
         }
-        let text = tab.editor.source();
+        let shown = tab.editor.source();
+        let text = match tab.is_settings.get() {
+            true => settings::without_offer(&shown),
+            false => shown.clone(),
+        };
         let now = files::read(&path).ok().map(|text| fingerprint(&text));
         let draft = tab.draft.get();
         let is_known = match draft {
@@ -134,10 +139,36 @@ impl Files {
             self.error("Cannot save", &path, &error);
             return false;
         }
-        tab.see(fingerprint(&text));
+        tab.see(fingerprint(&shown));
+        if text != shown {
+            tab.draft.set(Some(Draft {
+                disk: fingerprint(&text),
+                keeps_copy: false,
+            }));
+        }
         tab.keeps_undo.set(false);
         self.show_state();
         true
+    }
+
+    pub fn refresh_settings(&self, page: impl Fn(&str) -> String) {
+        let tab = self.all().into_iter().find(|tab| tab.is_settings.get());
+        let Some(tab) = tab.filter(|tab| !tab.is_edited()) else {
+            return;
+        };
+        let shown = tab.editor.source();
+        let text = page(&shown);
+        if text == shown {
+            return;
+        }
+        let draft = tab.draft.get().unwrap_or(Draft {
+            disk: tab.seen.get(),
+            keeps_copy: false,
+        });
+        tab.draft.set(Some(draft));
+        tab.seen.set(fingerprint(&text));
+        tab.editor.replace_all(&text);
+        self.show_state();
     }
 
     pub fn check_disk(&self) {
