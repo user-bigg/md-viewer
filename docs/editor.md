@@ -46,7 +46,7 @@ Styling must never change characters. That would put formatting into the undo hi
 - An edit can change the blocks after it: an opening code fence affects everything up to its closing fence. Compare the parsed blocks, not just the edited line.
 - Do not restyle while the text view has marked text. It breaks input method composition. A composition ends when the editor loses the focus or the palette opens, and its text is styled at once.
 - Undo changes the text without sending `textDidChange`, so the editor listens for the undo notifications. Selection callbacks can arrive in the middle of an edit, when changing the storage is not safe: skip them while the parsed blocks are stale. The text storage delegate marks parsed blocks as stale; refresh them before using their ranges, or styling runs out of bounds.
-- Loading a text, or reloading it from disk, must clear the undo history. Otherwise undo applies edits of the previous text to the new one.
+- Loading a text, or reloading it from disk, must clear the undo history. Otherwise undo applies edits of the previous text to the new one. A reload that replaces unsaved text is an edit instead, so `⌘Z` brings that text back. Reloads after it are edits too until the next save: agents write a file several times in a row, and the second write must not take the text away.
 - Restyling text above the screen moves the page: TextKit 2 replaces exact heights of invisible text with estimates. This happens when the caret leaves a heading that is scrolled away. Remember the line at the top edge before restyling, then scroll so that it stays in place and lay out the viewport again. Scroll offsets themselves may change; what matters is the position on screen.
 
 ## TextKit 2

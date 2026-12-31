@@ -111,13 +111,14 @@ impl Files {
             view.removeFromSuperview();
         }
         let tab = Rc::new(Tab {
-            is_document: Format::of(&path) == Format::Markdown,
+            is_document: Cell::new(Format::of(&path) == Format::Markdown),
             path: RefCell::new(path),
             editor,
             scroll,
             seen: Cell::new(fingerprint(&text.source)),
             is_on_disk: Cell::new(text.is_on_disk),
             draft: Cell::new(text.draft),
+            keeps_undo: Cell::new(false),
             is_temporary: Cell::new(is_temporary),
             is_new: Cell::new(false),
             is_settings: Cell::new(is_form),
@@ -149,6 +150,7 @@ impl Files {
         }
         let path = tab.path();
         tab.stamp.set(stamp(&path));
+        tab.keeps_undo.set(false);
         tab.seen.set(fingerprint(&text.source));
         tab.is_on_disk.set(text.is_on_disk);
         tab.draft.set(text.draft);

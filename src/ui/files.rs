@@ -31,6 +31,7 @@ mod links;
 mod opening;
 mod past;
 mod preview;
+mod rename;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsaved {
@@ -54,10 +55,11 @@ struct Tab {
     seen: Cell<u64>,
     is_on_disk: Cell<bool>,
     draft: Cell<Option<Draft>>,
+    keeps_undo: Cell<bool>,
     is_temporary: Cell<bool>,
     is_new: Cell<bool>,
     is_settings: Cell<bool>,
-    is_document: bool,
+    is_document: Cell<bool>,
     exhibit: RefCell<Option<Retained<ExhibitView>>>,
     stamp: Cell<u64>,
 }
@@ -131,6 +133,9 @@ pub struct SettingsPage {
 }
 
 type SettingsSource = Box<dyn Fn() -> Option<SettingsPage>>;
+type OpenCheck = Box<dyn Fn(&Path) -> bool>;
+type VisitHandler = Box<dyn Fn(&Path)>;
+type RenameHandler = Box<dyn Fn(&Path, &Path)>;
 type FormHandler = Box<dyn Fn(FormEvent) -> Option<String>>;
 
 pub struct Files {
@@ -159,6 +164,9 @@ pub struct Files {
     on_form: OnceCell<FormHandler>,
     settings_page: OnceCell<SettingsSource>,
     on_column: OnceCell<Box<dyn Fn(f64)>>,
+    on_visit: OnceCell<VisitHandler>,
+    on_rename: OnceCell<RenameHandler>,
+    is_open_elsewhere: OnceCell<OpenCheck>,
     recent: RefCell<Vec<PathBuf>>,
     settings: OnceCell<PathBuf>,
 }
@@ -197,6 +205,9 @@ impl Files {
             on_form: OnceCell::new(),
             settings_page: OnceCell::new(),
             on_column: OnceCell::new(),
+            on_visit: OnceCell::new(),
+            on_rename: OnceCell::new(),
+            is_open_elsewhere: OnceCell::new(),
             recent: RefCell::default(),
             settings: OnceCell::new(),
         });
@@ -307,6 +318,18 @@ impl Files {
         let _ = self.on_column.set(Box::new(call));
     }
 
+    pub fn on_visit(&self, call: impl Fn(&Path) + 'static) {
+        let _ = self.on_visit.set(Box::new(call));
+    }
+
+    pub fn on_rename(&self, call: impl Fn(&Path, &Path) + 'static) {
+        let _ = self.on_rename.set(Box::new(call));
+    }
+
+    pub fn set_open_elsewhere(&self, is_open: impl Fn(&Path) -> bool + 'static) {
+        let _ = self.is_open_elsewhere.set(Box::new(is_open));
+    }
+
     pub fn zoom(&self) -> f64 {
         self.zoom.get()
     }
@@ -340,13 +363,13 @@ impl Files {
 
     pub fn other_paths(&self) -> Vec<PathBuf> {
         let mut tabs = self.all();
-        tabs.retain(|tab| !tab.is_document);
+        tabs.retain(|tab| !tab.is_document.get());
         tabs.iter().map(|tab| tab.path()).collect()
     }
 
     pub fn open_paths(&self) -> Vec<PathBuf> {
         let mut tabs = self.all();
-        tabs.retain(|tab| tab.is_document && !tab.is_settings.get());
+        tabs.retain(|tab| tab.is_document.get() && !tab.is_settings.get());
         tabs.iter().map(|tab| tab.path()).collect()
     }
 
@@ -530,6 +553,10 @@ impl Files {
             recent.insert(0, path.clone());
         }
         self.trail.borrow_mut().visit(&path);
+        let is_work = tab.is_document.get() && tab.is_on_disk.get() && !tab.is_settings.get();
+        if let Some(call) = self.on_visit.get().filter(|_| is_work) {
+            call(&path);
+        }
         self.watch_current();
         self.show_state();
     }

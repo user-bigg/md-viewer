@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::HashSet,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -16,17 +16,20 @@ use objc2_app_kit::{
     NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSSplitView, NSSplitViewDividerStyle, NSView,
     NSWindow, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSRect, NSString};
+use objc2_foundation::NSRect;
 
 use super::{
     background,
     files::Files,
     palette::{Mode, Palette},
+    place,
     sidebar::Sidebar,
     theme,
 };
 use crate::core::{
-    search,
+    paths::{self, Wanted},
+    search::{self, Kind},
+    specials,
     workspace::{self, Listing, Project},
 };
 
@@ -45,6 +48,8 @@ pub struct Browser {
     leaving: RefCell<Option<Arc<AtomicBool>>>,
     scanning: RefCell<Option<Arc<AtomicBool>>>,
     searching: RefCell<Option<Arc<AtomicBool>>>,
+    known_paths: OnceCell<Box<dyn Fn() -> Vec<PathBuf>>>,
+    on_finder: OnceCell<Box<dyn Fn()>>,
 }
 
 impl Browser {
@@ -80,6 +85,8 @@ impl Browser {
             leaving: RefCell::default(),
             scanning: RefCell::default(),
             searching: RefCell::default(),
+            known_paths: OnceCell::new(),
+            on_finder: OnceCell::new(),
         });
         let weak = Rc::downgrade(&browser);
         browser.files.on_change(move || {
@@ -147,14 +154,77 @@ impl Browser {
         let weak = Rc::downgrade(&browser);
         browser.palette.on_choice(move |found| {
             if let Some(browser) = weak.upgrade() {
-                let is_open = browser.files.browse(&found.path);
+                if found.kind == Kind::Finder {
+                    browser.open_finder();
+                    return;
+                }
+                let is_open = match browser.palette.mode() {
+                    Mode::Open => browser.files.open(&found.path),
+                    _ => browser.files.browse(&found.path),
+                };
                 browser.files.focus_page();
                 if is_open && let Some(place) = found.place.clone() {
                     browser.files.reveal(place);
                 }
             }
         });
+        let weak = Rc::downgrade(&browser);
+        browser.palette.on_text(move |name| {
+            let Some(browser) = weak.upgrade() else {
+                return Ok(());
+            };
+            browser.files.rename(name)?;
+            browser.refresh_if_shown();
+            Ok(())
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.palette.on_drop(move |files| {
+            if let Some(browser) = weak.upgrade() {
+                browser.files.open_dropped(files);
+                browser.files.focus_page();
+            }
+        });
         browser
+    }
+
+    pub fn on_finder(&self, call: impl Fn() + 'static) {
+        let _ = self.on_finder.set(Box::new(call));
+    }
+
+    pub fn set_known_paths(&self, call: impl Fn() -> Vec<PathBuf> + 'static) {
+        let _ = self.known_paths.set(Box::new(call));
+    }
+
+    fn open_finder(&self) {
+        if let Some(call) = self.on_finder.get() {
+            call();
+        }
+    }
+
+    pub fn open_file(&self) {
+        if self.palette.is_open() && self.palette.mode() == Mode::Open {
+            self.palette.close();
+            self.open_finder();
+        } else {
+            self.open_palette(Mode::Open);
+        }
+    }
+
+    pub fn open_rename(&self) {
+        if !self.files.can_rename() {
+            return;
+        }
+        let path = self.files.current_path().unwrap_or_default();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if self.palette.is_open() && self.palette.mode() == Mode::Rename {
+            self.palette.close();
+            return;
+        }
+        if let Some(editor) = self.files.editor() {
+            editor.finish_input();
+        }
+        *self.opened_on.borrow_mut() = Some(path.clone());
+        self.palette.open_with(Mode::Rename, Some(&self.window), &name);
     }
 
     pub fn sidebar(&self) -> &Sidebar {
@@ -326,6 +396,19 @@ impl Browser {
 
     fn search(&self, mode: Mode, query: &str) {
         stop(&self.searching);
+        match mode {
+            Mode::Open => return self.find_to_open(query),
+            Mode::Save => return,
+            Mode::Rename => {
+                let folder = self.files.current_folder().unwrap_or_default();
+                let folder = paths::shortened(&folder, &std::env::home_dir().unwrap_or_default());
+                let problem = self.files.rename_problem(query);
+                let note = problem.unwrap_or_else(|| format!("Rename in {}", specials::shown(&folder)));
+                self.palette.show_note(&note);
+                return;
+            }
+            Mode::Names | Mode::Contents => {}
+        }
         let projects = self.projects.borrow().clone();
         let files = projects.iter().flat_map(Project::files);
         if mode == Mode::Names {
@@ -334,9 +417,7 @@ impl Browser {
                 others.filter_map(|path| Some((path.file_name()?.to_str()?.to_owned(), path.clone())));
             let files: Vec<_> = files.chain(others).collect();
             let recent = self.recent_paths();
-            let decomposed = NSString::from_str(query)
-                .decomposedStringWithCanonicalMapping()
-                .to_string();
+            let decomposed = place::decomposed(query);
             self.palette
                 .show_found(search::names(&files, query, &decomposed, &recent));
             return;
@@ -356,6 +437,48 @@ impl Browser {
                 browser.palette.show_found(found);
             }
         });
+    }
+
+    fn find_to_open(&self, query: &str) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.searching.borrow_mut() = Some(cancel.clone());
+        let home = std::env::home_dir().unwrap_or_default();
+        let (query, decomposed) = (query.to_owned(), place::decomposed(query));
+        let show = |browser: &Browser, mut found: Vec<search::Found>| {
+            if browser.palette.is_open() && browser.palette.mode() == Mode::Open {
+                if found.is_empty() && !browser.palette.query().trim().is_empty() {
+                    let nothing = "Nothing found".to_owned();
+                    found.push(search::Found::named(nothing, PathBuf::new(), Kind::Nothing));
+                }
+                found.push(place::finder_row());
+                browser.palette.show_found(found);
+            }
+        };
+        if paths::is_path(&query) {
+            let base = self.files.work_folder().unwrap_or_else(|| home.clone());
+            let job = move || paths::matching(&query, &home, &base, Wanted::Files, place::decomposed);
+            self.when_done(job, cancel, show);
+            return;
+        }
+        let projects = self.projects.borrow().clone();
+        let mut files: Vec<(String, PathBuf)> = projects.iter().flat_map(Project::files).collect();
+        let mut recent = self.recent_paths();
+        for path in self.known_paths.get().iter().flat_map(|known| known()) {
+            if !recent.contains(&path) {
+                recent.push(path);
+            }
+        }
+        let job = move || {
+            recent.retain(|path| path.is_file());
+            let listed: HashSet<&PathBuf> = files.iter().map(|(_, path)| path).collect();
+            let others = recent.iter().filter(|path| !listed.contains(path));
+            let others: Vec<_> = others
+                .map(|path| (paths::shortened(path, &home), path.clone()))
+                .collect();
+            files.extend(others);
+            search::names(&files, &query, &decomposed, &recent)
+        };
+        self.when_done(job, cancel, show);
     }
 
     fn recent_paths(&self) -> Vec<PathBuf> {

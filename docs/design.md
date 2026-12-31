@@ -129,23 +129,33 @@ Keep this list short. A new shortcut needs a strong reason. These are the usual 
 | `⇧⌘,` / `⇧⌘.` | older / newer version |
 | `⌘B` | toggle the sidebar |
 | `⌘S` | save |
+| `⌘R` | rename the file |
 | `⌘E` | reading mode |
 | `⌘+` / `⌘−` / `⌘0` | text size |
 | `⌘,` | settings, and close them |
 
 `⌘B` belongs to the sidebar, so there is no shortcut for bold. Other standard keys, such as `⌘Z`, `⌘W` for a tab, `⇧⌘W` for the window and `⌘1` to `⌘9` for tabs, work as everywhere and are not listed.
 
+## Questions
+
+- A question looks like the palette and stands in the same place, so the eye knows where to look. `←` `→` and `Tab` move, `Enter` answers, `Esc` takes the answer that changes nothing.
+- The usual answer is on the right and chosen from the start. It may replace text only if `⌘Z` brings it back; otherwise the safe answer is chosen.
+- A question that comes by itself, such as a change on disk, can meet a hand that is typing. It ignores letters and `Enter` until the typing stops for a moment.
+
 ## Opening and saving
 
-- The open panel offers the same files as the sidebar: this is a Markdown viewer, and other files should not fill its lists.
+- `⌘O` opens the palette with one more ability: a text that starts with `~`, `/` or `.` is a path, and the rows show what is in that folder. `Tab` completes, `Enter` opens, and on a folder it goes inside. Before that the list holds the recent files. Only Markdown files are listed, but any file opens by its full name.
+- The system panel stays one step away, for a place that is easier to find by eye: the last row, or `⌘O` again.
+- A file dropped on the palette opens, and the palette goes away. It stays while another app is in front, because the file is dragged from there.
 - Any file can still be dropped on the window or named in the terminal, because then the reader asks for exactly this one. A dropped file opens in a tab; it is never pasted as a path. Plain text and code stay as they are: read as Markdown, their `#` would turn into headings and their indents into code. Code gets its colors by the extension. A picture is shown whole and never larger than it is. Anything else says that it is binary, with its kind and size, instead of an error: the reader learns what the file is. Pictures and binary files cannot be edited or saved, and none of these files makes a project.
-- Started without a file, the app asks for one, or opens the windows and tabs of the last time if the settings say so. This is off by default: a viewer should start with what was asked for. Cancel quits, because there is nothing to show.
+- Started without a file, the app shows an empty page with the palette for opening, or the windows and tabs of the last time if the settings say so. This is off by default: a viewer should start with what was asked for. `Esc` leaves the empty page to write on, and so does `⌘N`.
 - Saving is explicit. This is a viewer first, and a stray key press must not change a file.
 - Every tab keeps its own unsaved text, caret, page position and undo history. A dot marks unsaved text in the tab and the sidebar. Undoing back to the saved text removes the dot.
 - Closing a tab with unsaved text asks about it; closing a window asks about each of its files, quitting about the files of all windows. The app ends with its last window.
-- `⌘N` asks for a place only on the first save. Closing it while it is empty asks nothing.
+- `⌘N` asks for a place only on the first save. Closing it while it is empty asks nothing. The place is a path in the same palette, with the name selected and recent folders below. A folder is never created there: a typing mistake would make one.
+- `⌘R` renames the file in place, with the name selected and the extension pale, because it rarely changes. A name without an extension keeps the old one. A taken name is refused, never replaced. Tabs, history and undo stay, and unsaved text stays unsaved.
 - A path that does not exist opens an empty page. The file appears only when it is saved.
-- When another program changes the open file, the page updates in place. With unsaved edits the app asks, once per change, and keeping your version is the default. Saving over someone else's change also asks.
+- When another program changes the open file, the page updates in place. With unsaved edits the app asks, once per change, when the file is on screen. Reloading is the default, because `⌘Z` brings the replaced text back. Saving over someone else's change also asks, and there the default is to cancel: nothing could bring that version back.
 - A deleted file stays open and counts as unsaved, because the only copy is in memory. A listed file that is gone shows an error, not an empty page.
 
 ## Out of scope

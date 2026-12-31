@@ -24,8 +24,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSCopying, NSInteger, NSNotFound, NSNotification, NSNotificationCenter,
-    NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, NSUndoManager, NSUndoManagerDidRedoChangeNotification,
-    NSUndoManagerDidUndoChangeNotification,
+    NSNumber, NSPoint, NSRange, NSRect, NSSize, NSString, NSURL, NSUndoManager,
+    NSUndoManagerDidRedoChangeNotification, NSUndoManagerDidUndoChangeNotification,
 };
 
 use super::{
@@ -261,6 +261,11 @@ define_class!(
                 Some(is_possible) => is_possible,
                 None => unsafe { msg_send![super(self), validateMenuItem: item] },
             }
+        }
+
+        #[unsafe(method(restoreBoms:))]
+        fn restore_boms(&self, boms: &NSNumber) {
+            self.remember_boms(self.ivars().boms.replace(boms.as_usize()));
         }
 
         #[unsafe(method(undoFinished:))]

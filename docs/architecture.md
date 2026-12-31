@@ -24,6 +24,7 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 - A temporary tab passes its view on to the next file, so browsing hundreds of files creates one view.
 - The preview of the palette is a page laid over the current one, not a tab: it leaves no trace in the tabs, the history or the recent files, and the page below keeps its place.
 - The tabs lie in the title bar, where macOS drags the window by itself, before the app sees the press. The window is therefore made immovable while the pointer is over a tab, not when it is pressed.
+- `Panel` is the window of the palette and of every question; `Palette` adds the field and the rows, `Question` the answers. A new dialog should be one of the two, so that keys and look stay the same. Questions run as a modal session: the code that asks waits for the answer, and saving, closing and reloading stay one straight path. Quitting is refused and files from Finder wait until the question is answered.
 - Moving tabs run on the display link of the bar, which exists only while something moves: an idle app draws nothing.
 - Only the files on screen are watched. The others are compared with the disk when they come to the front. Before a tab is closed or replaced, the app only looks whether its file can still be opened: if not, the tab holds the only copy.
 
@@ -31,6 +32,7 @@ The source is the only copy of the text. Saving writes it as is, so opening and 
 
 - AppKit objects stay on the main thread.
 - Folder walks and content searches run in the background. A new query cancels the previous one, so typing never waits for results. Matching names is fast enough for the main thread: 2 to 4 ms for 10,000 files.
+- Folders of a typed path are read in the background, because a network volume may not answer. `Enter` waits for the rows that belong to the typed text, or it would open a file of the previous one.
 - File names are kept in memory and read again when the sidebar or the palette opens and, while one of them is open, when the app becomes active or the folder of the open file changes. File contents are not indexed: an index costs memory, and scanning Markdown files is fast enough without one.
 
 ## Git

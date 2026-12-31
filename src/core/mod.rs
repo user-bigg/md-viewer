@@ -13,6 +13,7 @@ pub mod links;
 pub mod markdown;
 pub mod nest;
 pub mod offsets;
+pub mod paths;
 pub mod search;
 pub mod settings;
 pub mod specials;

@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ops::Range,
+    path::PathBuf,
 };
 
 use objc2::{
@@ -10,45 +11,57 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox,
-    NSBoxType, NSColor, NSControl, NSControlTextEditingDelegate, NSEventType, NSFocusRingType, NSFont,
-    NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode,
-    NSMutableParagraphStyle, NSPanel, NSParagraphStyleAttributeName, NSScrollView, NSTableCellView,
-    NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle,
-    NSTextField, NSTextFieldDelegate, NSTextView, NSTitlePosition, NSUserInterfaceItemIdentification, NSView,
-    NSWindow, NSWindowDelegate, NSWindowOrderingMode, NSWindowStyleMask,
+    NSApplication, NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSBox, NSColor, NSControl,
+    NSControlTextEditingDelegate, NSDragOperation, NSEventType, NSFocusRingType, NSFont, NSFontAttributeName,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSMutableParagraphStyle,
+    NSParagraphStyleAttributeName, NSPasteboardTypeFileURL, NSScrollView, NSTableCellView, NSTableColumn,
+    NSTableRowView, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextField,
+    NSTextFieldDelegate, NSTextInputClient, NSTextView, NSUserInterfaceItemIdentification, NSView, NSWindow,
+    NSWindowDelegate,
 };
 use objc2_foundation::{
-    NSIndexSet, NSInteger, NSMutableAttributedString, NSNotification, NSPoint, NSRange, NSRect, NSSize,
-    NSString, ns_string,
+    NSArray, NSIndexSet, NSInteger, NSMutableAttributedString, NSNotification, NSPoint, NSRange, NSRect,
+    NSSize, NSString, ns_string,
 };
 
-use super::{colors, editor::Editor, glimpse::Glimpse, rows::QuietRow, theme};
-use crate::core::{search::Found, specials};
+use super::{
+    drops,
+    editor::Editor,
+    glimpse::Glimpse,
+    panel::{self, Panel},
+    rows::QuietRow,
+    theme,
+};
+use crate::core::{
+    paths,
+    search::{Found, Kind},
+    specials,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Names,
     Contents,
+    Open,
+    Save,
+    Rename,
 }
 
-define_class!(
-    #[unsafe(super(NSPanel))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "MDVPalettePanel"]
-    struct Panel;
-
-    impl Panel {
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool {
-            true
-        }
+impl Mode {
+    fn takes_paths(self) -> bool {
+        matches!(self, Self::Open | Self::Save)
     }
-);
+
+    fn takes_text(self) -> bool {
+        matches!(self, Self::Save | Self::Rename)
+    }
+}
 
 type QueryHandler = Box<dyn Fn(Mode, &str)>;
 type ChoiceHandler = Box<dyn Fn(&Found)>;
 type PreviewHandler = Box<dyn Fn(Option<&Found>, f64)>;
+type TextHandler = Box<dyn Fn(&str) -> Result<(), String>>;
+type DropHandler = Box<dyn Fn(&[PathBuf])>;
 
 pub struct Ivars {
     panel: Retained<Panel>,
@@ -61,7 +74,12 @@ pub struct Ivars {
     mode: Cell<Mode>,
     found: RefCell<Vec<Found>>,
     shown_for: RefCell<String>,
-    is_nothing: Cell<bool>,
+    ghost: Retained<NSTextField>,
+    note: RefCell<Option<String>>,
+    waiting: Cell<Option<Sel>>,
+    saved_name: RefCell<String>,
+    on_text: OnceCell<TextHandler>,
+    on_drop: OnceCell<DropHandler>,
     on_query: OnceCell<QueryHandler>,
     on_choice: OnceCell<ChoiceHandler>,
     on_preview: OnceCell<PreviewHandler>,
@@ -88,8 +106,12 @@ define_class!(
             let is_shown = self.ivars().previewed.borrow().is_some();
             if self.is_open() && is_shown && self.is_page_clicked() {
                 self.choose(self.ivars().table.selectedRow());
-            } else {
-                self.close();
+                return;
+            }
+            match self.mode() {
+                Mode::Names | Mode::Contents => self.close(),
+                Mode::Open | Mode::Rename => self.look_away_soon(),
+                Mode::Save => {}
             }
         }
     }
@@ -100,6 +122,8 @@ define_class!(
         #[unsafe(method(controlTextDidChange:))]
         fn text_did_change(&self, _notification: &NSNotification) {
             self.ivars().has_stepped.set(false);
+            self.ivars().waiting.set(None);
+            self.tint();
             self.ask();
         }
 
@@ -113,7 +137,7 @@ define_class!(
         #[unsafe(method(numberOfRowsInTableView:))]
         fn number_of_rows(&self, _table: &NSTableView) -> NSInteger {
             let count = self.ivars().found.borrow().len();
-            if count == 0 && self.ivars().is_nothing.get() { 1 } else { count as NSInteger }
+            if count == 0 && self.ivars().note.borrow().is_some() { 1 } else { count as NSInteger }
         }
     }
 
@@ -135,7 +159,7 @@ define_class!(
 
         #[unsafe(method(tableView:shouldSelectRow:))]
         fn should_select(&self, _table: &NSTableView, row: NSInteger) -> bool {
-            (row as usize) < self.ivars().found.borrow().len()
+            self.found_at(row).is_some_and(|found| found.kind != Kind::Nothing)
         }
     }
 
@@ -149,6 +173,25 @@ define_class!(
         fn clicked(&self, _sender: Option<&AnyObject>) {
             self.choose(self.ivars().table.clickedRow());
         }
+
+        #[unsafe(method(lookAway))]
+        fn look_away(&self) {
+            let app = NSApplication::sharedApplication(self.mtm());
+            if self.is_open() && !self.ivars().panel.isKeyWindow() && app.isActive() {
+                self.close();
+            }
+        }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &AnyObject) -> NSDragOperation {
+            let files = drops::files_in(info).filter(|_| self.ivars().on_drop.get().is_some());
+            drops::answer(&files.unwrap_or_default())
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &AnyObject) -> bool {
+            self.drop_files(&drops::files_in(info).unwrap_or_default())
+        }
     }
 );
 
@@ -158,41 +201,23 @@ impl Palette {
             NSPoint::ZERO,
             NSSize::new(theme::PALETTE_WIDTH, theme::PALETTE_FIELD),
         );
-        let style = NSWindowStyleMask::Borderless;
-        let panel: Retained<Panel> = unsafe {
-            msg_send![
-                Panel::alloc(mtm),
-                initWithContentRect: frame,
-                styleMask: style,
-                backing: NSBackingStoreType::Buffered,
-                defer: true
-            ]
-        };
-        unsafe { panel.setReleasedWhenClosed(false) };
-        panel.setOpaque(false);
-        panel.setBackgroundColor(Some(&NSColor::clearColor()));
-        panel.setHasShadow(true);
-
-        let back = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
-        back.setBoxType(NSBoxType::Custom);
-        back.setTitlePosition(NSTitlePosition::NoTitle);
-        back.setContentViewMargins(NSSize::ZERO);
-        back.setCornerRadius(theme::PALETTE_RADIUS);
-        back.setBorderWidth(1.0);
-        back.setBorderColor(&colors::edge());
-        back.setFillColor(&colors::palette());
-        let inside = NSView::initWithFrame(NSView::alloc(mtm), frame);
-        back.setContentView(Some(&inside));
-
+        let (panel, inside) = Panel::create(mtm);
         let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), frame);
         field.setBezeled(false);
         field.setDrawsBackground(false);
         field.setFocusRingType(NSFocusRingType::None);
         field.setFont(Some(&NSFont::systemFontOfSize(theme::PALETTE_QUERY_FONT)));
-        field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        field.setUsesSingleLineMode(true);
+        if let Some(cell) = field.cell() {
+            cell.setScrollable(true);
+        }
 
-        let line = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
-        line.setBoxType(NSBoxType::Separator);
+        let ghost = NSTextField::labelWithString(ns_string!(""), mtm);
+        ghost.setFont(Some(&NSFont::systemFontOfSize(theme::PALETTE_QUERY_FONT)));
+        ghost.setTextColor(Some(&NSColor::tertiaryLabelColor()));
+        ghost.setHidden(true);
+
+        let line = panel::separator(mtm);
 
         let table = NSTableView::initWithFrame(NSTableView::alloc(mtm), frame);
         let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("found"));
@@ -209,10 +234,11 @@ impl Palette {
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
         scroll.setDocumentView(Some(&table));
+        inside.addSubview(&ghost);
         inside.addSubview(&field);
+        panel.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
         inside.addSubview(&line);
         inside.addSubview(&scroll);
-        panel.setContentView(Some(&back));
 
         let this = Self::alloc(mtm).set_ivars(Ivars {
             panel,
@@ -225,7 +251,12 @@ impl Palette {
             mode: Cell::new(Mode::Names),
             found: RefCell::default(),
             shown_for: RefCell::default(),
-            is_nothing: Cell::new(false),
+            ghost,
+            note: RefCell::default(),
+            waiting: Cell::new(None),
+            saved_name: RefCell::default(),
+            on_text: OnceCell::new(),
+            on_drop: OnceCell::new(),
             on_query: OnceCell::new(),
             on_choice: OnceCell::new(),
             on_preview: OnceCell::new(),
@@ -265,6 +296,29 @@ impl Palette {
 
     pub fn on_close(&self, call: impl Fn(bool) + 'static) {
         let _ = self.ivars().on_close.set(Box::new(call));
+    }
+
+    pub fn on_text(&self, call: impl Fn(&str) -> Result<(), String> + 'static) {
+        let _ = self.ivars().on_text.set(Box::new(call));
+    }
+
+    pub fn on_drop(&self, call: impl Fn(&[PathBuf]) + 'static) {
+        let _ = self.ivars().on_drop.set(Box::new(call));
+    }
+
+    pub fn drop_files(&self, files: &[PathBuf]) -> bool {
+        let Some(call) = self.ivars().on_drop.get().filter(|_| !files.is_empty()) else {
+            return false;
+        };
+        self.close();
+        call(files);
+        true
+    }
+
+    fn look_away_soon(&self) {
+        let none = None::<&AnyObject>;
+        let _: () =
+            unsafe { msg_send![self, performSelector: sel!(lookAway), withObject: none, afterDelay: 0.0f64] };
     }
 
     pub fn set_page(&self, contains: impl Fn(NSPoint) -> bool + 'static) {
@@ -315,6 +369,7 @@ impl Palette {
             .ok()
             .filter(|_| is_wanted);
         let found = row.and_then(|row| ivars.found.borrow().get(row).cloned());
+        let found = found.filter(|found| found.kind == Kind::File);
         let bottom = ivars.bottom.get();
         let is_in_place = ivars.previewed_at.replace(bottom) == bottom;
         if *ivars.previewed.borrow() == found && is_in_place {
@@ -364,28 +419,45 @@ impl Palette {
 
     pub fn type_query(&self, query: &str) {
         self.ivars().field.setStringValue(&NSString::from_str(query));
+        self.tint();
         self.ask();
     }
 
     pub fn open(&self, mode: Mode, parent: &NSWindow) {
-        let ivars = self.ivars();
-        if self.is_open() && ivars.mode.get() == mode {
+        if self.is_open() && self.mode() == mode {
             self.close();
             return;
         }
+        self.open_with(mode, Some(parent), "");
+    }
+
+    pub fn open_with(&self, mode: Mode, parent: Option<&NSWindow>, text: &str) {
+        let ivars = self.ivars();
         ivars.mode.set(mode);
+        ivars.waiting.set(None);
+        *ivars.saved_name.borrow_mut() = paths::split(text).1.to_owned();
         ivars.has_stepped.set(false);
         let hint = match mode {
             Mode::Names => ns_string!("Go to file"),
             Mode::Contents => ns_string!("Search in all files"),
+            Mode::Open => ns_string!("Open a file or type a path"),
+            Mode::Save => ns_string!("Where to save"),
+            Mode::Rename => ns_string!("New name"),
         };
         ivars.field.setPlaceholderString(Some(hint));
-        ivars.field.setStringValue(ns_string!(""));
-        self.show_found(Vec::new());
-        if ivars.panel.parentWindow().is_none() {
-            unsafe { parent.addChildWindow_ordered(&ivars.panel, NSWindowOrderingMode::Above) };
-        }
+        let name = if mode == Mode::Save {
+            ns_string!("Save")
+        } else {
+            hint
+        };
+        ivars.panel.setTitle(name);
+        ivars.field.setStringValue(&NSString::from_str(text));
+        self.show_rows(Vec::new(), None);
+        ivars.panel.show_over(parent);
         self.place();
+        if ivars.panel.parentWindow().is_none() {
+            ivars.panel.center();
+        }
         ivars.panel.makeKeyAndOrderFront(None);
         ivars.panel.makeFirstResponder(Some(&ivars.field));
         if let Some(text) = ivars
@@ -394,8 +466,48 @@ impl Palette {
             .and_then(|text| text.downcast::<NSTextView>().ok())
         {
             text.setInsertionPointColor(Some(&NSColor::labelColor()));
+            text.unregisterDraggedTypes();
         }
+        self.select_name();
+        self.tint();
         self.ask();
+    }
+
+    fn text_view(&self) -> Option<Retained<NSTextView>> {
+        self.ivars().field.currentEditor()?.downcast::<NSTextView>().ok()
+    }
+
+    fn name_range(&self) -> (Range<usize>, usize) {
+        let query = self.query();
+        let start = query.len() - paths::split(&query).1.len();
+        let stem = query[start..].rfind('.').filter(|dot| *dot > 0);
+        let length = |part: &str| part.encode_utf16().count();
+        let end = stem.map_or(query.len(), |dot| start + dot);
+        (length(&query[..start])..length(&query[..end]), length(&query))
+    }
+
+    fn select_name(&self) {
+        if let Some(text) = self.text_view().filter(|_| self.mode().takes_text()) {
+            text.setSelectedRange(self.name_range().0.into());
+        }
+    }
+
+    fn tint(&self) {
+        let Some(text) = self.text_view().filter(|_| self.mode().takes_text()) else {
+            return;
+        };
+        let (name, end) = self.name_range();
+        if text.hasMarkedText() || text.string().length() != end {
+            return;
+        }
+        if let Some(storage) = unsafe { text.textStorage() } {
+            let key = unsafe { NSForegroundColorAttributeName };
+            let (strong, pale) = (NSColor::labelColor(), NSColor::secondaryLabelColor());
+            unsafe {
+                storage.addAttribute_value_range(key, &strong, NSRange::new(0, name.end));
+                storage.addAttribute_value_range(key, &pale, NSRange::new(name.end, end - name.end));
+            }
+        }
     }
 
     pub fn close(&self) {
@@ -407,15 +519,7 @@ impl Palette {
         if !panel.isVisible() {
             return;
         }
-        let parent = panel.parentWindow();
-        if let Some(parent) = &parent {
-            parent.removeChildWindow(panel);
-        }
-        let was_key = panel.isKeyWindow();
-        panel.orderOut(None);
-        if let Some(parent) = parent.filter(|_| was_key) {
-            parent.makeKeyWindow();
-        }
+        panel.hide();
         self.forget_plan();
         self.end_glimpse();
         self.ivars().previewed.take();
@@ -434,7 +538,9 @@ impl Palette {
             Some(found) => label(found),
             None => {
                 let text = NSMutableAttributedString::new();
-                append(&text, "Nothing found", &[], theme::PALETTE_FONT, true);
+                let note = self.ivars().note.borrow();
+                let note = note.as_deref().unwrap_or_default();
+                append(&text, note, &[], theme::PALETTE_FONT, true);
                 text
             }
         };
@@ -461,7 +567,12 @@ impl Palette {
         } else if command == sel!(scrollPageUp:) || command == sel!(pageUp:) {
             self.step(-page);
         } else if command == sel!(insertNewline:) {
-            self.choose(self.ivars().table.selectedRow());
+            self.confirm();
+        } else if command == sel!(insertTab:) && self.mode().takes_paths() {
+            match self.is_up_to_date() {
+                true => self.complete(self.ivars().table.selectedRow().max(0)),
+                false => self.ivars().waiting.set(Some(command)),
+            }
         } else if command == sel!(cancelOperation:) {
             self.close();
         } else {
@@ -481,9 +592,21 @@ impl Palette {
     }
 
     pub fn show_found(&self, found: Vec<Found>) {
-        let ivars = self.ivars();
         let is_nothing = found.is_empty() && !self.query().trim().is_empty();
-        ivars.is_nothing.set(is_nothing);
+        self.show_rows(found, is_nothing.then(|| "Nothing found".to_owned()));
+    }
+
+    pub fn note(&self) -> Option<String> {
+        self.ivars().note.borrow().clone()
+    }
+
+    pub fn show_note(&self, note: &str) {
+        self.show_rows(Vec::new(), Some(note.to_owned()));
+    }
+
+    fn show_rows(&self, found: Vec<Found>, note: Option<String>) {
+        let ivars = self.ivars();
+        *ivars.note.borrow_mut() = note;
         let is_empty = found.is_empty();
         let is_same_query = ivars.shown_for.replace(self.query()) == self.query();
         let chosen = usize::try_from(ivars.table.selectedRow())
@@ -496,19 +619,26 @@ impl Palette {
         self.end_glimpse();
         ivars.table.setRowHeight(self.row_height());
         ivars.table.reloadData();
-        if !is_empty {
+        let is_nothing = self.found_at(0).is_some_and(|found| found.kind == Kind::Nothing);
+        if is_nothing || self.mode() == Mode::Save && !(ivars.has_stepped.get() && is_same_query) {
+            unsafe { ivars.table.deselectAll(None) };
+        } else if !is_empty {
             let first = NSIndexSet::indexSetWithIndex(row);
             ivars.table.selectRowIndexes_byExtendingSelection(&first, false);
             ivars.table.scrollRowToVisible(row as NSInteger);
         }
         self.place();
+        self.show_ghost();
         self.preview_soon();
+        if let Some(command) = ivars.waiting.take() {
+            self.run(command);
+        }
     }
 
     fn row_height(&self) -> f64 {
         match self.mode() {
-            Mode::Names => theme::PALETTE_NAME_ROW,
             Mode::Contents => theme::PALETTE_TEXT_ROW,
+            _ => theme::PALETTE_NAME_ROW,
         }
     }
 
@@ -526,7 +656,7 @@ impl Palette {
             .found
             .borrow()
             .len()
-            .max(usize::from(ivars.is_nothing.get()));
+            .max(usize::from(ivars.note.borrow().is_some()));
         let shown = rows.min(self.most_rows()) as f64;
         let list = if rows == 0 {
             0.0
@@ -548,15 +678,7 @@ impl Palette {
             .scroll
             .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width - 2.0, list)));
         ivars.bottom.set(theme::PALETTE_TOP + height);
-        let Some(parent) = ivars.panel.parentWindow() else {
-            return;
-        };
-        let outer = parent.frame();
-        let x = outer.origin.x + ((outer.size.width - width) / 2.0).round();
-        let top = outer.origin.y + outer.size.height - theme::PALETTE_TOP;
-        let frame = NSRect::new(NSPoint::new(x, top - height), NSSize::new(width, height));
-        ivars.panel.setFrame_display(frame, true);
-        ivars.panel.invalidateShadow();
+        ivars.panel.place(height);
     }
 
     fn step(&self, by: NSInteger) {
@@ -565,29 +687,128 @@ impl Palette {
             return;
         }
         let table = &self.ivars().table;
-        let row = (table.selectedRow() + by).clamp(0, count - 1);
+        let before = table.selectedRow();
+        if self.mode() == Mode::Save && before <= 0 && by < 0 {
+            unsafe { table.deselectAll(None) };
+            self.ivars().has_stepped.set(false);
+            return;
+        }
+        let is_nothing = self.found_at(0).is_some_and(|found| found.kind == Kind::Nothing);
+        let row = (before + by).clamp(NSInteger::from(is_nothing), count - 1);
         let rows = NSIndexSet::indexSetWithIndex(row as usize);
         table.selectRowIndexes_byExtendingSelection(&rows, false);
         table.scrollRowToVisible(row);
         self.ivars().has_stepped.set(true);
+        self.show_ghost();
         self.preview_soon();
     }
 
+    fn found_at(&self, row: NSInteger) -> Option<Found> {
+        let row = usize::try_from(row).ok()?;
+        self.ivars().found.borrow().get(row).cloned()
+    }
+
+    fn is_up_to_date(&self) -> bool {
+        *self.ivars().shown_for.borrow() == self.query()
+    }
+
+    fn confirm(&self) {
+        let ivars = self.ivars();
+        if self.mode() == Mode::Open && !self.is_up_to_date() {
+            ivars.waiting.set(Some(sel!(insertNewline:)));
+            return;
+        }
+        let row = ivars.table.selectedRow();
+        if !self.mode().takes_text() || self.is_up_to_date() && self.found_at(row).is_some() {
+            self.choose(row);
+            return;
+        }
+        let Some(call) = ivars.on_text.get() else {
+            return;
+        };
+        match call(&self.query()) {
+            Ok(()) => self.close_with(true),
+            Err(problem) => self.show_note(&problem),
+        }
+    }
+
     fn choose(&self, row: NSInteger) {
-        let found = usize::try_from(row)
-            .ok()
-            .and_then(|row| self.ivars().found.borrow().get(row).cloned());
-        if let Some(found) = found {
-            self.close_with(true);
-            if let Some(call) = self.ivars().on_choice.get() {
-                call(&found);
+        let Some(found) = self.found_at(row).filter(|found| found.kind != Kind::Nothing) else {
+            return;
+        };
+        if found.kind == Kind::Folder {
+            self.complete(row);
+            return;
+        }
+        self.close_with(true);
+        if let Some(call) = self.ivars().on_choice.get() {
+            call(&found);
+        }
+    }
+
+    fn complete(&self, row: NSInteger) {
+        let Some(found) = self
+            .found_at(row)
+            .filter(|found| !matches!(found.kind, Kind::Finder | Kind::Nothing))
+        else {
+            return;
+        };
+        let home = std::env::home_dir().unwrap_or_default();
+        let mut text = paths::shortened(&found.path, &home);
+        if found.kind == Kind::Folder {
+            text = paths::with_slash(&text);
+            if self.mode() == Mode::Save {
+                text.push_str(&self.ivars().saved_name.borrow());
             }
         }
+        self.ivars().has_stepped.set(false);
+        self.type_query(&text);
+        if let Some(view) = self.text_view() {
+            let end = view.string().length();
+            view.setSelectedRange(NSRange::new(end, 0));
+            view.scrollRangeToVisible(NSRange::new(end, 0));
+        }
+        self.select_name();
+    }
+
+    fn show_ghost(&self) {
+        let ivars = self.ivars();
+        let rest = self.ghost_text().unwrap_or_default();
+        ivars.ghost.setHidden(rest.is_empty());
+        if rest.is_empty() {
+            return;
+        }
+        ivars.ghost.setStringValue(&NSString::from_str(&rest));
+        let typed = ivars.field.attributedStringValue().size().width;
+        let (field, size) = (ivars.field.frame(), ivars.ghost.intrinsicContentSize());
+        let room = field.size.width - typed;
+        ivars.ghost.setHidden(room < theme::GHOST_ROOM);
+        ivars.ghost.setFrame(NSRect::new(
+            NSPoint::new(field.origin.x + typed, field.origin.y),
+            NSSize::new(size.width.min(room), field.size.height),
+        ));
+    }
+
+    pub fn ghost_text(&self) -> Option<String> {
+        let query = self.query();
+        if self.mode() != Mode::Open || !paths::is_path(&query) {
+            return None;
+        }
+        let found = self.found_at(self.ivars().table.selectedRow())?;
+        let start = paths::split(&query).1;
+        let name = found.path.file_name()?.to_str()?;
+        let rest = name.strip_prefix(start).filter(|_| !start.is_empty())?;
+        let end = if found.kind == Kind::Folder { "/" } else { "" };
+        matches!(found.kind, Kind::File | Kind::Folder).then(|| format!("{rest}{end}"))
     }
 }
 
 fn label(found: &Found) -> Retained<NSMutableAttributedString> {
     let text = NSMutableAttributedString::new();
+    if matches!(found.kind, Kind::Finder | Kind::Nothing) {
+        append(&text, &found.title, &[], theme::PALETTE_FONT, true);
+        return text;
+    }
     let (title, file) = (specials::shown(&found.title), specials::shown(&found.file));
     if found.place.is_some() {
         append(&text, &title, &found.marks, theme::PALETTE_FONT, false);
@@ -603,6 +824,11 @@ fn label(found: &Found) -> Retained<NSMutableAttributedString> {
         cut.filter(|mark| !mark.is_empty()).collect()
     };
     append(&text, name, &marks(start, usize::MAX), theme::PALETTE_FONT, false);
+    match found.kind {
+        Kind::Folder => append(&text, "/", &[], theme::PALETTE_FONT, false),
+        Kind::New => append(&text, "  new file", &[], theme::PALETTE_SMALL_FONT, true),
+        _ => {}
+    }
     if !folder.is_empty() {
         append(&text, "  ", &[], theme::PALETTE_SMALL_FONT, true);
         let folder = folder.trim_end_matches('/');

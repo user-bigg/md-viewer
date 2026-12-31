@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
@@ -28,6 +28,7 @@ use super::{
     drops,
     files::Files,
     palette::Mode,
+    panel, recent,
     settings::{self, Preferences},
     theme,
 };
@@ -41,6 +42,7 @@ struct Ivars {
     desks: RefCell<Vec<Rc<Desk>>>,
     front: RefCell<Weak<Desk>>,
     closed: RefCell<Vec<Rc<Desk>>>,
+    waiting: RefCell<Vec<PathBuf>>,
     is_quitting: Cell<bool>,
     is_check_planned: Cell<bool>,
 }
@@ -61,8 +63,9 @@ define_class!(
                 self.open_last_tabs();
             }
             let is_empty = !self.desks().iter().any(|desk| desk.files.has_document());
-            if is_empty && !self.choose_file() {
-                NSApplication::sharedApplication(self.mtm()).terminate(None);
+            if is_empty {
+                self.files().open_blank(None);
+                self.browser().open_file();
             }
         }
 
@@ -73,6 +76,9 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            if panel::is_asking(self.mtm()) {
+                return NSApplicationTerminateReply::TerminateCancel;
+            }
             let may_quit = self.desks().iter().all(|desk| {
                 if !desk.files.edited_paths().is_empty() {
                     desk.window.makeKeyAndOrderFront(None);
@@ -93,20 +99,16 @@ define_class!(
 
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
-            for url in urls {
-                if let Some(path) = url.path() {
-                    let path = PathBuf::from(path.to_string());
-                    if self.desks().is_empty() {
-                        self.add_desk();
-                    }
-                    let mut desks = self.desks();
-                    let front = self.desk();
-                    desks.sort_by_key(|desk| !Rc::ptr_eq(desk, &front));
-                    let owner = desks.iter().find(|desk| desk.has_file(&path));
-                    let desk = owner.cloned().unwrap_or_else(|| self.desk());
-                    desk.window.makeKeyAndOrderFront(None);
-                    desk.files.open(&path);
-                }
+            let paths = urls.iter().filter_map(|url| url.path());
+            let paths = paths.map(|path| PathBuf::from(path.to_string()));
+            self.ivars().waiting.borrow_mut().extend(paths);
+            if panel::is_asking(self.mtm()) {
+                let none = None::<&AnyObject>;
+                let _: () = unsafe {
+                    msg_send![self, performSelector: sel!(openWaiting), withObject: none, afterDelay: 0.0f64]
+                };
+            } else {
+                self.open_waiting();
             }
         }
 
@@ -167,7 +169,8 @@ define_class!(
     impl AppDelegate {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, info: &AnyObject) -> NSDragOperation {
-            drops::answer(&drops::files_in(info).unwrap_or_default())
+            let files = drops::files_in(info).filter(|_| !panel::is_asking(self.mtm()));
+            drops::answer(&files.unwrap_or_default())
         }
 
         #[unsafe(method(performDragOperation:))]
@@ -175,17 +178,32 @@ define_class!(
             let files = drops::files_in(info).unwrap_or_default();
             let window: Option<Retained<NSWindow>> = unsafe { msg_send![info, draggingDestinationWindow] };
             let desk = window.and_then(|window| self.desk_of(&window));
-            desk.unwrap_or_else(|| self.desk()).files.open_dropped(&files);
+            let desk = desk.unwrap_or_else(|| self.desk());
+            if !files.is_empty() {
+                desk.browser.palette().close();
+            }
+            desk.files.open_dropped(&files);
             !files.is_empty()
         }
 
         #[unsafe(method(openDocument:))]
         fn open_document(&self, _sender: Option<&AnyObject>) {
-            self.choose_file();
+            self.browser().open_file();
+        }
+
+        #[unsafe(method(renameFile:))]
+        fn rename_file(&self, _sender: Option<&AnyObject>) {
+            if self.files().is_unnamed() {
+                self.browser().palette().close();
+                self.files().save();
+            } else {
+                self.browser().open_rename();
+            }
         }
 
         #[unsafe(method(newFile:))]
         fn new_file(&self, _sender: Option<&AnyObject>) {
+            self.browser().palette().close();
             self.files().open_new();
         }
 
@@ -243,6 +261,7 @@ define_class!(
 
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self, item: &NSMenuItem) -> bool {
+            let is_asking = panel::is_asking(self.mtm());
             let is_reading_item = item.action() == Some(sel!(toggleReading:));
             if is_reading_item {
                 item.setState(if self.files().is_reading() {
@@ -251,7 +270,7 @@ define_class!(
                     NSControlStateValueOff
                 });
             }
-            !is_reading_item || !self.files().is_settings_open()
+            !is_asking && (!is_reading_item || !self.files().is_settings_open())
         }
 
         #[unsafe(method(olderVersion:))]
@@ -285,8 +304,10 @@ define_class!(
 
         #[unsafe(method(toggleSettings:))]
         fn toggle_settings(&self, _sender: Option<&AnyObject>) {
-            if !self.preferences().toggle_document() && self.choose_file() {
+            if !self.preferences().toggle_document() {
+                self.files().open_blank(self.files().work_folder());
                 self.files().close_settings();
+                self.browser().open_file();
             }
         }
 
@@ -345,6 +366,11 @@ define_class!(
             self.set_zoom(Some(1.0));
         }
 
+        #[unsafe(method(openWaiting))]
+        fn open_waiting_now(&self) {
+            self.open_waiting();
+        }
+
         #[unsafe(method(forgetClosed))]
         fn forget_closed(&self) {
             let _closed = self.ivars().closed.take();
@@ -392,6 +418,22 @@ impl AppDelegate {
         self.desks().into_iter().find(|desk| *desk.window == *window)
     }
 
+    fn open_waiting(&self) {
+        for path in self.ivars().waiting.take() {
+            if self.desks().is_empty() {
+                self.add_desk();
+            }
+            let mut desks = self.desks();
+            let front = self.desk();
+            desks.sort_by_key(|desk| !Rc::ptr_eq(desk, &front));
+            let owner = desks.iter().find(|desk| desk.has_file(&path));
+            let desk = owner.cloned().unwrap_or_else(|| self.desk());
+            desk.browser.palette().close();
+            desk.window.makeKeyAndOrderFront(None);
+            desk.files.open(&path);
+        }
+    }
+
     fn check_desks(&self) {
         let desks = self.desks();
         if desks.is_empty() || desks.iter().any(|desk| desk.files.is_asking()) {
@@ -407,13 +449,15 @@ impl AppDelegate {
     fn add_desk(&self) -> Rc<Desk> {
         let mtm = self.mtm();
         let near = self.desks().last().cloned();
+        let window = Rc::new(OnceCell::new());
         let desk = Desk::new(
             mtm,
-            Box::new(Alerts(mtm)),
+            Box::new(Alerts::new(mtm, window.clone())),
             settings::usual_path(),
             disk_changed,
             near.as_deref(),
         );
+        let _ = window.set(objc2::rc::Weak::from(&*desk.window));
         desk.window.setDelegate(Some(ProtocolObject::from_ref(self)));
         desk.window
             .registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
@@ -432,6 +476,33 @@ impl AppDelegate {
             NSUserDefaults::standardUserDefaults().setDouble_forKey(width, ns_string!("Column"));
             for desk in delegate.load().iter().flat_map(|delegate| delegate.desks()) {
                 desk.files.set_column_width(width);
+            }
+        });
+        desk.files.on_visit(recent::note);
+        let delegate = objc2::rc::Weak::from(self);
+        let window = objc2::rc::Weak::from(&*desk.window);
+        desk.files.on_rename(move |old, new| {
+            recent::rename(old, new);
+            let own = window.load();
+            for desk in delegate.load().iter().flat_map(|delegate| delegate.desks()) {
+                if own.as_ref().is_none_or(|own| **own != *desk.window) {
+                    desk.files.follow_rename(old, new);
+                }
+            }
+        });
+        let delegate = objc2::rc::Weak::from(self);
+        let window = objc2::rc::Weak::from(&*desk.window);
+        desk.files.set_open_elsewhere(move |path| {
+            let own = window.load();
+            let desks = delegate.load().map(|delegate| delegate.desks());
+            let mut others = desks.into_iter().flatten();
+            others.any(|desk| own.as_ref().is_none_or(|own| **own != *desk.window) && desk.has_file(path))
+        });
+        desk.browser.set_known_paths(recent::paths);
+        let delegate = objc2::rc::Weak::from(self);
+        desk.browser.on_finder(move || {
+            if let Some(delegate) = delegate.load() {
+                delegate.choose_file();
             }
         });
         self.ivars().desks.borrow_mut().push(desk.clone());
@@ -558,7 +629,7 @@ impl AppDelegate {
         self.desk().browser.clone()
     }
 
-    fn choose_file(&self) -> bool {
+    fn choose_file(&self) {
         let panel = NSOpenPanel::openPanel(self.mtm());
         panel.setCanChooseDirectories(false);
         panel.setAllowsMultipleSelection(false);
@@ -570,10 +641,11 @@ impl AppDelegate {
             panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&folder, true)));
         }
         if panel.runModal() != NSModalResponseOK {
-            return false;
+            return;
         }
-        let path = panel.URL().and_then(|url| url.path());
-        path.is_some_and(|path| self.files().open(Path::new(&path.to_string())))
+        if let Some(path) = panel.URL().and_then(|url| url.path()) {
+            self.files().open(Path::new(&path.to_string()));
+        }
     }
 }
 

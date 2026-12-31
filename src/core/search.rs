@@ -17,8 +17,18 @@ const MAX_FROM_FILE: usize = 20;
 const SNIPPET_BEFORE: usize = 30;
 const SNIPPET_LENGTH: usize = 160;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Folder,
+    New,
+    Finder,
+    Nothing,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
+    pub kind: Kind,
     pub file: String,
     pub path: PathBuf,
     pub title: String,
@@ -26,15 +36,22 @@ pub struct Found {
     pub place: Option<Range<usize>>,
 }
 
+impl Found {
+    pub fn named(file: String, path: PathBuf, kind: Kind) -> Self {
+        Self {
+            kind,
+            title: file.clone(),
+            file,
+            path,
+            marks: Vec::new(),
+            place: None,
+        }
+    }
+}
+
 pub fn names(files: &[(String, PathBuf)], query: &str, decomposed: &str, recent: &[PathBuf]) -> Vec<Found> {
     let query = query.trim();
-    let plain = |(file, path): &(String, PathBuf)| Found {
-        file: file.clone(),
-        path: path.clone(),
-        title: file.clone(),
-        marks: Vec::new(),
-        place: None,
-    };
+    let plain = |(file, path): &(String, PathBuf)| Found::named(file.clone(), path.clone(), Kind::File);
     if query.is_empty() {
         let places: HashMap<&PathBuf, usize> = recent.iter().zip(0..).collect();
         let place = |file: &&(String, PathBuf)| places.get(&file.1).copied();
@@ -213,6 +230,7 @@ fn find_in((file, path): (&str, &Path), text: &str, needle: &Needle, found: &mut
             let length = utf16_len(&line[place.clone()]);
             let (title, mark) = snippet(line, &place);
             found.push(Found {
+                kind: Kind::File,
                 path: path.to_owned(),
                 file: file.to_owned(),
                 title,

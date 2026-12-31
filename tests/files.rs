@@ -778,15 +778,63 @@ fn undo_after_reload(desk: &Desk) {
     assert_eq!(desk.title(), "a.md");
 
     desk.type_at(4, "mine ");
+    let soon = NSDate::dateWithTimeIntervalSinceNow(0.02);
+    NSRunLoop::currentRunLoop().runUntilDate(&soon);
     desk.answers.reload.set(true);
     fs::write(&path, "X").unwrap();
+    desk.files.check_disk();
+    assert_eq!(desk.editor().source(), "X");
+    assert_eq!(desk.title(), "a.md");
+    undo.undo();
+    assert_eq!(
+        desk.editor().source(),
+        "!onemine  two three",
+        "one step brings the replaced text back"
+    );
+    assert_eq!(desk.title(), "a.md •");
+    undo.redo();
+    assert_eq!(desk.editor().source(), "X");
+
+    let pause = || NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
+    pause();
+    fs::write(&path, "\u{feff}Y").unwrap();
+    desk.files.check_disk();
+    assert_eq!(desk.editor().source(), "\u{feff}Y");
+    pause();
+    undo.undo();
+    assert_eq!(desk.editor().source(), "X", "the mark goes with its text");
+    undo.undo();
+    assert_eq!(
+        desk.editor().source(),
+        "!onemine  two three",
+        "a second change on disk does not lose it"
+    );
+    undo.redo();
+    undo.redo();
+    assert_eq!(desk.editor().source(), "\u{feff}Y");
+
+    pause();
+    desk.type_at(0, "1");
+    assert!(desk.files.save());
+    fs::write(&path, "Z").unwrap();
     desk.files.check_disk();
     undo.undo();
     assert_eq!(
         desk.editor().source(),
-        "X",
+        "Z",
         "old edits do not apply to the new text"
     );
+
+    desk.type_at(0, "mine ");
+    pause();
+    desk.files.toggle_reading();
+    fs::write(&path, "W").unwrap();
+    desk.files.check_disk();
+    assert_eq!(desk.editor().source(), "W", "a page for reading reloads too");
+    assert!(!desk.files.is_edited() && !desk.editor().isEditable());
+    desk.files.toggle_reading();
+    undo.undo();
+    assert_eq!(desk.editor().source(), "mine Z");
 }
 
 fn byte_order_mark(desk: &Desk) {

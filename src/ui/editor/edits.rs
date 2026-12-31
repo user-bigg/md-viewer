@@ -1,8 +1,8 @@
 use std::ops::Range;
 
-use objc2::{DefinedClass, msg_send};
+use objc2::{DefinedClass, msg_send, sel};
 use objc2_app_kit::NSTextInputClient;
-use objc2_foundation::{NSInteger, NSRange, NSString};
+use objc2_foundation::{NSInteger, NSNumber, NSRange, NSString};
 
 use super::{Anchor, BOM, Editor, Place, restyle::block_at};
 use crate::core::{
@@ -18,10 +18,18 @@ type ShiftLines = fn(&[Block], &[u16], &Range<usize>, Shift) -> Option<(Edit, Ra
 
 impl Editor {
     pub fn replace_all(&self, source: &str) {
+        self.replace_with(source, false);
+    }
+
+    pub fn replace_with_undo(&self, source: &str) {
+        self.replace_with(source, true);
+    }
+
+    fn replace_with(&self, source: &str, can_undo: bool) {
         self.wait_for_keys(None);
         self.finish_input();
         let text = source.trim_start_matches(BOM);
-        self.ivars().boms.set((source.len() - text.len()) / BOM.len());
+        let boms = self.ivars().boms.replace((source.len() - text.len()) / BOM.len());
         let new: Vec<u16> = text.encode_utf16().collect();
         let old: Vec<u16> = self
             .text(NSRange::new(0, self.string().length()))
@@ -36,14 +44,15 @@ impl Editor {
                 location.min(start.max(location.min(new.len() - tail)))
             }
         };
-        if let Some(storage) = unsafe { self.textStorage() } {
-            let inserted = String::from_utf16_lossy(&new[start..new.len() - tail]);
-            let range = NSRange::new(start, old.len() - tail - start);
+        let inserted = String::from_utf16_lossy(&new[start..new.len() - tail]);
+        let range = NSRange::new(start, old.len() - tail - start);
+        let can_undo = can_undo && self.change_with_undo(range, &inserted, boms);
+        if !can_undo && let Some(storage) = unsafe { self.textStorage() } {
             storage.replaceCharactersInRange_withString(range, &NSString::from_str(&inserted));
         }
         self.ivars().stale.set(true);
         self.restyle_changes();
-        if let Some(undo) = self.ivars().undo.get() {
+        if let Some(undo) = self.ivars().undo.get().filter(|_| !can_undo) {
             undo.removeAllActions();
         }
         let selection = moved(place.selection.location)..moved(place.selection.end());
@@ -58,6 +67,25 @@ impl Editor {
             ),
             ..place
         });
+    }
+
+    fn change_with_undo(&self, range: NSRange, text: &str, boms: usize) -> bool {
+        let is_reading = self.ivars().is_reading.replace(false);
+        self.breakUndoCoalescing();
+        let is_changed = self.change_text(range, text);
+        if is_changed && boms != self.ivars().boms.get() {
+            self.remember_boms(boms);
+        }
+        self.breakUndoCoalescing();
+        self.ivars().is_reading.set(is_reading);
+        is_changed
+    }
+
+    pub(super) fn remember_boms(&self, boms: usize) {
+        if let Some(undo) = self.ivars().undo.get() {
+            let boms = NSNumber::new_usize(boms);
+            unsafe { undo.registerUndoWithTarget_selector_object(self, sel!(restoreBoms:), Some(&boms)) };
+        }
     }
 
     pub(super) fn insert_own_newline(&self) -> bool {

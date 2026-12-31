@@ -83,6 +83,16 @@ pub const PALETTE_QUERY_FONT: f64 = 18.0;
 pub const PALETTE_FONT: f64 = 14.0;
 pub const PALETTE_SMALL_FONT: f64 = 12.0;
 
+pub const GHOST_ROOM: f64 = 24.0;
+pub const QUESTION_PAUSE: f64 = 0.6;
+pub const QUESTION_FONT: f64 = 13.0;
+pub const QUESTION_EDGE: f64 = 20.0;
+pub const QUESTION_TOP: f64 = 14.0;
+pub const QUESTION_GAP: f64 = 4.0;
+pub const QUESTION_BOTTOM: f64 = 14.0;
+pub const QUESTION_BETWEEN: f64 = 6.0;
+pub const QUESTION_TALLEST: f64 = 400.0;
+
 pub const HIDDEN_SIZE: f64 = 0.01;
 pub const HIDDEN_TAB_WIDTH: f64 = 0.05;
 pub const TAB_WIDTH: f64 = 28.0;

@@ -33,6 +33,7 @@ pub fn build(mtm: MainThreadMarker, settings: &Settings) -> Retained<NSMenu> {
                 ("Open…", sel!(openDocument:), Chosen(Action::OpenFile)),
                 ("Reopen Closed Tab", sel!(reopenTab:), Chosen(Action::ReopenTab)),
                 ("Save", sel!(saveDocument:), Chosen(Action::Save)),
+                ("Rename…", sel!(renameFile:), Chosen(Action::Rename)),
                 ("Close Tab", sel!(closeTab:), Fixed("⌘W")),
                 ("Close Window", sel!(performClose:), Fixed("⇧⌘W")),
             ],

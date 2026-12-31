@@ -110,7 +110,7 @@ impl Files {
     fn write(&self, tab: &Rc<Tab>) -> bool {
         let path = tab.path();
         let is_exhibit = |page: io::Result<Text>| page.is_ok_and(|page| page.exhibit.is_some());
-        if !tab.is_document && path.is_file() && is_exhibit(read_page(&path)) {
+        if !tab.is_document.get() && path.is_file() && is_exhibit(read_page(&path)) {
             let reason = io::Error::other("another program put a file there that is not text");
             self.error("Cannot save", &path, &reason);
             return false;
@@ -135,6 +135,7 @@ impl Files {
             return false;
         }
         tab.see(fingerprint(&text));
+        tab.keeps_undo.set(false);
         self.show_state();
         true
     }
@@ -153,7 +154,7 @@ impl Files {
             return;
         }
         let path = tab.path();
-        if !tab.is_document && self.follow_kind(tab) {
+        if !tab.is_document.get() && self.follow_kind(tab) {
             return;
         }
         if let Some(Draft { disk, .. }) = tab.draft.get() {
@@ -194,8 +195,14 @@ impl Files {
                     keeps_copy: *keeps_copy,
                 }));
             }
-            tab.editor
-                .replace_all(whole.as_ref().map_or(&text, |page| &page.text));
+            match &whole {
+                Some(page) => tab.editor.replace_all(&page.text),
+                None if is_edited || tab.keeps_undo.get() || !is_on_disk => {
+                    tab.keeps_undo.set(true);
+                    tab.editor.replace_with_undo(&text);
+                }
+                None => tab.editor.replace_all(&text),
+            }
         }
         self.show_state();
         if is_edited {

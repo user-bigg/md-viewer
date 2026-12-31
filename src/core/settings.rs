@@ -29,6 +29,7 @@ pub enum Action {
     OpenFile,
     ReopenTab,
     Save,
+    Rename,
     NextTab,
     PreviousTab,
     Back,
@@ -62,11 +63,12 @@ impl Action {
     }
 }
 
-const ACTIONS: [(Action, &str, &str); 22] = [
+const ACTIONS: [(Action, &str, &str); 23] = [
     (Action::NewFile, "New file", "⌘N"),
     (Action::NewWindow, "New window", "⇧⌘N"),
     (Action::OpenFile, "Open file", "⌘O"),
     (Action::Save, "Save", "⌘S"),
+    (Action::Rename, "Rename", "⌘R"),
     (Action::ReopenTab, "Reopen closed tab", "⇧⌘T"),
     (Action::NextTab, "Next tab", "⌃Tab"),
     (Action::PreviousTab, "Previous tab", "⌃⇧Tab"),
