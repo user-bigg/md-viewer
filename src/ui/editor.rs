@@ -294,6 +294,7 @@ define_class!(
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
             match self.may_undo(item) {
                 Some(is_possible) => is_possible,
+                None if item.action() == Some(sel!(cut:)) && self.line_to_cut().is_some() => true,
                 None => unsafe { msg_send![super(self), validateMenuItem: item] },
             }
         }
@@ -406,6 +407,9 @@ define_class!(
 
         #[unsafe(method(cut:))]
         fn cut(&self, sender: Option<&AnyObject>) {
+            if let Some(line) = self.line_to_cut() {
+                self.setSelectedRange(line);
+            }
             if self.selects_cells(false) {
                 unsafe { self.copy(sender) };
                 self.clear_selected_cells(false);

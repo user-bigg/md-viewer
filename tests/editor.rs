@@ -43,6 +43,7 @@ fn main() {
     cases.run("films", || check_films(&window, &editor));
     cases.run("image_clicks", || check_image_clicks(&window, &editor));
     cases.run("keys", || check_keys(&window, &editor));
+    cases.run("cut_line", || check_cut_line(&window, &editor));
     cases.run("page_stays_still", || check_page_stays_still(&window, &editor));
     cases.run("unusual_text", || check_unusual_text(&window, &editor));
     cases.run("long_code", || check_long_code(&window, &editor));
@@ -366,6 +367,61 @@ fn check_keys(window: &NSWindow, editor: &Editor) {
             assert_eq!(bottom(), before, "an arrow key moves only the caret");
         }
         assert_eq!(editor.source(), written);
+    }
+}
+
+fn check_cut_line(window: &NSWindow, editor: &Editor) {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    let kind = unsafe { NSPasteboardTypeString };
+    let before = pasteboard.stringForType(kind);
+    let table = "| a | b |\n|---|---|\n| c | d |\n| e | f |\n";
+    for (source, place, cut, left) in [
+        ("one\ntwo\nthree\n", 5, "two\n", "one\nthree\n"),
+        ("one\r\ntwo\r\n", 1, "one\r\n", "two\r\n"),
+        ("one\ntwo", 7, "two", "one\n"),
+        ("one\n\ntwo", 4, "\n", "one\ntwo"),
+        ("# He**a**d\n\ntext", 6, "# He**a**d\n", "\ntext"),
+        ("- one\n- two\n", 3, "- one\n", "- two\n"),
+        (table, 22, "| c | d |\n", "| a | b |\n|---|---|\n| e | f |\n"),
+        (
+            table,
+            2,
+            "| a | b |\n",
+            "|  |  |\n|---|---|\n| c | d |\n| e | f |\n",
+        ),
+    ] {
+        edit(window, editor, source);
+        select(editor, place);
+        unsafe { editor.cut(None) };
+        assert_eq!(editor.source(), left);
+        assert_eq!(pasteboard.stringForType(kind).unwrap().to_string(), cut);
+        assert_eq!(editor.selectedRange().length, 0);
+        editor.undoManager().unwrap().undo();
+        assert_eq!(editor.source(), source, "one undo brings the line back");
+    }
+
+    edit(window, editor, "one\ntwo\nthree\n");
+    select(editor, 1);
+    unsafe { editor.cut(None) };
+    unsafe { editor.cut(None) };
+    assert_eq!(editor.source(), "three\n", "the next line follows");
+
+    let item = NSMenuItem::new(editor.mtm());
+    unsafe { item.setAction(Some(sel!(cut:))) };
+    let may_cut = || -> bool { unsafe { msg_send![editor, validateMenuItem: &*item] } };
+    assert!(may_cut(), "the menu lets the shortcut through");
+    select(editor, 6);
+    assert!(!may_cut(), "the empty end has no line");
+    unsafe { editor.cut(None) };
+    assert_eq!(editor.source(), "three\n");
+    select(editor, 1);
+    editor.setEditable(false);
+    unsafe { editor.cut(None) };
+    assert_eq!(editor.source(), "three\n", "reading changes nothing");
+
+    pasteboard.clearContents();
+    if let Some(before) = before {
+        pasteboard.setString_forType(&before, kind);
     }
 }
 

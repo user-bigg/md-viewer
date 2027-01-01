@@ -295,6 +295,15 @@ impl Editor {
         self.setSelectedRange(NSRange::new(caret, 0));
     }
 
+    pub(super) fn line_to_cut(&self) -> Option<NSRange> {
+        let caret = self.selectedRange();
+        if caret.length > 0 || !self.isEditable() || self.hasMarkedText() {
+            return None;
+        }
+        let line = self.string().paragraphRangeForRange(caret);
+        (line.length > 0).then_some(line)
+    }
+
     pub(super) fn join_paragraphs(&self) -> bool {
         self.restyle_changes();
         let caret = self.selectedRange();
